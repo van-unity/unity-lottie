@@ -257,10 +257,8 @@ namespace BabyCheese.Lottie.Editor
                                        keyframeIndex * LottiePropertyIr.SpatialTangentStride;
                 int spatialInOffset = (int)spatialInDataOffset +
                                       keyframeIndex * LottiePropertyIr.SpatialTangentStride;
-                WriteSingle(bytes, spatialOutOffset, keyframe.SpatialOutX);
-                WriteSingle(bytes, spatialOutOffset + 4, keyframe.SpatialOutY);
-                WriteSingle(bytes, spatialInOffset, keyframe.SpatialInX);
-                WriteSingle(bytes, spatialInOffset + 4, keyframe.SpatialInY);
+                WriteValue(bytes, spatialOutOffset, keyframe.SpatialOut);
+                WriteValue(bytes, spatialInOffset, keyframe.SpatialIn);
             }
 
             strings.CopyTo(bytes, (int)stringDataOffset);
@@ -352,7 +350,11 @@ namespace BabyCheese.Lottie.Editor
                     : string.Empty);
 
             if (source["ks"] is JObject transform)
-                DiscoverTransform(transform, AppendPointer(pointer, "ks"), layer.Properties);
+                DiscoverTransform(
+                    transform,
+                    AppendPointer(pointer, "ks"),
+                    source.Value<int?>("ddd") == 1,
+                    layer.Properties);
             else if (source["ks"] != null && source["ks"].Type != JTokenType.Null)
                 throw new FormatException($"Lottie transform '{AppendPointer(pointer, "ks")}' is not an object.");
 
@@ -385,13 +387,17 @@ namespace BabyCheese.Lottie.Editor
         private static void DiscoverTransform(
             JObject transform,
             string pointer,
+            bool threeDimensional,
             List<PropertyPlan> destination)
         {
+            ExpectedValue vectorExpected = threeDimensional
+                ? ExpectedValue.Float3
+                : ExpectedValue.Float2;
             DiscoverRecognizedProperty(
                 transform,
                 "a",
                 pointer,
-                ExpectedValue.Float2,
+                vectorExpected,
                 LottiePropertyKind.Transform,
                 false,
                 0f,
@@ -435,7 +441,7 @@ namespace BabyCheese.Lottie.Editor
                     transform,
                     "p",
                     pointer,
-                    ExpectedValue.Float2,
+                    vectorExpected,
                     LottiePropertyKind.Transform,
                     true,
                     0f,
@@ -446,7 +452,7 @@ namespace BabyCheese.Lottie.Editor
                 transform,
                 "s",
                 pointer,
-                ExpectedValue.Float2,
+                vectorExpected,
                 LottiePropertyKind.Transform,
                 false,
                 100f,
@@ -498,7 +504,7 @@ namespace BabyCheese.Lottie.Editor
                 : string.Empty;
             if (string.Equals(shapeType, "tr", StringComparison.Ordinal))
             {
-                DiscoverTransform(shape, pointer, destination);
+                DiscoverTransform(shape, pointer, false, destination);
                 return;
             }
             if (string.Equals(shapeType, "sh", StringComparison.Ordinal))
@@ -783,25 +789,27 @@ namespace BabyCheese.Lottie.Editor
                 ValueData inX = ReadHandle(inHandle, "x", components, 2f / 3f, pointer, keyframeIndex);
                 ValueData inY = ReadHandle(inHandle, "y", components, 2f / 3f, pointer, keyframeIndex);
                 byte hold = ReadHold(keyframe["h"], pointer, keyframeIndex);
-                Value2 spatialOut = default;
-                Value2 spatialIn = default;
+                ValueData spatialOut = default;
+                ValueData spatialIn = default;
                 bool hasSpatialOut = keyframe["to"] != null;
                 bool hasSpatialIn = keyframe["ti"] != null;
                 bool hasSpatial = hasSpatialOut || hasSpatialIn;
-                if (hasSpatial && (!spatialAllowed || stableType != LottiePropertyValueType.Float2))
+                if (hasSpatial && (!spatialAllowed ||
+                    stableType is not (LottiePropertyValueType.Float2 or
+                        LottiePropertyValueType.Float3)))
                 {
                     throw new FormatException(
                         $"Lottie property '{pointer}' keyframe {keyframeIndex} has spatial tangents " +
-                        "on a non-position float2 property.");
+                        "on a non-position vector property.");
                 }
                 if (keyframe["to"] != null &&
-                    !TryReadFloat2(keyframe["to"], 0f, out spatialOut))
+                    !TryReadSpatialTangent(keyframe["to"], stableType.Value, out spatialOut))
                 {
                     throw new FormatException(
                         $"Lottie property '{pointer}' keyframe {keyframeIndex} has an invalid to tangent.");
                 }
                 if (keyframe["ti"] != null &&
-                    !TryReadFloat2(keyframe["ti"], 0f, out spatialIn))
+                    !TryReadSpatialTangent(keyframe["ti"], stableType.Value, out spatialIn))
                 {
                     throw new FormatException(
                         $"Lottie property '{pointer}' keyframe {keyframeIndex} has an invalid ti tangent.");
@@ -958,10 +966,8 @@ namespace BabyCheese.Lottie.Editor
                     keyframe.OutHandleY,
                     keyframe.InHandleX,
                     keyframe.InHandleY,
-                    keyframe.SpatialOut.X,
-                    keyframe.SpatialOut.Y,
-                    keyframe.SpatialIn.X,
-                    keyframe.SpatialIn.Y));
+                    keyframe.SpatialOut,
+                    keyframe.SpatialIn));
             }
         }
 
@@ -1012,6 +1018,20 @@ namespace BabyCheese.Lottie.Editor
                             return false;
                         value = new Value(stableType.Value, new ValueData(lanes[0], lanes[1], 0f, 0f));
                         return true;
+                    case LottiePropertyValueType.Float3:
+                        if (lanes.Length == 2)
+                        {
+                            value = new Value(
+                                stableType.Value,
+                                new ValueData(lanes[0], lanes[1], canonicalThird, 0f));
+                            return true;
+                        }
+                        if (lanes.Length != 3)
+                            return false;
+                        value = new Value(
+                            stableType.Value,
+                            new ValueData(lanes[0], lanes[1], lanes[2], 0f));
+                        return true;
                     case LottiePropertyValueType.Float4:
                         if (expected == ExpectedValue.Color && lanes.Length == 3)
                         {
@@ -1049,6 +1069,20 @@ namespace BabyCheese.Lottie.Editor
                         LottiePropertyValueType.Float2,
                         new ValueData(lanes[0], lanes[1], 0f, 0f));
                     return true;
+                case ExpectedValue.Float3:
+                    if (lanes.Length == 2)
+                    {
+                        value = new Value(
+                            LottiePropertyValueType.Float3,
+                            new ValueData(lanes[0], lanes[1], canonicalThird, 0f));
+                        return true;
+                    }
+                    if (lanes.Length != 3)
+                        return false;
+                    value = new Value(
+                        LottiePropertyValueType.Float3,
+                        new ValueData(lanes[0], lanes[1], lanes[2], 0f));
+                    return true;
                 case ExpectedValue.Color:
                     if (lanes.Length == 3)
                     {
@@ -1078,6 +1112,13 @@ namespace BabyCheese.Lottie.Editor
                         value = new Value(
                             LottiePropertyValueType.Float2,
                             new ValueData(lanes[0], lanes[1], 0f, 0f));
+                        return true;
+                    }
+                    if (lanes.Length == 3)
+                    {
+                        value = new Value(
+                            LottiePropertyValueType.Float3,
+                            new ValueData(lanes[0], lanes[1], lanes[2], 0f));
                         return true;
                     }
                     if (lanes.Length == 4)
@@ -1169,17 +1210,33 @@ namespace BabyCheese.Lottie.Editor
             return (byte)value;
         }
 
-        private static bool TryReadFloat2(JToken token, float canonicalThird, out Value2 value)
+        private static bool TryReadSpatialTangent(
+            JToken token,
+            LottiePropertyValueType valueType,
+            out ValueData value)
         {
             value = default;
             if (!TryReadNumericLanes(token, out float[] lanes))
                 return false;
-            if (lanes.Length == 3 && lanes[2] == canonicalThird)
-                Array.Resize(ref lanes, 2);
-            if (lanes.Length != 2)
-                return false;
-            value = new Value2(lanes[0], lanes[1]);
-            return true;
+            if (valueType == LottiePropertyValueType.Float2)
+            {
+                if (lanes.Length == 3 && lanes[2] == 0f)
+                    Array.Resize(ref lanes, 2);
+                if (lanes.Length != 2)
+                    return false;
+                value = new ValueData(lanes[0], lanes[1], 0f, 0f);
+                return true;
+            }
+            if (valueType == LottiePropertyValueType.Float3 && lanes.Length is 2 or 3)
+            {
+                value = new ValueData(
+                    lanes[0],
+                    lanes[1],
+                    lanes.Length == 3 ? lanes[2] : 0f,
+                    0f);
+                return true;
+            }
+            return false;
         }
 
         private static float ReadRequiredFiniteNumber(
@@ -1302,8 +1359,9 @@ namespace BabyCheese.Lottie.Editor
             {
                 ExpectedValue.Scalar => "scalar",
                 ExpectedValue.Float2 => "float2",
+                ExpectedValue.Float3 => "float3",
                 ExpectedValue.Color => "float4 color",
-                _ => "scalar, float2, or float4"
+                _ => "scalar, float2, float3, or float4"
             };
         }
 
@@ -1451,6 +1509,7 @@ namespace BabyCheese.Lottie.Editor
         {
             Scalar,
             Float2,
+            Float3,
             Color,
             Infer
         }
@@ -1687,18 +1746,6 @@ namespace BabyCheese.Lottie.Editor
             }
         }
 
-        private readonly struct Value2
-        {
-            internal readonly float X;
-            internal readonly float Y;
-
-            internal Value2(float x, float y)
-            {
-                X = x;
-                Y = y;
-            }
-        }
-
         private readonly struct SourceKeyframe
         {
             internal readonly float Time;
@@ -1708,8 +1755,8 @@ namespace BabyCheese.Lottie.Editor
             internal readonly ValueData OutHandleY;
             internal readonly ValueData InHandleX;
             internal readonly ValueData InHandleY;
-            internal readonly Value2 SpatialOut;
-            internal readonly Value2 SpatialIn;
+            internal readonly ValueData SpatialOut;
+            internal readonly ValueData SpatialIn;
             internal readonly bool HasSpatialOut;
             internal readonly bool HasSpatialIn;
 
@@ -1721,8 +1768,8 @@ namespace BabyCheese.Lottie.Editor
                 ValueData outHandleY,
                 ValueData inHandleX,
                 ValueData inHandleY,
-                Value2 spatialOut,
-                Value2 spatialIn,
+                ValueData spatialOut,
+                ValueData spatialIn,
                 bool hasSpatialOut,
                 bool hasSpatialIn)
             {
@@ -1752,10 +1799,8 @@ namespace BabyCheese.Lottie.Editor
             internal readonly ValueData OutHandleY;
             internal readonly ValueData InHandleX;
             internal readonly ValueData InHandleY;
-            internal readonly float SpatialOutX;
-            internal readonly float SpatialOutY;
-            internal readonly float SpatialInX;
-            internal readonly float SpatialInY;
+            internal readonly ValueData SpatialOut;
+            internal readonly ValueData SpatialIn;
 
             internal EncodedKeyframe(
                 ushort timeDelta,
@@ -1768,10 +1813,8 @@ namespace BabyCheese.Lottie.Editor
                 ValueData outHandleY,
                 ValueData inHandleX,
                 ValueData inHandleY,
-                float spatialOutX,
-                float spatialOutY,
-                float spatialInX,
-                float spatialInY)
+                ValueData spatialOut,
+                ValueData spatialIn)
             {
                 TimeDelta = timeDelta;
                 Flags = flags;
@@ -1783,10 +1826,8 @@ namespace BabyCheese.Lottie.Editor
                 OutHandleY = outHandleY;
                 InHandleX = inHandleX;
                 InHandleY = inHandleY;
-                SpatialOutX = spatialOutX;
-                SpatialOutY = spatialOutY;
-                SpatialInX = spatialInX;
-                SpatialInY = spatialInY;
+                SpatialOut = spatialOut;
+                SpatialIn = spatialIn;
             }
         }
     }

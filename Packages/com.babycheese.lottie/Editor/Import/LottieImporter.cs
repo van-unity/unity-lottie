@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace BabyCheese.Lottie.Editor
 {
-    [ScriptedImporter(7, new[] { "tgs", "lottie" }, new[] { "json" })]
+    [ScriptedImporter(8, new[] { "tgs", "lottie" }, new[] { "json" })]
     internal sealed class LottieImporter : ScriptedImporter
     {
         public override void OnImportAsset(AssetImportContext context)

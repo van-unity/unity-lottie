@@ -18,6 +18,7 @@ namespace BabyCheese.Lottie
     {
         Scalar = 1,
         Float2 = 2,
+        Float3 = 3,
         Float4 = 4
     }
 
@@ -283,8 +284,8 @@ namespace BabyCheese.Lottie
         internal readonly float4 OutHandleY;
         internal readonly float4 InHandleX;
         internal readonly float4 InHandleY;
-        internal readonly float2 SpatialOut;
-        internal readonly float2 SpatialIn;
+        internal readonly float4 SpatialOut;
+        internal readonly float4 SpatialIn;
 
         internal byte Hold =>
             (Flags & LottiePropertyKeyframeFlags.Hold) != 0 ? (byte)1 : (byte)0;
@@ -301,8 +302,8 @@ namespace BabyCheese.Lottie
             float4 outHandleY,
             float4 inHandleX,
             float4 inHandleY,
-            float2 spatialOut,
-            float2 spatialIn)
+            float4 spatialOut,
+            float4 spatialIn)
         {
             TimeDelta = timeDelta;
             Flags = flags;
@@ -320,7 +321,7 @@ namespace BabyCheese.Lottie
     {
         // The little-endian byte sequence is "LPIR".
         internal const uint Magic = 0x5249504cu;
-        internal const int CurrentVersion = 1;
+        internal const int CurrentVersion = 2;
         internal const int HeaderSize = 128;
         internal const int CompositionRecordStride = 32;
         internal const int LayerRecordStride = 48;
@@ -329,7 +330,7 @@ namespace BabyCheese.Lottie
         internal const int KeyframeFlagsStride = 1;
         internal const int ValueDeltaStride = 8;
         internal const int HandleStride = 16;
-        internal const int SpatialTangentStride = 8;
+        internal const int SpatialTangentStride = 16;
 
         private const ulong FnvOffsetBasis = 14695981039346656037ul;
         private const ulong FnvPrime = 1099511628211ul;
@@ -944,9 +945,10 @@ namespace BabyCheese.Lottie
                 return false;
             }
             if (property.UsesSpatialTangents &&
-                property.ValueType != LottiePropertyValueType.Float2)
+                property.ValueType is not (LottiePropertyValueType.Float2 or
+                    LottiePropertyValueType.Float3))
             {
-                error = $"Lottie property IR property {propertyIndex} attaches spatial tangents to a non-float2 value.";
+                error = $"Lottie property IR property {propertyIndex} attaches spatial tangents to a non-position vector.";
                 return false;
             }
 
@@ -1029,6 +1031,20 @@ namespace BabyCheese.Lottie
                     error = $"Lottie property IR keyframe {keyframeIndex} has non-zero unused value lanes.";
                     return false;
                 }
+                if (localKeyframe == 0 && math.any(keyframe.ValueDelta != int4.zero))
+                {
+                    error = $"Lottie property IR keyframe {keyframeIndex} has a non-zero first value delta.";
+                    return false;
+                }
+                for (var component = 0; component < components; component++)
+                {
+                    if (property.ValueQuantum[component] == 0f &&
+                        keyframe.ValueDelta[component] != 0)
+                    {
+                        error = $"Lottie property IR keyframe {keyframeIndex} changes a zero-quantum value lane.";
+                        return false;
+                    }
+                }
 
                 cumulativeX += keyframe.ValueDelta.x;
                 cumulativeY += keyframe.ValueDelta.y;
@@ -1055,13 +1071,15 @@ namespace BabyCheese.Lottie
                     !IsFinite(keyframe.InHandleX) ||
                     !IsFinite(keyframe.InHandleY) ||
                     !IsFinite(keyframe.SpatialOut) ||
-                    !IsFinite(keyframe.SpatialIn))
+                    !IsFinite(keyframe.SpatialIn) ||
+                    !ValidateVectorComponents(keyframe.SpatialOut, components, false) ||
+                    !ValidateVectorComponents(keyframe.SpatialIn, components, false))
                 {
                     error = $"Lottie property IR keyframe {keyframeIndex} contains non-finite decoded data.";
                     return false;
                 }
-                if (!keyframe.HasSpatialOut && math.any(keyframe.SpatialOut != float2.zero) ||
-                    !keyframe.HasSpatialIn && math.any(keyframe.SpatialIn != float2.zero) ||
+                if (!keyframe.HasSpatialOut && math.any(keyframe.SpatialOut != float4.zero) ||
+                    !keyframe.HasSpatialIn && math.any(keyframe.SpatialIn != float4.zero) ||
                     (keyframe.HasSpatialOut || keyframe.HasSpatialIn) &&
                     !property.UsesSpatialTangents)
                 {
@@ -1254,6 +1272,7 @@ namespace BabyCheese.Lottie
         {
             return valueType is LottiePropertyValueType.Scalar or
                 LottiePropertyValueType.Float2 or
+                LottiePropertyValueType.Float3 or
                 LottiePropertyValueType.Float4;
         }
 
@@ -1480,11 +1499,11 @@ namespace BabyCheese.Lottie
                 ReadFloat4(
                     bytes,
                     header.InHandleYDataOffset + keyframeIndex * header.HandleStride),
-                ReadFloat2(
+                ReadFloat4(
                     bytes,
                     header.SpatialOutDataOffset +
                     keyframeIndex * header.SpatialTangentStride),
-                ReadFloat2(
+                ReadFloat4(
                     bytes,
                     header.SpatialInDataOffset +
                     keyframeIndex * header.SpatialTangentStride));
@@ -1522,11 +1541,11 @@ namespace BabyCheese.Lottie
                 ReadFloat4(
                     bytes,
                     header.InHandleYDataOffset + keyframeIndex * header.HandleStride),
-                ReadFloat2(
+                ReadFloat4(
                     bytes,
                     header.SpatialOutDataOffset +
                     keyframeIndex * header.SpatialTangentStride),
-                ReadFloat2(
+                ReadFloat4(
                     bytes,
                     header.SpatialInDataOffset +
                     keyframeIndex * header.SpatialTangentStride));

@@ -311,11 +311,11 @@ namespace BabyCheese.Lottie
                 float2 end = endValue.xy;
                 float2 controlOut = start +
                                     (startKeyframe.HasSpatialOut
-                                        ? startKeyframe.SpatialOut
+                                        ? startKeyframe.SpatialOut.xy
                                         : float2.zero);
                 float2 controlIn = end +
                                    (startKeyframe.HasSpatialIn
-                                       ? startKeyframe.SpatialIn
+                                       ? startKeyframe.SpatialIn.xy
                                        : float2.zero);
                 float2 spatial = LottieMath.SpatialBezier(
                     start,
@@ -324,6 +324,26 @@ namespace BabyCheese.Lottie
                     end,
                     easedX);
                 return new float4(spatial, 0f, 0f);
+            }
+            if (valueType == LottiePropertyValueType.Float3 &&
+                (startKeyframe.HasSpatialOut || startKeyframe.HasSpatialIn))
+            {
+                float3 start = startValue.xyz;
+                float3 end = endValue.xyz;
+                float3 controlOut = start +
+                                    (startKeyframe.HasSpatialOut
+                                        ? startKeyframe.SpatialOut.xyz
+                                        : float3.zero);
+                float3 controlIn = end +
+                                   (startKeyframe.HasSpatialIn
+                                       ? startKeyframe.SpatialIn.xyz
+                                       : float3.zero);
+                float inverse = 1f - easedX;
+                float3 spatial = inverse * inverse * inverse * start +
+                                 3f * inverse * inverse * easedX * controlOut +
+                                 3f * inverse * easedX * easedX * controlIn +
+                                 easedX * easedX * easedX * end;
+                return new float4(spatial, 0f);
             }
 
             return new float4(

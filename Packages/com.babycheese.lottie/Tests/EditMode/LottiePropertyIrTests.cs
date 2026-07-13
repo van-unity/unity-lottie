@@ -104,7 +104,7 @@ namespace BabyCheese.Lottie.Tests
                 LottiePropertyIr.TryReadHeader(english, out var header, out var error),
                 Is.True,
                 error);
-            Assert.That(header.Version, Is.EqualTo(1));
+            Assert.That(header.Version, Is.EqualTo(2));
             Assert.That(header.HeaderSize, Is.EqualTo(128));
             Assert.That(header.CompositionCount, Is.EqualTo(3));
             Assert.That(header.LayerCount, Is.EqualTo(2));
@@ -249,7 +249,7 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(header.KeyframeFlagsStride, Is.EqualTo(1));
             Assert.That(header.ValueDeltaStride, Is.EqualTo(8));
             Assert.That(header.HandleStride, Is.EqualTo(16));
-            Assert.That(header.SpatialTangentStride, Is.EqualTo(8));
+            Assert.That(header.SpatialTangentStride, Is.EqualTo(16));
             Assert.That(header.OutHandleXDataOffset % 16, Is.Zero);
             Assert.That(header.TimeDeltaDataOffset, Is.LessThan(header.KeyframeFlagsDataOffset));
             Assert.That(header.KeyframeFlagsDataOffset, Is.LessThan(header.ValueDeltaDataOffset));
@@ -312,8 +312,8 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(first.OutHandleY, Is.EqualTo(new float4(0.1f, 0.4f, 0.4f, 0.4f)));
             Assert.That(first.InHandleX, Is.EqualTo(new float4(0.7f, 0.8f, 0.8f, 0.8f)));
             Assert.That(first.InHandleY, Is.EqualTo(new float4(0.6f, 0.9f, 0.9f, 0.9f)));
-            Assert.That(first.SpatialOut, Is.EqualTo(new float2(1f, 2f)));
-            Assert.That(first.SpatialIn, Is.EqualTo(new float2(-1f, -2f)));
+            Assert.That(first.SpatialOut, Is.EqualTo(new float4(1f, 2f, 0f, 0f)));
+            Assert.That(first.SpatialIn, Is.EqualTo(new float4(-1f, -2f, 0f, 0f)));
             Assert.That(first.HasSpatialOut, Is.True);
             Assert.That(first.HasSpatialIn, Is.True);
             Assert.That(second.Hold, Is.EqualTo(1));
@@ -513,6 +513,80 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void ThreeDimensionalTransformsPreserveZValuesAndSpatialTangents()
+        {
+            const string json = @"
+            {
+              ""layers"": [{
+                ""ddd"": 1,
+                ""ind"": 1,
+                ""ty"": 4,
+                ""ks"": {
+                  ""a"": { ""a"": 0, ""k"": [1, 2, 3] },
+                  ""p"": { ""a"": 1, ""k"": [
+                    {
+                      ""t"": 0,
+                      ""s"": [0, 0, 0],
+                      ""e"": [10, 20, 30],
+                      ""to"": [1, 2, 3],
+                      ""ti"": [-1, -2, -3]
+                    },
+                    { ""t"": 10, ""s"": [10, 20, 30] }
+                  ] },
+                  ""s"": { ""a"": 0, ""k"": [100, 100, 120] }
+                }
+              }]
+            }";
+
+            byte[] bytes = LottiePropertyIrWriter.WriteJson(json);
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(bytes, out var header, out var error),
+                Is.True,
+                error);
+            using var storage = new NativeArray<byte>(bytes, Allocator.Temp);
+            LottiePropertyIrPropertyRecord anchor = FindProperty(
+                bytes,
+                storage,
+                header,
+                "$/layers/0/ks/a");
+            LottiePropertyIrPropertyRecord position = FindProperty(
+                bytes,
+                storage,
+                header,
+                "$/layers/0/ks/p");
+            LottiePropertyIrPropertyRecord scale = FindProperty(
+                bytes,
+                storage,
+                header,
+                "$/layers/0/ks/s");
+            Assert.That(anchor.ValueType, Is.EqualTo(LottiePropertyValueType.Float3));
+            Assert.That(position.ValueType, Is.EqualTo(LottiePropertyValueType.Float3));
+            Assert.That(scale.ValueType, Is.EqualTo(LottiePropertyValueType.Float3));
+            Assert.That(position.UsesSpatialTangents, Is.True);
+
+            LottiePropertyIrKeyframeRecord first = LottiePropertyIr.ReadKeyframe(
+                storage,
+                header,
+                position.FirstKeyframe);
+            Assert.That(first.SpatialOut, Is.EqualTo(new float4(1f, 2f, 3f, 0f)));
+            Assert.That(first.SpatialIn, Is.EqualTo(new float4(-1f, -2f, -3f, 0f)));
+
+            int positionIndex = FindPropertyIndex(
+                bytes,
+                storage,
+                header,
+                "$/layers/0/ks/p");
+            AssertFloat4(
+                LottiePropertyEvaluation.EvaluateProperty(storage, header, positionIndex, 0f),
+                new float4(0f, 0f, 0f, 0f),
+                0.001f);
+            AssertFloat4(
+                LottiePropertyEvaluation.EvaluateProperty(storage, header, positionIndex, 10f),
+                new float4(10f, 20f, 30f, 0f),
+                0.001f);
+        }
+
+        [Test]
         public void ReaderRejectsStaleTruncatedCorruptPointerAndInvalidKeyframeData()
         {
             const string json = @"
@@ -566,10 +640,46 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(LottiePropertyIr.TryReadHeader(invalidFirstDelta, out _, out var deltaError), Is.False);
             StringAssert.Contains("time delta", deltaError);
 
+            var invalidFirstValueDelta = (byte[])valid.Clone();
+            invalidFirstValueDelta[header.ValueDeltaDataOffset] = 1;
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(
+                    invalidFirstValueDelta,
+                    out _,
+                    out var firstValueDeltaError),
+                Is.False);
+            StringAssert.Contains("first value delta", firstValueDeltaError);
+
             var invalidFlags = (byte[])valid.Clone();
             invalidFlags[header.KeyframeFlagsDataOffset] = 0x80;
             Assert.That(LottiePropertyIr.TryReadHeader(invalidFlags, out _, out var flagsError), Is.False);
             StringAssert.Contains("flags", flagsError);
+
+            byte[] zeroQuantum = LottiePropertyIrWriter.WriteJson(@"
+            {
+              ""layers"": [{
+                ""ks"": { ""p"": { ""a"": 1, ""k"": [
+                  { ""t"": 0, ""s"": [0, 5] },
+                  { ""t"": 1, ""s"": [1, 5] }
+                ] } }
+              }]
+            }");
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(
+                    zeroQuantum,
+                    out var zeroQuantumHeader,
+                    out _),
+                Is.True);
+            zeroQuantum[
+                zeroQuantumHeader.ValueDeltaDataOffset +
+                zeroQuantumHeader.ValueDeltaStride + 2] = 1;
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(
+                    zeroQuantum,
+                    out _,
+                    out var zeroQuantumError),
+                Is.False);
+            StringAssert.Contains("zero-quantum", zeroQuantumError);
         }
 
         [Test]
