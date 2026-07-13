@@ -122,6 +122,16 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(imported.HasTheme("Night"), Is.False);
             Assert.That(imported.Themes.Length, Is.EqualTo(1));
             Assert.That(imported.Themes[0].Id, Is.EqualTo("night"));
+            Assert.That(imported.PropertyCount, Is.GreaterThan(0));
+            Assert.That(imported.PropertyIr.Length, Is.GreaterThan(0));
+            Assert.That(imported.Themes[0].PropertyIr.Length, Is.GreaterThan(0));
+            Assert.That(
+                LottiePropertyIr.ArePropertySchemasCompatible(
+                    imported.PropertyIr,
+                    imported.Themes[0].PropertyIr,
+                    out string schemaError),
+                Is.True,
+                schemaError);
             CollectionAssert.AreEqual(
                 new[] { 0d, 0d, 1d, 1d },
                 SlotColor(JObject.Parse(Encoding.UTF8.GetString(
@@ -130,6 +140,40 @@ namespace BabyCheese.Lottie.Tests
                 imported.BakedIr.ToArray(),
                 imported.Themes[0].BakedIr.ToArray(),
                 "A color theme must produce a distinct baked vertex-color stream.");
+
+            byte[] incompatiblePropertyIr = LottiePropertyIrWriter.WriteJson(
+                "{\"layers\":[{\"ks\":{\"r\":{\"a\":0,\"k\":0}}}]}" );
+            var invalid = UnityEngine.ScriptableObject.CreateInstance<LottieAsset>();
+            invalid.SetImportedData(
+                imported.AnimationId,
+                imported.AnimationName,
+                imported.SourceVersion,
+                imported.Width,
+                imported.Height,
+                imported.FrameRate,
+                imported.InFrame,
+                imported.OutFrame,
+                RenderPath.Mesh,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                imported.BakedIr.ToArray(),
+                imported.SourceJsonUtf8.ToArray(),
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                "broken",
+                new[]
+                {
+                    new LottieTheme(
+                        "broken",
+                        imported.Themes[0].BakedIr.ToArray(),
+                        imported.Themes[0].SourceJsonUtf8.ToArray(),
+                        incompatiblePropertyIr)
+                },
+                Array.Empty<LottieBinding>(),
+                imported.PropertyIr.ToArray());
+            Assert.That(invalid.IsValid, Is.False, "An incompatible theme LPIR schema was accepted.");
+            UnityEngine.Object.DestroyImmediate(invalid);
         }
 
         private static double[] FillColor(JObject root)

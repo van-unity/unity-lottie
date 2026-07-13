@@ -1,3 +1,4 @@
+using System;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -24,6 +25,7 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Native));
             Assert.That(asset.NativeFeatures, Is.EqualTo(LottieFeature.TrackMattes));
             Assert.That(asset.BakedFrameCount, Is.EqualTo(48));
+            Assert.That(asset.PropertyCount, Is.EqualTo(480));
             Assert.That(asset.BakedIr.Length, Is.GreaterThan(64));
             Assert.That(asset.LayerRoutes.Length, Is.EqualTo(6));
             Assert.That(asset.LayerRoutes[0].RenderPath, Is.EqualTo(RenderPath.Native));
@@ -85,6 +87,46 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(second.IsCreated, Is.True);
             asset.ReleaseGeometryArena(second);
             Assert.That(second.IsCreated, Is.False);
+        }
+
+        [Test]
+        public void CorruptSerializedPropertyIrInvalidatesTheAssetAndArenaRejectsIt()
+        {
+            var source = AssetDatabase.LoadAssetAtPath<LottieAsset>(GoldenPath);
+            Assert.That(source, Is.Not.Null);
+            byte[] corrupt = source.PropertyIr.ToArray();
+            Assert.That(corrupt.Length, Is.GreaterThan(LottiePropertyIr.HeaderSize));
+            corrupt[0] ^= 0xff;
+
+            var rejected = ScriptableObject.CreateInstance<LottieAsset>();
+            rejected.SetImportedData(
+                source.AnimationId,
+                source.AnimationName,
+                source.SourceVersion,
+                source.Width,
+                source.Height,
+                source.FrameRate,
+                source.InFrame,
+                source.OutFrame,
+                RenderPath.Mesh,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                source.BakedIr.ToArray(),
+                source.SourceJsonUtf8.ToArray(),
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                Array.Empty<LottieTheme>(),
+                Array.Empty<LottieBinding>(),
+                corrupt);
+
+            Assert.That(rejected.IsValid, Is.False);
+            Assert.That(rejected.PropertyCount, Is.Zero);
+            Assert.That(
+                () => new LottieGeometryArena(source.BakedIr.ToArray(), corrupt),
+                Throws.TypeOf<FormatException>());
+            UnityEngine.Object.DestroyImmediate(rejected);
         }
     }
 }

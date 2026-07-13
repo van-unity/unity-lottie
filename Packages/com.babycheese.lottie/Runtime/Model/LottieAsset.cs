@@ -73,18 +73,35 @@ namespace BabyCheese.Lottie
         [SerializeField] private string id;
         [SerializeField] private byte[] bakedIr = Array.Empty<byte>();
         [SerializeField] private byte[] sourceJsonUtf8 = Array.Empty<byte>();
+        [SerializeField] private byte[] propertyIr = Array.Empty<byte>();
 
         public string Id => id;
 
         internal ReadOnlySpan<byte> BakedIr => bakedIr;
         internal ReadOnlySpan<byte> SourceJsonUtf8 => sourceJsonUtf8;
         internal byte[] BakedIrBytes => bakedIr;
+        internal ReadOnlySpan<byte> PropertyIr => propertyIr;
+        internal byte[] PropertyIrBytes => propertyIr;
 
         internal LottieTheme(string importedId, byte[] importedBakedIr, byte[] importedSourceJson)
+            : this(
+                importedId,
+                importedBakedIr,
+                importedSourceJson,
+                Array.Empty<byte>())
+        {
+        }
+
+        internal LottieTheme(
+            string importedId,
+            byte[] importedBakedIr,
+            byte[] importedSourceJson,
+            byte[] importedPropertyIr)
         {
             id = importedId ?? string.Empty;
             bakedIr = importedBakedIr ?? Array.Empty<byte>();
             sourceJsonUtf8 = importedSourceJson ?? Array.Empty<byte>();
+            propertyIr = importedPropertyIr ?? Array.Empty<byte>();
         }
     }
 
@@ -105,6 +122,8 @@ namespace BabyCheese.Lottie
         [SerializeField, TextArea(2, 10)] private string featureReport;
         [SerializeField, TextArea(2, 10)] private string importDiagnostic;
         [SerializeField] private byte[] bakedIr = Array.Empty<byte>();
+        [SerializeField] private byte[] propertyIr = Array.Empty<byte>();
+        [SerializeField] private int propertyCount;
         [SerializeField] private int bakedFrameCount;
         [SerializeField] private int maximumBakedVertexCount;
         [SerializeField] private int maximumBakedIndexCount;
@@ -135,6 +154,7 @@ namespace BabyCheese.Lottie
         public LottieFeature NativeFeatures => nativeFeatures;
         public string FeatureReport => featureReport;
         public string ImportDiagnostic => importDiagnostic;
+        public int PropertyCount => propertyCount;
         public int BakedFrameCount => bakedFrameCount;
         public ReadOnlySpan<byte> SourceJsonUtf8 => sourceJsonUtf8;
         public ReadOnlySpan<LottieMarker> Markers => markers;
@@ -144,8 +164,15 @@ namespace BabyCheese.Lottie
         public ReadOnlySpan<LottieBinding> Bindings => bindings;
 
         internal ReadOnlySpan<byte> BakedIr => bakedIr;
+        internal ReadOnlySpan<byte> PropertyIr => propertyIr;
         internal int MaximumBakedVertexCount => maximumBakedVertexCount;
         internal int MaximumBakedIndexCount => maximumBakedIndexCount;
+
+        /// <summary>Returns the stable id used to query a canonical imported property path.</summary>
+        public static ulong ComputePropertyId(ReadOnlySpan<char> canonicalPath)
+        {
+            return LottiePropertyIr.ComputePropertyId(canonicalPath);
+        }
 
         internal LottieGeometryArena AcquireGeometryArena()
         {
@@ -165,13 +192,17 @@ namespace BabyCheese.Lottie
             {
                 EnsureThemeArenaStorage();
                 if (themeGeometryArenas[themeIndex] == null || !themeGeometryArenas[themeIndex].IsCreated)
-                    themeGeometryArenas[themeIndex] = new LottieGeometryArena(themes[themeIndex].BakedIrBytes);
+                {
+                    themeGeometryArenas[themeIndex] = new LottieGeometryArena(
+                        themes[themeIndex].BakedIrBytes,
+                        themes[themeIndex].PropertyIrBytes);
+                }
                 themeGeometryArenaLeaseCounts[themeIndex]++;
                 return themeGeometryArenas[themeIndex];
             }
 
             if (geometryArena == null || !geometryArena.IsCreated)
-                geometryArena = new LottieGeometryArena(bakedIr);
+                geometryArena = new LottieGeometryArena(bakedIr, propertyIr);
 
             geometryArenaLeaseCount++;
             return geometryArena;
@@ -353,6 +384,51 @@ namespace BabyCheese.Lottie
             LottieTheme[] importedThemes,
             LottieBinding[] importedBindings)
         {
+            SetImportedData(
+                importedAnimationId,
+                importedName,
+                importedVersion,
+                importedWidth,
+                importedHeight,
+                importedFrameRate,
+                importedInFrame,
+                importedOutFrame,
+                importedRenderPath,
+                importedNativeFeatures,
+                importedFeatureReport,
+                importedDiagnostic,
+                importedBakedIr,
+                importedJson,
+                importedMarkers,
+                importedLayerRoutes,
+                importedInitialThemeId,
+                importedThemes,
+                importedBindings,
+                Array.Empty<byte>());
+        }
+
+        internal void SetImportedData(
+            string importedAnimationId,
+            string importedName,
+            string importedVersion,
+            int importedWidth,
+            int importedHeight,
+            float importedFrameRate,
+            float importedInFrame,
+            float importedOutFrame,
+            RenderPath importedRenderPath,
+            LottieFeature importedNativeFeatures,
+            string importedFeatureReport,
+            string importedDiagnostic,
+            byte[] importedBakedIr,
+            byte[] importedJson,
+            LottieMarker[] importedMarkers,
+            LottieLayerRouteInfo[] importedLayerRoutes,
+            string importedInitialThemeId,
+            LottieTheme[] importedThemes,
+            LottieBinding[] importedBindings,
+            byte[] importedPropertyIr)
+        {
             DisposeGeometryArena();
             animationId = importedAnimationId ?? string.Empty;
             animationName = importedName ?? importedAnimationId ?? name;
@@ -374,6 +450,15 @@ namespace BabyCheese.Lottie
             bakedFrameCount = validBakedIr ? bakedHeader.FrameCount : 0;
             maximumBakedVertexCount = validBakedIr ? bakedHeader.MaxVertexCount : 0;
             maximumBakedIndexCount = validBakedIr ? bakedHeader.MaxIndexCount : 0;
+            propertyIr = importedPropertyIr ?? Array.Empty<byte>();
+            var propertyHeader = default(LottiePropertyIrHeader);
+            bool validPropertyIr = propertyIr.Length == 0 || LottiePropertyIr.TryReadHeader(
+                propertyIr,
+                out propertyHeader,
+                out _);
+            propertyCount = validPropertyIr && propertyIr.Length > 0
+                ? propertyHeader.PropertyCount
+                : 0;
             sourceJsonUtf8 = importedJson ?? Array.Empty<byte>();
             markers = importedMarkers ?? Array.Empty<LottieMarker>();
             SortMarkersByTime(markers);
@@ -381,10 +466,11 @@ namespace BabyCheese.Lottie
             initialThemeId = importedInitialThemeId ?? string.Empty;
             themes = importedThemes ?? Array.Empty<LottieTheme>();
             bindings = importedBindings ?? Array.Empty<LottieBinding>();
-            bool validThemes = ValidateThemes(themes, initialThemeId);
+            bool validThemes = ValidateThemes(themes, initialThemeId, propertyIr);
             bool validBindings = ValidateBindings(bindings);
             isValid = width > 0 && height > 0 && frameRate > 0f && outFrame > inFrame &&
-                      sourceJsonUtf8.Length > 0 && validBakedIr && validThemes && validBindings;
+                      sourceJsonUtf8.Length > 0 && validBakedIr && validPropertyIr &&
+                      validThemes && validBindings;
         }
 
         public bool HasTheme(string themeId)
@@ -442,7 +528,10 @@ namespace BabyCheese.Lottie
             return -1;
         }
 
-        private static bool ValidateThemes(LottieTheme[] importedThemes, string importedInitialThemeId)
+        private static bool ValidateThemes(
+            LottieTheme[] importedThemes,
+            string importedInitialThemeId,
+            ReadOnlySpan<byte> baselinePropertyIr)
         {
             for (var index = 0; index < importedThemes.Length; index++)
             {
@@ -450,6 +539,19 @@ namespace BabyCheese.Lottie
                 if (theme == null || string.IsNullOrEmpty(theme.Id) ||
                     theme.SourceJsonUtf8.Length == 0 ||
                     !LottieBakedIr.TryReadHeader(theme.BakedIr, out _, out _))
+                {
+                    return false;
+                }
+                if (baselinePropertyIr.Length == 0)
+                {
+                    if (theme.PropertyIr.Length != 0)
+                        return false;
+                }
+                else if (theme.PropertyIr.Length == 0 ||
+                         !LottiePropertyIr.ArePropertySchemasCompatible(
+                             baselinePropertyIr,
+                             theme.PropertyIr,
+                             out _))
                 {
                     return false;
                 }

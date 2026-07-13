@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace BabyCheese.Lottie.Editor
 {
-    [ScriptedImporter(6, new[] { "tgs", "lottie" }, new[] { "json" })]
+    [ScriptedImporter(7, new[] { "tgs", "lottie" }, new[] { "json" })]
     internal sealed class LottieImporter : ScriptedImporter
     {
         public override void OnImportAsset(AssetImportContext context)
@@ -62,6 +62,12 @@ namespace BabyCheese.Lottie.Editor
                         importedBindings,
                         out JObject root,
                         out string expressionDiagnostic);
+                    byte[] propertyIr = LottiePropertyIrWriter.Write(root);
+                    if (!LottiePropertyIr.TryReadHeader(propertyIr, out _, out string propertyError))
+                    {
+                        throw new FormatException(
+                            $"Animation '{animation.Id}' property IR is invalid: {propertyError}");
+                    }
                     var capability = LottieCapabilityAnalysis.Analyze(root);
                     var animationName = root.Value<string>("nm") ?? animation.Id;
                     var frames = LottieMeshBaker.Bake(
@@ -73,6 +79,7 @@ namespace BabyCheese.Lottie.Editor
                         animation.Id,
                         themeBake.Variants,
                         importedBindings,
+                        propertyIr,
                         out string themeDiagnostic);
                     var markers = ReadMarkers(root);
                     var featureReport = BuildFeatureReport(root, capability);
@@ -105,7 +112,8 @@ namespace BabyCheese.Lottie.Editor
                         BuildLayerRoutes(capability),
                         animation.InitialThemeId,
                         themes,
-                        importedBindings.ToArray());
+                        importedBindings.ToArray(),
+                        propertyIr);
 
                     imported.Add(animation.Id, asset);
                     importedInOrder.Add(asset);
@@ -231,6 +239,7 @@ namespace BabyCheese.Lottie.Editor
             string animationId,
             IReadOnlyList<LottieThemeBakeVariant> variants,
             List<LottieBinding> importedBindings,
+            byte[] baselinePropertyIr,
             out string diagnostic)
         {
             if (variants.Count == 0)
@@ -250,6 +259,20 @@ namespace BabyCheese.Lottie.Editor
                     importedBindings,
                     out JObject managedRoot,
                     out string expressionDiagnostic);
+                byte[] propertyIr = LottiePropertyIrWriter.Write(managedRoot);
+                if (!LottiePropertyIr.TryReadHeader(propertyIr, out _, out string propertyError))
+                {
+                    throw new FormatException(
+                        $"Theme '{variant.Id}' property IR is invalid: {propertyError}");
+                }
+                if (!LottiePropertyIr.ArePropertySchemasCompatible(
+                        baselinePropertyIr,
+                        propertyIr,
+                        out string schemaError))
+                {
+                    throw new FormatException(
+                        $"Theme '{variant.Id}' property schema is incompatible: {schemaError}");
+                }
                 var frames = LottieMeshBaker.Bake(
                     managedRoot,
                     out string bakeDiagnostic,
@@ -257,7 +280,8 @@ namespace BabyCheese.Lottie.Editor
                 themes[index] = new LottieTheme(
                     variant.Id,
                     LottieBakedIrWriter.Write(frames),
-                    SerializeJson(nativeRoot));
+                    SerializeJson(nativeRoot),
+                    propertyIr);
                 string variantDiagnostic = AppendDiagnostic(
                     bakeDiagnostic,
                     expressionDiagnostic);

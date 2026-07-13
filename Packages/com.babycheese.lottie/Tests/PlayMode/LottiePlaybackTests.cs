@@ -351,7 +351,158 @@ namespace BabyCheese.Lottie.Tests
         }
 #endif
 
+        [UnityTest]
+        public IEnumerator ManagedPropertyReadbackUsesSubframesNonzeroInFrameAndPerInstanceState()
+        {
+            var source = LoadValidGoldenAsset();
+            var discoveryAsset = CreateManagedCopy(source);
+            var firstObject = new GameObject("First Managed Property Readback");
+            var first = firstObject.AddComponent<LottieRenderer>();
+            first.BackendPreference = LottieBackendPreference.Managed;
+            first.Asset = discoveryAsset;
+            ulong[] propertyIds = ReadPropertyIds(discoveryAsset);
+            Assert.That(propertyIds.Length, Is.EqualTo(discoveryAsset.PropertyCount));
+            Assert.That(
+                TryFindSubframeChange(
+                    first,
+                    discoveryAsset,
+                    propertyIds,
+                    out ulong propertyId,
+                    out int absoluteFrame,
+                    out Vector4 expectedEarly,
+                    out Vector4 expectedLate),
+                Is.True,
+                "The golden animation did not expose an animated LPIR value within an integer frame.");
+            Assert.That(absoluteFrame, Is.GreaterThan(0));
+
+            float shiftedOutFrame = absoluteFrame + (source.OutFrame - source.InFrame);
+            var shiftedAsset = CreateManagedCopy(source, absoluteFrame, shiftedOutFrame);
+            Assert.That(shiftedAsset.InFrame, Is.EqualTo(absoluteFrame));
+            first.Asset = shiftedAsset;
+            var secondObject = new GameObject("Second Managed Property Readback");
+            var second = secondObject.AddComponent<LottieRenderer>();
+            second.BackendPreference = LottieBackendPreference.Managed;
+            second.Asset = shiftedAsset;
+
+            float earlyTime = 0.2f / shiftedAsset.FrameRate;
+            float lateTime = 0.8f / shiftedAsset.FrameRate;
+            first.SeekSeconds(earlyTime);
+            Assert.That(first.TryGetEvaluatedProperty(propertyId, out Vector4 firstEarly), Is.True);
+            AssertVector4(firstEarly, expectedEarly);
+            second.SeekSeconds(lateTime);
+            Assert.That(second.TryGetEvaluatedProperty(propertyId, out Vector4 secondLate), Is.True);
+            AssertVector4(secondLate, expectedLate);
+            Assert.That((firstEarly - secondLate).sqrMagnitude, Is.GreaterThan(0.00000001f));
+
+            Assert.That(first.TryGetEvaluatedProperty(propertyId, out Vector4 firstStillEarly), Is.True);
+            AssertVector4(firstStillEarly, expectedEarly);
+            Assert.That(second.TryGetEvaluatedProperty(propertyId, out Vector4 secondStillLate), Is.True);
+            AssertVector4(secondStillLate, expectedLate);
+            var properties = new MaterialPropertyBlock();
+            first.MeshRenderer.GetPropertyBlock(properties);
+            Assert.That(properties.GetFloat("_LottieFrame"), Is.Zero);
+            first.SeekSeconds(lateTime);
+            Assert.That(first.TryGetEvaluatedProperty(propertyId, out Vector4 firstLate), Is.True);
+            AssertVector4(firstLate, expectedLate);
+            first.MeshRenderer.GetPropertyBlock(properties);
+            Assert.That(
+                properties.GetFloat("_LottieFrame"),
+                Is.Zero,
+                "Subframe LPIR evaluation must occur before the integer mesh-frame early return.");
+
+            Object.Destroy(firstObject);
+            Object.Destroy(secondObject);
+            Object.Destroy(discoveryAsset);
+            Object.Destroy(shiftedAsset);
+            yield return null;
+        }
+
+        private static ulong[] ReadPropertyIds(LottieAsset asset)
+        {
+            var result = new ulong[asset.PropertyCount];
+            LottieGeometryArena arena = asset.AcquireGeometryArena();
+            try
+            {
+                for (var propertyIndex = 0; propertyIndex < result.Length; propertyIndex++)
+                {
+                    result[propertyIndex] = LottiePropertyIr.ReadProperty(
+                        arena.PropertyBytes,
+                        arena.PropertyHeader,
+                        propertyIndex).PropertyId;
+                }
+            }
+            finally
+            {
+                asset.ReleaseGeometryArena(arena);
+            }
+            return result;
+        }
+
+        private static bool TryFindSubframeChange(
+            LottieRenderer renderer,
+            LottieAsset asset,
+            ulong[] propertyIds,
+            out ulong propertyId,
+            out int absoluteFrame,
+            out Vector4 earlyValue,
+            out Vector4 lateValue)
+        {
+            propertyId = 0;
+            absoluteFrame = 0;
+            earlyValue = default;
+            lateValue = default;
+            var earlyValues = new Vector4[propertyIds.Length];
+            int firstFrame = Mathf.Max(1, Mathf.CeilToInt(asset.InFrame));
+            int lastFrame = Mathf.FloorToInt(asset.OutFrame) - 1;
+            for (var frame = firstFrame; frame <= lastFrame; frame++)
+            {
+                renderer.SeekFrame(frame + 0.2f);
+                for (var propertyIndex = 0; propertyIndex < propertyIds.Length; propertyIndex++)
+                {
+                    Assert.That(
+                        renderer.TryGetEvaluatedProperty(
+                            propertyIds[propertyIndex],
+                            out earlyValues[propertyIndex]),
+                        Is.True);
+                }
+
+                renderer.SeekFrame(frame + 0.8f);
+                for (var propertyIndex = 0; propertyIndex < propertyIds.Length; propertyIndex++)
+                {
+                    Assert.That(
+                        renderer.TryGetEvaluatedProperty(
+                            propertyIds[propertyIndex],
+                            out Vector4 candidate),
+                        Is.True);
+                    if ((earlyValues[propertyIndex] - candidate).sqrMagnitude <= 0.00000001f)
+                        continue;
+                    propertyId = propertyIds[propertyIndex];
+                    absoluteFrame = frame;
+                    earlyValue = earlyValues[propertyIndex];
+                    lateValue = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static void AssertVector4(Vector4 actual, Vector4 expected)
+        {
+            Assert.That(actual.x, Is.EqualTo(expected.x).Within(0.00001f));
+            Assert.That(actual.y, Is.EqualTo(expected.y).Within(0.00001f));
+            Assert.That(actual.z, Is.EqualTo(expected.z).Within(0.00001f));
+            Assert.That(actual.w, Is.EqualTo(expected.w).Within(0.00001f));
+        }
+
         private static LottieAsset CreateManagedCopy(LottieAsset source)
+        {
+            return CreateManagedCopy(source, source.InFrame, source.OutFrame);
+        }
+
+        private static LottieAsset CreateManagedCopy(
+            LottieAsset source,
+            float importedInFrame,
+            float importedOutFrame)
         {
             var copy = ScriptableObject.CreateInstance<LottieAsset>();
             copy.SetImportedData(
@@ -361,15 +512,20 @@ namespace BabyCheese.Lottie.Tests
                 source.Width,
                 source.Height,
                 source.FrameRate,
-                source.InFrame,
-                source.OutFrame,
+                importedInFrame,
+                importedOutFrame,
                 RenderPath.Mesh,
                 LottieFeature.None,
                 "Managed performance-test copy",
                 string.Empty,
                 CloneBakedIr(source),
                 CloneBytes(source.SourceJsonUtf8),
-                Array.Empty<LottieMarker>());
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                Array.Empty<LottieTheme>(),
+                Array.Empty<LottieBinding>(),
+                CloneBytes(source.PropertyIr));
             return copy;
         }
 

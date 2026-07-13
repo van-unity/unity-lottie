@@ -118,6 +118,18 @@ namespace BabyCheese.Lottie
             ? meshFilter.sharedMesh.vertexCount
             : 0;
 
+        /// <summary>
+        /// Reads the currently evaluated value for a stable property id on the managed backend.
+        /// This does not imply that the baked managed geometry was transformed by the value.
+        /// </summary>
+        public bool TryGetEvaluatedProperty(ulong propertyId, out Vector4 value)
+        {
+            if (backend is ManagedMeshBackend managed)
+                return managed.TryGetEvaluatedProperty(propertyId, out value);
+            value = default;
+            return false;
+        }
+
         internal MeshFilter MeshFilter => meshFilter;
         internal MeshRenderer MeshRenderer => meshRenderer;
 
