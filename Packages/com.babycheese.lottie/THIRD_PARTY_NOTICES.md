@@ -8,10 +8,27 @@ upstream revisions:
 | ThorVG | `v1.0.7` | `1eef89b3ae16e7a00ccc7d8fadb493cc27f56d26` | <https://github.com/thorvg/thorvg> |
 | HarfBuzz | `14.2.1` | `56feae4035bdd48f62ba2b8d8c16232d4d89b3a4` | <https://github.com/harfbuzz/harfbuzz> |
 | FreeType | `VER-2-14-3` | `0a0221a1347e2f1e07c395263540026e9a0aa7c7` | <https://gitlab.freedesktop.org/freetype/freetype> |
+| SheenBidi | `v3.0.0` | `cfe430e7375a7845b679adae9d51dac6deaa8858` | <https://github.com/Tehreer/SheenBidi> |
 | LibTessDotNet | `v1.1.15` | `0f7cf440d1793fbec4cd73e09f3c8daf0becf279` | <https://github.com/speps/LibTessDotNet> |
 
 These tag-to-commit mappings were verified against the primary repository APIs
 on 2026-07-13.
+
+The following exact editor-only binaries are distributed with the package.
+Their provenance, package hashes, assembly hashes, and retained license files
+are recorded in `Editor/ThirdParty/SOURCES.md`.
+
+| Component | Version | Source revision | License |
+|---|---:|---|---|
+| Jint | `4.12.0` | `c37378b652fb5a2c34177977e179929e49e1d989` | BSD-2-Clause |
+| Acornima | `1.6.2` | `93b19e4e2ce0bd2c0fdca9deb92b39d1f5d9f53b` | BSD-3-Clause |
+
+The editor also contains five Noto variable fonts from Google Fonts commit
+`ec0464b978de222073645d6d3366f3fdf03376d8`, licensed under the SIL Open Font
+License 1.1. The package tests contain unchanged Lottie Animation Community
+fixtures from commit `5426108a62988d24f55f1999b44e844791eb8ccf`,
+licensed under MIT. Exact file paths and hashes are retained in the adjacent
+`SOURCES.md` / `SOURCE.md` files.
 
 The package also declares these external Unity Package Manager dependencies.
 They are resolved from the Unity Registry rather than vendored into Baby Cheese
@@ -25,12 +42,18 @@ Lottie; their license and notice files remain part of each installed package.
 | `com.unity.nuget.newtonsoft-json` | `3.2.1` | Unity Registry package wrapping Newtonsoft.Json |
 | `com.unity.render-pipelines.universal` | `17.3.0` | Unity Registry package |
 
-The license bodies below were copied from the pinned source files
+The license bodies below were copied from the pinned source files and tracked
+license files
 `thorvg/LICENSE`, `thorvg/src/loaders/lottie/rapidjson/LICENSE`,
 `thorvg/src/loaders/webp/LICENSE`, `harfbuzz/COPYING`,
-`harfbuzz/src/ms-use/COPYING`, and `freetype/docs/FTL.TXT`. The FreeType
-Project License, rather than GPLv2, is the license selected for the packaged
-FreeType binaries.
+`harfbuzz/src/ms-use/COPYING`, `harfbuzz/src/hb-ucd.cc`,
+`freetype/docs/FTL.TXT`,
+`sheenbidi/LICENSE`, `Editor/ThirdParty/*.LICENSE.txt`,
+`Editor/ThirdParty/Acornima.NOTICE.txt`, `Editor/Fonts/Bundled/OFL.txt`, and
+`Tests/Fixtures/Community/LICENSE`. The Unicode License V3 text was copied from
+<https://www.unicode.org/license.txt> on 2026-07-13.
+The FreeType Project License, rather than GPLv2, is the license selected for
+the packaged FreeType binaries.
 
 The enabled ThorVG PNG and JPEG loaders also include notices from
 `thorvg/src/loaders/png/tvgLodePng.h` and
@@ -42,8 +65,10 @@ ThorVG is built with its Lottie, SVG, PNG, JPEG, and WebP loaders. Consequently,
 the bundled RapidJSON, LodePNG, jpgd, and WebP notices below apply. Its `extra`
 array is empty, so the JerryScript expression engine is not compiled; its
 license is retained below for source provenance. HarfBuzz's Microsoft Universal
-Shaping Engine data notice also applies. If those build options change,
-re-audit the pinned source trees before distributing new binaries.
+Shaping Engine data notice also applies. HarfBuzz and SheenBidi contain
+generated lookup tables derived from Unicode 17.0 data, so the Unicode License
+V3 notice below applies as well. If those build options change, re-audit the
+pinned source trees before distributing new binaries.
 
 ## LibTessDotNet
 
@@ -79,6 +104,116 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in this Software without prior written authorization from Silicon
 Graphics, Inc.
 
+## Jint 4.12.0 (editor only)
+
+The `netstandard2.1` Jint assembly is vendored under `Editor/ThirdParty` and is
+enabled only for the Unity Editor.
+
+BSD 2-Clause License
+
+Copyright (c) 2013, Sebastien Ros
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## Acornima 1.6.2 (editor only)
+
+The `netstandard2.1` Acornima assembly is vendored under `Editor/ThirdParty`
+and is enabled only for the Unity Editor.
+
+Copyright (c) Adam Simon. All rights reserved.
+BSD 3-Clause License - <https://opensource.org/licenses/BSD-3-Clause>
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+- Neither the name of Acornima nor the names of its contributors may be used
+  to endorse or promote products derived from this software without specific
+  prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Acornima's retained upstream notice follows:
+
+This software is a fork of the following software, originally licensed under
+the BSD 3-Clause License:
+
+Esprima.NET - <https://github.com/sebastienros/esprima-dotnet>
+
+Copyright (c) Sebastien Ros. All rights reserved.
+BSD 3-Clause License - <https://opensource.org/licenses/BSD-3-Clause>
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+- Neither the name of Esprima-Dotnet nor the names of its contributors may be
+  used to endorse or promote products derived from this software without
+  specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+A copy of the BSD-3 license can be found here:
+<https://github.com/sebastienros/esprima-dotnet/blob/main/LICENSE.txt>
+
+This software also adopts ideas and solutions invented by other free and open
+source software projects, including but not limited to:
+
+- acorn (MIT License) - <https://github.com/acornjs/acorn>
+- AcornSharp (MIT License) - <https://github.com/MatthewSmit/AcornSharp>
+- Test262-Harness-dotnet (MIT License) -
+  <https://github.com/lahma/test262-harness-dotnet>
+
 ## ThorVG
 
 MIT License
@@ -103,6 +238,13 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## SheenBidi 3.0.0
+
+Copyright (C) 2014-2026 Muhammad Tayyab Akram
+
+SheenBidi is distributed under the Apache License, Version 2.0. The complete
+license terms are reproduced in the shared Apache License section below.
+
 ## JerryScript present in ThorVG source (not compiled)
 
 Copyright JS Foundation and other contributors, <http://js.foundation>
@@ -120,11 +262,14 @@ The ThorVG source notes that Apache License 2.0 is not compatible with GPLv2.
 The provided scripts disable `lottie_exp`. Any future GPLv2 build that enables
 it must instead isolate or replace JerryScript.
 
-### Apache License 2.0
+## Apache License 2.0 (SheenBidi and JerryScript)
+
+The following terms apply to the shipped SheenBidi binaries and to the
+JerryScript source retained in the pinned ThorVG source tree.
 
 Apache License
 Version 2.0, January 2004
-<https://www.apache.org/licenses/>
+http://www.apache.org/licenses/
 
 TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
@@ -157,7 +302,8 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
    "Work" shall mean the work of authorship, whether in Source or Object form,
    made available under the License, as indicated by a copyright notice that is
-   included in or attached to the work.
+   included in or attached to the work (an example is provided in the Appendix
+   below).
 
    "Derivative Works" shall mean any work, whether in Source or Object form,
    that is based on (or derived from) the Work and for which the editorial
@@ -283,6 +429,29 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    accepting any such warranty or additional liability.
 
 END OF TERMS AND CONDITIONS
+
+APPENDIX: How to apply the Apache License to your work.
+
+To apply the Apache License to your work, attach the following boilerplate
+notice, with the fields enclosed by brackets "[]" replaced with your own
+identifying information. (Don't include the brackets!) The text should be
+enclosed in the appropriate comment syntax for the file format. We also
+recommend that a file or class name and description of purpose be included on
+the same "printed page" as the copyright notice for easier identification
+within third-party archives.
+
+Copyright [yyyy] [name of copyright owner]
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+this file except in compliance with the License. You may obtain a copy of the
+License at
+
+<http://www.apache.org/licenses/LICENSE-2.0>
+
+Unless required by applicable law or agreed to in writing, software distributed
+under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
 
 ## RapidJSON bundled by ThorVG
 
@@ -425,6 +594,25 @@ PARTICULAR PURPOSE. THE SOFTWARE PROVIDED HEREUNDER IS ON AN "AS IS" BASIS, AND
 THE COPYRIGHT HOLDER HAS NO OBLIGATION TO PROVIDE MAINTENANCE, SUPPORT, UPDATES,
 ENHANCEMENTS, OR MODIFICATIONS.
 
+### HarfBuzz built-in Unicode implementation
+
+The packaged HarfBuzz builds disable ICU and compile `hb-ucd.cc` as their
+built-in Unicode-property implementation.
+
+Copyright (C) 2012 Grigori Goronzy <greg@kinoho.net>
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+
 ### Microsoft Universal Shaping Engine data in HarfBuzz
 
 MIT License
@@ -447,6 +635,51 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## Unicode 17.0 data in HarfBuzz and SheenBidi
+
+The HarfBuzz and SheenBidi binaries contain generated character-property,
+script, bidi, bracket, mirroring, and emoji lookup tables derived from Unicode
+17.0 data files. Those data files identify the Unicode Terms of Use, which
+apply the following Unicode License V3 to Unicode Data Files and Software.
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY DOWNLOADING,
+INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR SOFTWARE, YOU
+UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE TERMS AND CONDITIONS
+OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT DOWNLOAD, INSTALL, COPY,
+DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+data files and any associated documentation (the "Data Files") or software and
+any associated documentation (the "Software") to deal in the Data Files or
+Software without restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, and/or sell copies of the Data Files
+or Software, and to permit persons to whom the Data Files or Software are
+furnished to do so, provided that either (a) this copyright and permission
+notice appear with all copies of the Data Files or Software, or (b) this
+copyright and permission notice appear in associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF THIRD
+PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE BE
+LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES, OR ANY
+DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall not be
+used in advertising or otherwise to promote the sale, use or other dealings in
+these Data Files or Software without prior written authorization of the
+copyright holder.
 
 ## FreeType
 
@@ -649,3 +882,137 @@ COMPUTING RESEARCH LAB OR NEW MEXICO STATE UNIVERSITY BE LIABLE FOR ANY CLAIM,
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+## Bundled Noto variable fonts
+
+The following fonts are distributed as editor import resources under
+`Editor/Fonts/Bundled`. Static imports embed derived subsets and dynamic text
+may retain a full font. The copyright notices below are taken from each tracked
+font's embedded `name` table:
+
+- `NotoSans-VF.ttf.bytes`: Copyright 2022 The Noto Project Authors
+  (<https://github.com/notofonts/latin-greek-cyrillic>)
+- `NotoSansArabic-VF.ttf.bytes`: Copyright 2022 The Noto Project Authors
+  (<https://github.com/notofonts/arabic>)
+- `NotoSansDevanagari-VF.ttf.bytes`: Copyright 2022 The Noto Project Authors
+  (<https://github.com/notofonts/devanagari>)
+- `NotoSansSC-VF.ttf.bytes`: (c) 2014-2021 Adobe
+  (<http://www.adobe.com/>), with Reserved Font Name `Source`.
+- `NotoEmoji-VF.ttf.bytes`: Copyright 2013 Google LLC
+
+All five fonts are licensed under the SIL Open Font License, Version 1.1.
+
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+
+### Preamble
+
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and open
+framework in which fonts may be shared and improved in partnership with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The fonts,
+including any derivative works, can be bundled, embedded, redistributed and/or
+sold with any software provided that any reserved names are not used by
+derivative works. The fonts and derivatives, however, cannot be released under
+any other type of license. The requirement for fonts to remain under this
+license does not apply to any document created using the fonts or their
+derivatives.
+
+### Definitions
+
+"Font Software" refers to the set of files released by the Copyright Holder(s)
+under this license and clearly marked as such. This may include source files,
+build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the copyright
+statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting, or
+substituting -- in part or in whole -- any of the components of the Original
+Version, by changing formats or by porting the Font Software to a new
+environment.
+
+"Author" refers to any designer, engineer, programmer, technical writer or
+other person who contributed to the Font Software.
+
+### Permission & Conditions
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+the Font Software, to use, study, copy, merge, embed, modify, redistribute, and
+sell modified and unmodified copies of the Font Software, subject to the
+following conditions:
+
+1. Neither the Font Software nor any of its individual components, in Original
+   or Modified Versions, may be sold by itself.
+
+2. Original or Modified Versions of the Font Software may be bundled,
+   redistributed and/or sold with any software, provided that each copy
+   contains the above copyright notice and this license. These can be included
+   either as stand-alone text files, human-readable headers or in the
+   appropriate machine-readable metadata fields within text or binary files as
+   long as those fields can be easily viewed by the user.
+
+3. No Modified Version of the Font Software may use the Reserved Font Name(s)
+   unless explicit written permission is granted by the corresponding
+   Copyright Holder. This restriction only applies to the primary font name as
+   presented to the users.
+
+4. The name(s) of the Copyright Holder(s) or the Author(s) of the Font Software
+   shall not be used to promote, endorse or advertise any Modified Version,
+   except to acknowledge the contribution(s) of the Copyright Holder(s) and the
+   Author(s) or with their explicit written permission.
+
+5. The Font Software, modified or unmodified, in part or in whole, must be
+   distributed entirely under this license, and must not be distributed under
+   any other license. The requirement for fonts to remain under this license
+   does not apply to any document created using the Font Software.
+
+### Termination
+
+This license becomes null and void if any of the above conditions are not met.
+
+### Disclaimer
+
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF COPYRIGHT, PATENT,
+TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR
+ANY CLAIM, DAMAGES OR OTHER LIABILITY, INCLUDING ANY GENERAL, SPECIAL,
+INDIRECT, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, WHETHER IN AN ACTION OF
+CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF THE USE OR INABILITY TO USE
+THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
+
+## Lottie Animation Community test fixtures
+
+The files under `Tests/Fixtures/Community` are vendored unchanged from the
+official `lottie-animation-community/tests` repository at commit
+`5426108a62988d24f55f1999b44e844791eb8ccf`. They include five Lottie JSON
+files and one JPEG image, as listed in the adjacent `SOURCE.md`.
+
+MIT License
+
+Copyright (c) 2021 Joint Development Foundation Projects, LLC, [Lottie
+Animation Community] Series.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
