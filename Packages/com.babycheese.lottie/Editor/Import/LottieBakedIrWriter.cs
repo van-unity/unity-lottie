@@ -8,6 +8,7 @@ namespace BabyCheese.Lottie.Editor
     {
         internal Vector3[] Vertices { get; }
         internal Color32[] Colors { get; }
+        internal int[] LayerOwners { get; }
         internal int[] Indices { get; }
         internal Bounds Bounds { get; }
 
@@ -16,11 +17,32 @@ namespace BabyCheese.Lottie.Editor
             Color32[] colors,
             int[] indices,
             Bounds bounds)
+            : this(vertices, colors, CreateUnowned(vertices), indices, bounds)
+        {
+        }
+
+        internal LottieBakedMeshFrame(
+            Vector3[] vertices,
+            Color32[] colors,
+            int[] layerOwners,
+            int[] indices,
+            Bounds bounds)
         {
             Vertices = vertices;
             Colors = colors;
+            LayerOwners = layerOwners;
             Indices = indices;
             Bounds = bounds;
+        }
+
+        private static int[] CreateUnowned(Vector3[] vertices)
+        {
+            if (vertices == null)
+                return null;
+            var owners = new int[vertices.Length];
+            for (var index = 0; index < owners.Length; index++)
+                owners[index] = -1;
+            return owners;
         }
     }
 
@@ -48,7 +70,8 @@ namespace BabyCheese.Lottie.Editor
             for (var frameIndex = 0; frameIndex < frames.Count; frameIndex++)
             {
                 LottieBakedMeshFrame frame = frames[frameIndex];
-                if (frame.Vertices == null || frame.Colors == null || frame.Indices == null)
+                if (frame.Vertices == null || frame.Colors == null ||
+                    frame.LayerOwners == null || frame.Indices == null)
                 {
                     throw new ArgumentException(
                         $"Baked Lottie frame {frameIndex} contains a null array.",
@@ -59,6 +82,13 @@ namespace BabyCheese.Lottie.Editor
                     throw new ArgumentException(
                         $"Baked Lottie frame {frameIndex} has {frame.Vertices.Length} vertices but " +
                         $"{frame.Colors.Length} colors.",
+                        nameof(frames));
+                }
+                if (frame.LayerOwners.Length != frame.Vertices.Length)
+                {
+                    throw new ArgumentException(
+                        $"Baked Lottie frame {frameIndex} has {frame.Vertices.Length} vertices but " +
+                        $"{frame.LayerOwners.Length} layer owners.",
                         nameof(frames));
                 }
                 ValidateBounds(frame.Bounds, frameIndex);
@@ -78,6 +108,13 @@ namespace BabyCheese.Lottie.Editor
                     minimumY = Math.Min(minimumY, vertex.y);
                     maximumX = Math.Max(maximumX, vertex.x);
                     maximumY = Math.Max(maximumY, vertex.y);
+                    if (frame.LayerOwners[vertexIndex] < -1)
+                    {
+                        throw new ArgumentException(
+                            $"Baked Lottie frame {frameIndex} vertex {vertexIndex} has invalid layer owner " +
+                            $"{frame.LayerOwners[vertexIndex]}.",
+                            nameof(frames));
+                    }
                 }
 
                 for (var index = 0; index < frame.Indices.Length; index++)
@@ -150,6 +187,7 @@ namespace BabyCheese.Lottie.Editor
                     bytes[vertexOffset + 5] = color.g;
                     bytes[vertexOffset + 6] = color.b;
                     bytes[vertexOffset + 7] = color.a;
+                    WriteInt32(bytes, vertexOffset + 8, frame.LayerOwners[vertexIndex]);
                     vertexOffset += LottieBakedIr.PackedVertexStride;
                 }
 

@@ -85,6 +85,7 @@ namespace BabyCheese.Lottie.Editor
         {
             var vertices = new List<Vector3>(1024);
             var colors = new List<Color32>(1024);
+            var layerOwners = new List<int>(1024);
             var triangles = new List<int>(2048);
 
             // Lottie stores the front-most layer first. Emit back-to-front for alpha blending.
@@ -130,6 +131,7 @@ namespace BabyCheese.Lottie.Editor
                         matteVertices,
                         matteColors,
                         matteTriangles);
+                    int firstClippedVertex = vertices.Count;
                     AppendAlphaMatte(
                         contentVertices,
                         contentColors,
@@ -140,17 +142,59 @@ namespace BabyCheese.Lottie.Editor
                         vertices,
                         colors,
                         triangles);
+                    AppendLayerOwners(layerOwners, vertices.Count - firstClippedVertex, -1);
                     continue;
                 }
 
+                int firstLayerVertex = vertices.Count;
                 RenderShapeLayer(layer, compositionFrame, vertices, colors, triangles);
+                int owner = HasDefaultLayerTimingChain(layer) ? i : -1;
+                AppendLayerOwners(layerOwners, vertices.Count - firstLayerVertex, owner);
             }
 
             return new LottieBakedMeshFrame(
                 vertices.ToArray(),
                 colors.ToArray(),
+                layerOwners.ToArray(),
                 triangles.ToArray(),
                 CalculateBounds(vertices));
+        }
+
+        private static void AppendLayerOwners(List<int> destination, int count, int owner)
+        {
+            for (var index = 0; index < count; index++)
+                destination.Add(owner);
+        }
+
+        private bool HasDefaultLayerTimingChain(JObject layer)
+        {
+            JObject current = layer;
+            for (var depth = 0; depth <= layers.Count; depth++)
+            {
+                if (!HasDefaultNumericValue(current["st"], 0d) ||
+                    !HasDefaultNumericValue(current["sr"], 1d))
+                {
+                    return false;
+                }
+                int? parentIndex = current.Value<int?>("parent");
+                if (!parentIndex.HasValue ||
+                    !layersByIndex.TryGetValue(parentIndex.Value, out current))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool HasDefaultNumericValue(JToken token, double expected)
+        {
+            if (!HasValue(token))
+                return true;
+            if (token.Type is not JTokenType.Integer and not JTokenType.Float)
+                return false;
+            double value = token.Value<double>();
+            return !double.IsNaN(value) && !double.IsInfinity(value) &&
+                   Math.Abs(value - expected) <= 0.0000001d;
         }
 
         private void RenderShapeLayer(

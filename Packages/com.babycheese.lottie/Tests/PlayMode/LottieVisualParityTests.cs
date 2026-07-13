@@ -1,5 +1,8 @@
 #if UNITY_EDITOR_OSX
+using System;
 using System.Collections;
+using System.IO;
+using System.Text;
 using NUnit.Framework;
 using Unity.Collections;
 using UnityEditor;
@@ -12,6 +15,7 @@ namespace BabyCheese.Lottie.Tests
     public sealed class LottieVisualParityTests
     {
         private const string GoldenPath = "Assets/TestLottie/Juggling ball.lottie";
+        private const string RenderDrivenPath = "Assets/__BabyCheeseRenderDrivenVisual.json";
         private const int TestLayer = 30;
 
         [UnityTest]
@@ -119,6 +123,101 @@ namespace BabyCheese.Lottie.Tests
             yield return null;
         }
 
+        [UnityTest]
+        public IEnumerator ManagedLpirDrivesSubframeTransformOpacityAndBoundColorPixelsWithZeroGc()
+        {
+            File.WriteAllBytes(RenderDrivenPath, Encoding.UTF8.GetBytes(RenderDrivenJson()));
+            AssetDatabase.ImportAsset(
+                RenderDrivenPath,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(RenderDrivenPath);
+            Assert.That(asset, Is.Not.Null);
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            Assert.That(asset.Bindings.Length, Is.EqualTo(1));
+
+            var renderObject = new GameObject("Lottie Render-driven Visual Subject");
+            renderObject.SetActive(false);
+            renderObject.layer = TestLayer;
+            var renderer = renderObject.AddComponent<LottieRenderer>();
+            renderer.BackendPreference = LottieBackendPreference.Managed;
+            renderer.Asset = asset;
+
+            var cameraObject = new GameObject("Lottie Render-driven Visual Camera");
+            var camera = cameraObject.AddComponent<Camera>();
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.clear;
+            camera.cullingMask = 1 << TestLayer;
+            camera.orthographic = true;
+            camera.orthographicSize = asset.Height / 200f;
+            camera.nearClipPlane = 0.1f;
+            camera.farClipPlane = 20f;
+            camera.transform.position = new Vector3(0f, 0f, -10f);
+            camera.enabled = false;
+
+            var target = new RenderTexture(
+                64,
+                64,
+                24,
+                RenderTextureFormat.ARGB32,
+                RenderTextureReadWrite.Linear)
+            {
+                name = "Lottie Render-driven Visual Target",
+                antiAliasing = 1,
+                filterMode = FilterMode.Point,
+                wrapMode = TextureWrapMode.Clamp
+            };
+            target.Create();
+            camera.targetTexture = target;
+            renderObject.SetActive(true);
+            yield return null;
+
+            try
+            {
+                renderer.SeekFrame(10f);
+                Color32[] baseline = Capture(camera, target);
+                PixelSummary baselineSummary = Summarize(baseline, target.width);
+                Assert.That(baselineSummary.VisiblePixels, Is.GreaterThan(0));
+                Assert.That(baselineSummary.Strongest.r, Is.GreaterThan(240));
+                Assert.That(baselineSummary.Strongest.b, Is.LessThan(10));
+
+                renderer.SeekFrame(10.5f);
+                Assert.That(renderer.TrySetBinding(asset.Bindings[0].Id, Color.blue), Is.True);
+                Color32[] driven = Capture(camera, target);
+                PixelSummary drivenSummary = Summarize(driven, target.width);
+                Assert.That(drivenSummary.VisiblePixels, Is.GreaterThan(0));
+                Assert.That(
+                    drivenSummary.CenterX,
+                    Is.GreaterThan(baselineSummary.CenterX + 7f),
+                    "The exact subframe LPIR position did not move rendered pixels.");
+                Assert.That(drivenSummary.Strongest.r, Is.LessThan(10));
+                Assert.That(drivenSummary.Strongest.b, Is.InRange(180, 200));
+                Assert.That(
+                    drivenSummary.Strongest.a,
+                    Is.InRange(185, 195),
+                    "The exact subframe LPIR opacity did not fade rendered pixels.");
+
+                renderer.SeekFrame(10.25f);
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (var iteration = 0; iteration < 64; iteration++)
+                    renderer.SeekFrame(10f + (iteration & 1) * 0.75f);
+                Assert.That(
+                    GC.GetAllocatedBytesForCurrentThread() - before,
+                    Is.Zero,
+                    "The graphics-enabled LPIR-driven steady-state path allocated managed memory.");
+            }
+            finally
+            {
+                camera.targetTexture = null;
+                target.Release();
+                Object.Destroy(target);
+                Object.Destroy(cameraObject);
+                Object.Destroy(renderObject);
+                AssetDatabase.DeleteAsset(RenderDrivenPath);
+            }
+
+            yield return null;
+        }
+
         private static Color32[] Capture(Camera camera, RenderTexture target)
         {
             RenderTexture previous = RenderTexture.active;
@@ -185,6 +284,47 @@ namespace BabyCheese.Lottie.Tests
                 (float)(premultipliedColorError / (count * 3d)));
         }
 
+        private static PixelSummary Summarize(Color32[] pixels, int width)
+        {
+            long visiblePixels = 0;
+            double weightedX = 0d;
+            double alphaWeight = 0d;
+            var strongest = default(Color32);
+            for (var index = 0; index < pixels.Length; index++)
+            {
+                Color32 pixel = pixels[index];
+                if (pixel.a >= 8)
+                    visiblePixels++;
+                weightedX += index % width * pixel.a;
+                alphaWeight += pixel.a;
+                if (pixel.a > strongest.a)
+                    strongest = pixel;
+            }
+            return new PixelSummary(
+                visiblePixels,
+                alphaWeight > 0d ? (float)(weightedX / alphaWeight) : 0f,
+                strongest);
+        }
+
+        private static string RenderDrivenJson()
+        {
+            return
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":10,\"op\":12,\"w\":32,\"h\":32," +
+                "\"layers\":[{\"ty\":4,\"ind\":1,\"ip\":10,\"op\":12,\"st\":0," +
+                "\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]}," +
+                "\"p\":{\"a\":1,\"k\":[{\"t\":10,\"s\":[0,0],\"e\":[10,0]," +
+                "\"o\":{\"x\":[0.333333],\"y\":[0.333333]}}," +
+                "{\"t\":11,\"s\":[10,0],\"i\":{\"x\":[0.666667],\"y\":[0.666667]}}]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]},\"r\":{\"a\":0,\"k\":0}," +
+                "\"o\":{\"a\":1,\"k\":[{\"t\":10,\"s\":[100],\"e\":[50]," +
+                "\"o\":{\"x\":[0.333333],\"y\":[0.333333]}}," +
+                "{\"t\":11,\"s\":[50],\"i\":{\"x\":[0.666667],\"y\":[0.666667]}}]}}," +
+                "\"shapes\":[{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[16,16]}," +
+                "\"s\":{\"a\":0,\"k\":[12,12]},\"r\":{\"a\":0,\"k\":0}}," +
+                "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]," +
+                "\"x\":\"data.color\"},\"o\":{\"a\":0,\"k\":100},\"r\":1}]}]}";
+        }
+
         private static double PremultipliedError(byte left, byte leftAlpha, byte right, byte rightAlpha)
         {
             double leftPremultiplied = left * leftAlpha / 65025d;
@@ -212,6 +352,20 @@ namespace BabyCheese.Lottie.Tests
                 AlphaIntersectionOverUnion = alphaIntersectionOverUnion;
                 AlphaMeanAbsoluteError = alphaMeanAbsoluteError;
                 PremultipliedRgbMeanAbsoluteError = premultipliedRgbMeanAbsoluteError;
+            }
+        }
+
+        private readonly struct PixelSummary
+        {
+            internal readonly long VisiblePixels;
+            internal readonly float CenterX;
+            internal readonly Color32 Strongest;
+
+            internal PixelSummary(long visiblePixels, float centerX, Color32 strongest)
+            {
+                VisiblePixels = visiblePixels;
+                CenterX = centerX;
+                Strongest = strongest;
             }
         }
     }

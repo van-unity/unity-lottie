@@ -2,6 +2,7 @@
 using System;
 using System.Collections;
 using System.Diagnostics;
+using System.IO;
 using System.Text;
 using NUnit.Framework;
 using UnityEditor;
@@ -111,9 +112,15 @@ namespace BabyCheese.Lottie.Tests
             }
 
             var sharedFrameMesh = renderers[0].MeshFilter.sharedMesh;
+            var sharedMaterial = renderers[0].MeshRenderer.sharedMaterial;
             Assert.That(sharedFrameMesh, Is.Not.Null);
+            Assert.That(sharedMaterial, Is.Not.Null);
+            Assert.That(sharedMaterial.enableInstancing, Is.True);
             for (var instance = 1; instance < renderers.Length; instance++)
+            {
                 Assert.That(renderers[instance].MeshFilter.sharedMesh, Is.SameAs(sharedFrameMesh));
+                Assert.That(renderers[instance].MeshRenderer.sharedMaterial, Is.SameAs(sharedMaterial));
+            }
 
             var stopwatch = Stopwatch.StartNew();
             var before = GC.GetAllocatedBytesForCurrentThread();
@@ -255,6 +262,56 @@ namespace BabyCheese.Lottie.Tests
 
             Object.Destroy(gameObject);
             Object.Destroy(asset);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator ImportedGeometryBindingAutoRoutesNativeAndUpdatesThorVGSlot()
+        {
+            const string path = "Assets/__BabyCheeseNativeGeometryBinding.json";
+            const string json =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":2,\"w\":32,\"h\":32," +
+                "\"layers\":[{\"ty\":4,\"ind\":1,\"ip\":0,\"op\":2," +
+                "\"ks\":{\"o\":{\"a\":0,\"k\":100},\"r\":{\"a\":0,\"k\":0}," +
+                "\"p\":{\"a\":0,\"k\":[0,0]},\"a\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]}}," +
+                "\"shapes\":[{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[16,16]}," +
+                "\"s\":{\"a\":0,\"k\":[12,12],\"x\":\"data.size\"}," +
+                "\"r\":{\"a\":0,\"k\":0}},{\"ty\":\"fl\"," +
+                "\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}]}]}";
+            GameObject gameObject = null;
+            try
+            {
+                File.WriteAllBytes(path, Encoding.UTF8.GetBytes(json));
+                AssetDatabase.ImportAsset(
+                    path,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(path);
+                Assert.That(asset, Is.Not.Null);
+                Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+                Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Native));
+                Assert.That(asset.Bindings.Length, Is.EqualTo(1));
+                StringAssert.Contains("Auto routes 1 imported slot to Native", asset.ImportDiagnostic);
+
+                gameObject = new GameObject("Imported Native Geometry Binding Test");
+                var renderer = gameObject.AddComponent<LottieRenderer>();
+                renderer.Asset = asset;
+                Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+                uint baselineHash = TextureHash((Texture2D)renderer.OutputTexture);
+
+                Assert.That(
+                    renderer.TrySetBinding(asset.Bindings[0].Id, new Vector2(28f, 28f)),
+                    Is.True);
+                uint enlargedHash = TextureHash((Texture2D)renderer.OutputTexture);
+                Assert.That(enlargedHash, Is.Not.EqualTo(baselineHash));
+            }
+            finally
+            {
+                if (gameObject != null)
+                    Object.Destroy(gameObject);
+                AssetDatabase.DeleteAsset(path);
+            }
             yield return null;
         }
 

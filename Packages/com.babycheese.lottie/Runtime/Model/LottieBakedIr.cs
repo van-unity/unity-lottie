@@ -83,9 +83,9 @@ namespace BabyCheese.Lottie
     {
         // The little-endian byte sequence is "BLIR".
         internal const uint Magic = 0x52494c42u;
-        internal const int CurrentVersion = 1;
+        internal const int CurrentVersion = 2;
         internal const int HeaderSize = 64;
-        internal const int PackedVertexStride = 8;
+        internal const int PackedVertexStride = 12;
         internal const int FrameRecordStride = 40;
 
         internal static bool TryReadHeader(
@@ -222,6 +222,20 @@ namespace BabyCheese.Lottie
                     return false;
                 }
 
+                int absoluteVertexOffset = candidate.VertexDataOffset + frame.VertexByteOffset;
+                for (var vertexIndex = 0; vertexIndex < frame.VertexCount; vertexIndex++)
+                {
+                    int owner = ReadInt32(
+                        bytes,
+                        absoluteVertexOffset + vertexIndex * PackedVertexStride + 8);
+                    if (owner < -1)
+                    {
+                        error = $"Baked Lottie IR frame {frameIndex} vertex {vertexIndex} contains " +
+                                $"invalid layer owner {owner}.";
+                        return false;
+                    }
+                }
+
                 int absoluteIndexOffset = candidate.IndexDataOffset + frame.IndexByteOffset;
                 for (var index = 0; index < frame.IndexCount; index++)
                 {
@@ -301,6 +315,12 @@ namespace BabyCheese.Lottie
                    (uint)bytes[offset + 1] << 8 |
                    (uint)bytes[offset + 2] << 16 |
                    (uint)bytes[offset + 3] << 24;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static int ReadInt32(NativeArray<byte> bytes, int offset)
+        {
+            return unchecked((int)ReadUInt32(bytes, offset));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

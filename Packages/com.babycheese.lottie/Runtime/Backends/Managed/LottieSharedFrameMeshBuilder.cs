@@ -13,13 +13,14 @@ namespace BabyCheese.Lottie
 {
     internal static class LottieSharedFrameMeshBuilder
     {
-        private const int SharedVertexStride = 20;
+        private const int SharedVertexStride = 24;
 
         private static readonly VertexAttributeDescriptor[] VertexLayout =
         {
             new VertexAttributeDescriptor(VertexAttribute.Position, VertexAttributeFormat.Float32, 3),
             new VertexAttributeDescriptor(VertexAttribute.Color, VertexAttributeFormat.UNorm8, 4),
-            new VertexAttributeDescriptor(VertexAttribute.TexCoord1, VertexAttributeFormat.Float32, 1)
+            new VertexAttributeDescriptor(VertexAttribute.TexCoord1, VertexAttributeFormat.Float32, 1),
+            new VertexAttributeDescriptor(VertexAttribute.TexCoord2, VertexAttributeFormat.Float32, 1)
         };
 
         internal static Mesh Build(
@@ -260,6 +261,12 @@ namespace BabyCheese.Lottie
                     throw new FormatException(
                         $"Baked Lottie IR frame {frameIndex} vertex {vertexIndex} contains an invalid quantized position.");
                 }
+                int owner = LottieBakedIr.ReadInt32(bytes, sourceOffset + 8);
+                if (owner < -1)
+                {
+                    throw new FormatException(
+                        $"Baked Lottie IR frame {frameIndex} vertex {vertexIndex} contains invalid layer owner {owner}.");
+                }
             }
 
             int absoluteIndexOffset = checked((int)indexStart);
@@ -405,6 +412,7 @@ namespace BabyCheese.Lottie
             internal byte Blue;
             internal byte Alpha;
             internal float Frame;
+            internal float LayerOwner;
         }
 
         [BurstCompile]
@@ -438,7 +446,8 @@ namespace BabyCheese.Lottie
                         Green = Source[sourceOffset + 5],
                         Blue = Source[sourceOffset + 6],
                         Alpha = Source[sourceOffset + 7],
-                        Frame = frameIndex
+                        Frame = frameIndex,
+                        LayerOwner = LottieBakedIr.ReadInt32(Source, sourceOffset + 8)
                     };
                 }
 

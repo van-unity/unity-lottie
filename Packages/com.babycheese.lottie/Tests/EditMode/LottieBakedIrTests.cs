@@ -57,6 +57,9 @@ namespace BabyCheese.Lottie.Tests
                 Assert.That(arena.Bytes[colorOffset + 1], Is.EqualTo(frames[1].Colors[2].g));
                 Assert.That(arena.Bytes[colorOffset + 2], Is.EqualTo(frames[1].Colors[2].b));
                 Assert.That(arena.Bytes[colorOffset + 3], Is.EqualTo(frames[1].Colors[2].a));
+                Assert.That(
+                    LottieBakedIr.ReadInt32(arena.Bytes, colorOffset + 4),
+                    Is.EqualTo(frames[1].LayerOwners[2]));
 
                 var lastIndexOffset = header.IndexDataOffset + frame.IndexByteOffset +
                                       (frame.IndexCount - 1) * sizeof(uint);
@@ -86,6 +89,11 @@ namespace BabyCheese.Lottie.Tests
             WriteUInt32(invalidIndex, header.IndexDataOffset, uint.MaxValue);
             Assert.That(LottieBakedIr.TryReadHeader(invalidIndex, out _, out var indexError), Is.False);
             StringAssert.Contains("references vertex", indexError);
+
+            var invalidOwner = (byte[])valid.Clone();
+            WriteUInt32(invalidOwner, header.VertexDataOffset + 8, unchecked((uint)-2));
+            Assert.That(LottieBakedIr.TryReadHeader(invalidOwner, out _, out var ownerError), Is.False);
+            StringAssert.Contains("layer owner", ownerError);
         }
 
         [Test]
@@ -108,6 +116,16 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(
                 () => LottieBakedIrWriter.Write(new[] { invalidIndex }),
                 Throws.ArgumentException.With.Message.Contains("references vertex"));
+
+            var invalidOwners = new LottieBakedMeshFrame(
+                new[] { Vector3.zero },
+                new[] { new Color32(1, 2, 3, 4) },
+                Array.Empty<int>(),
+                Array.Empty<int>(),
+                new Bounds());
+            Assert.That(
+                () => LottieBakedIrWriter.Write(new[] { invalidOwners }),
+                Throws.ArgumentException.With.Message.Contains("layer owners"));
         }
 
         [Test]
@@ -134,6 +152,7 @@ namespace BabyCheese.Lottie.Tests
                         new Color32(0, 255, 0, 128),
                         new Color32(0, 0, 255, 64)
                     },
+                    new[] { 0, 0, 0 },
                     new[] { 0, 1, 2 },
                     new Bounds(new Vector3(0f, 1f, 0f), new Vector3(4f, 4f, 0f))),
                 new LottieBakedMeshFrame(
@@ -151,6 +170,7 @@ namespace BabyCheese.Lottie.Tests
                         new Color32(9, 10, 11, 12),
                         new Color32(13, 14, 15, 16)
                     },
+                    new[] { 1, 1, 1, 1 },
                     new[] { 0, 1, 2, 0, 2, 3 },
                     new Bounds(new Vector3(0.625f, 1.625f, 0f), new Vector3(7.75f, 8.25f, 0f)))
             };

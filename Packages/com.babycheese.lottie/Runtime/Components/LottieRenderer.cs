@@ -40,7 +40,7 @@ namespace BabyCheese.Lottie
         private MeshFilter meshFilter;
         private MeshRenderer meshRenderer;
         private ILottieRenderBackend backend;
-        private Material ownedMaterial;
+        private Material defaultMaterial;
         private float timeSeconds;
         private float segmentStart;
         private float segmentEnd;
@@ -120,7 +120,8 @@ namespace BabyCheese.Lottie
 
         /// <summary>
         /// Reads the currently evaluated value for a stable property id on the managed backend.
-        /// This does not imply that the baked managed geometry was transformed by the value.
+        /// Supported static-geometry transform, opacity, and solid-color channels also drive
+        /// the managed render directly; morphing channels retain baked-frame rendering.
         /// </summary>
         public bool TryGetEvaluatedProperty(ulong propertyId, out Vector4 value)
         {
@@ -152,14 +153,14 @@ namespace BabyCheese.Lottie
             playbackRevision++;
             playing = false;
             ReleaseBackend();
-            ReleaseOwnedMaterial();
+            ReleaseDefaultMaterial();
         }
 
         private void OnDestroy()
         {
             playbackRevision++;
             ReleaseBackend();
-            ReleaseOwnedMaterial();
+            ReleaseDefaultMaterial();
         }
 
         private void Update()
@@ -491,6 +492,7 @@ namespace BabyCheese.Lottie
 
             backend = managed;
             backend.Prepare(this, asset);
+            ApplyBindingState();
         }
 
         private bool TrySetNumericBinding(
@@ -563,13 +565,39 @@ namespace BabyCheese.Lottie
                 return true;
             }
 
+            if (backend is ManagedMeshBackend managed)
+            {
+                managed.ClearPropertyOverrides();
+                var applied = true;
+                ReadOnlySpan<LottieBinding> available = asset.Bindings;
+                for (var index = 0; index < assignedBindings.Length; index++)
+                {
+                    if (assignedBindings[index] == 0)
+                        continue;
+                    LottieBinding binding = available[index];
+                    if (binding.ValueKind is LottieBindingValueKind.Text or
+                        LottieBindingValueKind.Json or LottieBindingValueKind.Boolean ||
+                        !managed.TrySetPropertyOverride(
+                            LottieAsset.ComputePropertyId(binding.PropertyPath.AsSpan()),
+                            binding.ValueKind,
+                            bindingNumericValues[index],
+                            true))
+                    {
+                        applied = false;
+                    }
+                }
+                managed.Evaluate(timeSeconds);
+                if (applied)
+                    return true;
+            }
+
             if (!warnedAboutManagedBindings)
             {
                 warnedAboutManagedBindings = true;
                 Debug.LogWarning(
-                    $"Lottie asset '{asset.name}' accepted typed binding state, but its managed baked-frame " +
-                    "fallback cannot mutate arbitrary property slots. Select the native backend to apply bindings; " +
-                    "the fallback render remains deterministic.",
+                    $"Lottie asset '{asset.name}' has a binding that cannot drive its managed static-geometry " +
+                    "transform, opacity, or single-solid-color channels. Select the native backend for arbitrary " +
+                    "property or text bindings; unsupported managed channels remain at their deterministic fallback.",
                     this);
             }
             return false;
@@ -709,8 +737,13 @@ namespace BabyCheese.Lottie
             if (warnedAboutFallback)
                 return;
             warnedAboutFallback = true;
+            string requirement = asset.NativeFeatures != LottieFeature.None
+                ? asset.NativeFeatures.ToString()
+                : asset.Bindings.Length > 0
+                    ? "runtime binding slot application"
+                    : "its imported native route";
             Debug.LogWarning(
-                $"Lottie asset '{asset.name}' requires the native path for {asset.NativeFeatures}, but {reason}. " +
+                $"Lottie asset '{asset.name}' requires the native path for {requirement}, but {reason}. " +
                 "Rendering the baked mesh-able subset; parity features are skipped.",
                 this);
         }
@@ -975,11 +1008,11 @@ namespace BabyCheese.Lottie
                 return;
             if (materialOverride != null)
             {
-                ReleaseOwnedMaterial();
+                ReleaseDefaultMaterial();
                 meshRenderer.sharedMaterial = materialOverride;
                 return;
             }
-            if (ownedMaterial != null)
+            if (defaultMaterial != null)
                 return;
 
             var template = Resources.Load<Material>(DefaultMaterialResourcePath);
@@ -990,8 +1023,8 @@ namespace BabyCheese.Lottie
                     this);
                 return;
             }
-            ownedMaterial = new Material(template) { name = "Lottie Runtime Material" };
-            meshRenderer.sharedMaterial = ownedMaterial;
+            defaultMaterial = template;
+            meshRenderer.sharedMaterial = defaultMaterial;
         }
 
         private void ReleaseBackend()
@@ -1004,20 +1037,16 @@ namespace BabyCheese.Lottie
         {
             playbackRevision++;
             ReleaseBackend();
-            ReleaseOwnedMaterial();
+            ReleaseDefaultMaterial();
         }
 
-        private void ReleaseOwnedMaterial()
+        private void ReleaseDefaultMaterial()
         {
-            if (ownedMaterial == null)
+            if (defaultMaterial == null)
                 return;
-            if (meshRenderer != null && meshRenderer.sharedMaterial == ownedMaterial)
+            if (meshRenderer != null && meshRenderer.sharedMaterial == defaultMaterial)
                 meshRenderer.sharedMaterial = null;
-            if (Application.isPlaying)
-                Destroy(ownedMaterial);
-            else
-                DestroyImmediate(ownedMaterial);
-            ownedMaterial = null;
+            defaultMaterial = null;
         }
     }
 }

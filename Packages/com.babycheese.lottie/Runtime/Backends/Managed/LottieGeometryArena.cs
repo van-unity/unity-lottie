@@ -10,6 +10,8 @@ namespace BabyCheese.Lottie
         private NativeArray<byte> bytes;
         private NativeArray<byte> propertyBytes;
         private Mesh sharedFrameMesh;
+        private ushort renderDrivenEligibility;
+        private bool hasRenderDrivenEligibility;
 
         internal NativeArray<byte> Bytes => bytes;
         internal LottieBakedIrHeader Header { get; }
@@ -24,6 +26,27 @@ namespace BabyCheese.Lottie
             if (sharedFrameMesh == null)
                 sharedFrameMesh = LottieSharedFrameMeshBuilder.Build(bytes, Header, name);
             return sharedFrameMesh;
+        }
+
+        internal bool TryGetRenderDrivenEligibility(out ushort eligibility)
+        {
+            eligibility = renderDrivenEligibility;
+            return hasRenderDrivenEligibility;
+        }
+
+        internal void CacheRenderDrivenEligibility(ushort eligibility)
+        {
+            if (hasRenderDrivenEligibility)
+            {
+                if (renderDrivenEligibility != eligibility)
+                {
+                    throw new InvalidOperationException(
+                        "Shared managed geometry produced inconsistent render-driven eligibility.");
+                }
+                return;
+            }
+            renderDrivenEligibility = eligibility;
+            hasRenderDrivenEligibility = true;
         }
 
         internal LottieGeometryArena(byte[] source)
@@ -80,6 +103,8 @@ namespace BabyCheese.Lottie
         {
             DestroyUnityObject(sharedFrameMesh);
             sharedFrameMesh = null;
+            renderDrivenEligibility = 0;
+            hasRenderDrivenEligibility = false;
             if (propertyBytes.IsCreated)
                 propertyBytes.Dispose();
             propertyBytes = default;

@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace BabyCheese.Lottie.Editor
 {
-    [ScriptedImporter(9, new[] { "tgs", "lottie" }, new[] { "json" })]
+    [ScriptedImporter(10, new[] { "tgs", "lottie" }, new[] { "json" })]
     internal sealed class LottieImporter : ScriptedImporter
     {
         [SerializeField, Tooltip(
@@ -77,7 +77,7 @@ namespace BabyCheese.Lottie.Editor
                         importedBindings,
                         out JObject root,
                         out string expressionDiagnostic);
-                    RejectRuntimeTextBindings(
+                    RejectUnsupportedRuntimeBindings(
                         animation.Id,
                         string.Empty,
                         importedBindings,
@@ -109,6 +109,9 @@ namespace BabyCheese.Lottie.Editor
                         container.Fonts,
                         fontMap,
                         out string themeDiagnostic);
+                    capability = RouteRuntimeBindingsToNative(
+                        capability,
+                        importedBindings.Count);
                     var markers = ReadMarkers(root);
                     var featureReport = BuildFeatureReport(root, capability);
                     var diagnostic = BuildDiagnostic(
@@ -117,6 +120,15 @@ namespace BabyCheese.Lottie.Editor
                         handledParityFeatures);
                     diagnostic = AppendDiagnostic(diagnostic, themeDiagnostic);
                     diagnostic = AppendDiagnostic(diagnostic, expressionDiagnostic);
+                    if (importedBindings.Count > 0)
+                    {
+                        diagnostic = AppendDiagnostic(
+                            diagnostic,
+                            $"Runtime bindings: Auto routes {importedBindings.Count} imported slot" +
+                            $"{(importedBindings.Count == 1 ? string.Empty : "s")} to Native; " +
+                            "explicit Managed supports only proven static-geometry transform, opacity, " +
+                            "and single-solid-color channels.");
+                    }
                     diagnostic = AppendDiagnostic(
                         diagnostic,
                         BuildTextDiagnostic(textBake.Plan));
@@ -294,7 +306,7 @@ namespace BabyCheese.Lottie.Editor
                     importedBindings,
                     out JObject managedRoot,
                     out string expressionDiagnostic);
-                RejectRuntimeTextBindings(
+                RejectUnsupportedRuntimeBindings(
                     animationId,
                     variant.Id,
                     importedBindings,
@@ -414,7 +426,7 @@ namespace BabyCheese.Lottie.Editor
             return result;
         }
 
-        private static void RejectRuntimeTextBindings(
+        private static void RejectUnsupportedRuntimeBindings(
             string animationId,
             string themeId,
             List<LottieBinding> bindings,
@@ -423,16 +435,56 @@ namespace BabyCheese.Lottie.Editor
             for (var index = firstBinding; index < bindings.Count; index++)
             {
                 LottieBinding binding = bindings[index];
-                if (binding.ValueKind != LottieBindingValueKind.Text)
-                    continue;
                 string context = string.IsNullOrEmpty(themeId)
                     ? $"Animation '{animationId}'"
                     : $"Animation '{animationId}' theme '{themeId}'";
-                throw new FormatException(
-                    $"{context} contains runtime text binding '{binding.Id}' at " +
-                    $"'{binding.PropertyPath}', but the dedicated HarfBuzz runtime text " +
-                    "compositor is not available. Resolve the expression to static text before import.");
+                if (binding.ValueKind == LottieBindingValueKind.Text)
+                {
+                    throw new FormatException(
+                        $"{context} contains runtime text binding '{binding.Id}' at " +
+                        $"'{binding.PropertyPath}', but the dedicated HarfBuzz runtime text " +
+                        "compositor is not available. Resolve the expression to static text before import.");
+                }
+                if (binding.ValueKind == LottieBindingValueKind.Json)
+                {
+                    throw new FormatException(
+                        $"{context} contains runtime JSON binding '{binding.Id}' at " +
+                        $"'{binding.PropertyPath}', but this package has no validated raw-JSON binding API. " +
+                        "Rewrite the expression to return a number, vector, color, or boolean value.");
+                }
             }
+        }
+
+        private static LottieCapabilityResult RouteRuntimeBindingsToNative(
+            in LottieCapabilityResult capability,
+            int bindingCount)
+        {
+            if (bindingCount <= 0)
+                return capability;
+            ReadOnlySpan<LottieLayerRoute> sourceRoutes = capability.LayerRoutes;
+            var routes = new LottieLayerRoute[sourceRoutes.Length];
+            for (var index = 0; index < routes.Length; index++)
+            {
+                LottieLayerRoute route = sourceRoutes[index];
+                routes[index] = new LottieLayerRoute(
+                    route.CompositionSlot,
+                    route.SourceArraySlot,
+                    route.LayerName,
+                    route.LayerIndex,
+                    RenderPath.Native,
+                    route.Features);
+            }
+            string slotLabel = bindingCount == 1 ? "slot" : "slots";
+            string verb = bindingCount == 1 ? "requires" : "require";
+            string summary = capability.Features == LottieFeature.None
+                ? $"Native: {bindingCount} imported runtime binding {slotLabel} {verb} native slot application."
+                : capability.Summary +
+                  $" Runtime bindings: {bindingCount} imported {slotLabel} {verb} native slot application.";
+            return new LottieCapabilityResult(
+                RenderPath.Native,
+                capability.Features,
+                summary,
+                routes);
         }
 
         private static string BuildTextDiagnostic(LottieTextPlan plan)
