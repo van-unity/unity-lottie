@@ -1,0 +1,723 @@
+diff --git a/src/loaders/lottie/meson.build b/src/loaders/lottie/meson.build
+index f55c9984000e5833f66417a2a40f2fb50a45d510..dac3519cab0d2f2d99d6c3c6ecde29056b0bf153 100644
+--- a/src/loaders/lottie/meson.build
++++ b/src/loaders/lottie/meson.build
+@@ -22,11 +22,15 @@ source_file = [
+    'tvgLottieModel.cpp',
+    'tvgLottieModifier.cpp',
+    'tvgLottieParserHandler.cpp',
+-   'tvgLottieParser.cpp'
++   'tvgLottieParser.cpp',
++   'thirdparty/clipper2/src/clipper.engine.cpp'
+ ]
+ 
+ subloader_dep += [declare_dependency(
+-    include_directories : include_directories('.'),
++    include_directories : [
++        include_directories('.'),
++        include_directories('thirdparty/clipper2/include')
++    ],
+     sources : source_file
+ )]
+ 
+diff --git a/src/loaders/lottie/tvgLottieBuilder.cpp b/src/loaders/lottie/tvgLottieBuilder.cpp
+index bf157dadb429f3890de0fd7a9e25ad6513d07e80..91bc476b45d1f66b285e3f7d1bbd93e9da801af1 100644
+--- a/src/loaders/lottie/tvgLottieBuilder.cpp
++++ b/src/loaders/lottie/tvgLottieBuilder.cpp
+@@ -29,6 +29,7 @@
+ #include "tvgLottieModel.h"
+ #include "tvgLottieBuilder.h"
+ #include "tvgLottieExpressions.h"
++#include "clipper2/clipper.engine.h"
+ 
+ 
+ /************************************************************************/
+@@ -204,7 +205,7 @@ void LottieBuilder::updateTransform(LottieGroup* parent, LottieObject** child, f
+     Matrix m;
+     uint8_t opacity;
+ 
+-    if (parent->mergeable()) {
++    if (parent->mergeable() || ctx->geometryOnly) {
+         if (ctx->transform) {
+             _update(transform, frameNo, m, opacity, false, tween, exps);
+             *ctx->transform *= m;
+@@ -246,6 +247,16 @@ void LottieBuilder::updateGroup(LottieGroup* parent, LottieObject** child, float
+ 
+     if (!group->visible) return;
+ 
++    if (ctx->geometryOnly) {
++        Inlist<RenderContext> contexts;
++        auto childCtx = new RenderContext(*ctx, ctx->propagator, true);
++        childCtx->geometryOnly = true;
++        childCtx->merging = ctx->merging;
++        contexts.back(childCtx);
++        updateChildren(group, frameNo, contexts);
++        return;
++    }
++
+     // prepare render data
+ 
+     // special tune: sharing the context if the blending is compatible
+@@ -549,6 +560,370 @@ void LottieBuilder::updatePath(LottieGroup* parent, LottieObject** child, float
+ }
+ 
+ 
++static constexpr double MERGE_PATH_SCALE = 4096.0;
++static constexpr float MERGE_PATH_FLATNESS = 0.05f;
++static constexpr uint8_t MERGE_PATH_MAX_DEPTH = 12;
++
++
++static bool _appendClipperPoint(Clipper2Lib::Path64& path, const Point& point)
++{
++    auto x = static_cast<double>(point.x);
++    auto y = static_cast<double>(point.y);
++    auto limit = static_cast<double>(Clipper2Lib::MAX_COORD) / MERGE_PATH_SCALE;
++    if (!std::isfinite(x) || !std::isfinite(y) || fabs(x) > limit || fabs(y) > limit) return false;
++
++    Clipper2Lib::Point64 value{
++        static_cast<int64_t>(llround(x * MERGE_PATH_SCALE)),
++        static_cast<int64_t>(llround(y * MERGE_PATH_SCALE))
++    };
++    if (path.empty() || path.back().x != value.x || path.back().y != value.y) path.push_back(value);
++    return true;
++}
++
++
++static bool _flattenMergeCubic(const Bezier& curve, Clipper2Lib::Path64& path)
++{
++    struct PendingCurve
++    {
++        Bezier curve;
++        uint8_t depth;
++    };
++
++    std::vector<PendingCurve> pending;
++    pending.reserve(16);
++    pending.push_back({curve, 0});
++
++    while (!pending.empty()) {
++        auto current = pending.back();
++        pending.pop_back();
++        if (current.depth >= MERGE_PATH_MAX_DEPTH || current.curve.flatten(MERGE_PATH_FLATNESS)) {
++            if (!_appendClipperPoint(path, current.curve.end)) return false;
++            continue;
++        }
++
++        Bezier left, right;
++        current.curve.split(left, right);
++        auto nextDepth = static_cast<uint8_t>(current.depth + 1);
++        pending.push_back({right, nextDepth});
++        pending.push_back({left, nextDepth});
++    }
++    return true;
++}
++
++
++static void _finishMergeContour(Clipper2Lib::Path64& contour, Clipper2Lib::Paths64& paths)
++{
++    if (contour.size() > 1 && contour.front().x == contour.back().x && contour.front().y == contour.back().y) {
++        contour.pop_back();
++    }
++    if (contour.size() >= 3) paths.push_back(contour);
++    contour.clear();
++}
++
++
++static bool _mergeClipperPaths(const RenderPath& source, Clipper2Lib::Paths64& paths)
++{
++    Clipper2Lib::Path64 contour;
++    contour.reserve(32);
++    Point current{}, start{};
++    uint32_t pointIndex = 0;
++    bool active = false;
++
++    ARRAY_FOREACH(command, source.cmds) {
++        switch (*command) {
++            case PathCommand::MoveTo: {
++                if (pointIndex >= source.pts.count) return false;
++                if (active) _finishMergeContour(contour, paths);
++                current = start = source.pts[pointIndex++];
++                if (!_appendClipperPoint(contour, current)) return false;
++                active = true;
++                break;
++            }
++            case PathCommand::LineTo: {
++                if (!active || pointIndex >= source.pts.count) return false;
++                current = source.pts[pointIndex++];
++                if (!_appendClipperPoint(contour, current)) return false;
++                break;
++            }
++            case PathCommand::CubicTo: {
++                if (!active || pointIndex + 2 >= source.pts.count) return false;
++                Bezier curve{current, source.pts[pointIndex], source.pts[pointIndex + 1], source.pts[pointIndex + 2]};
++                pointIndex += 3;
++                if (!_flattenMergeCubic(curve, contour)) return false;
++                current = curve.end;
++                break;
++            }
++            case PathCommand::Close: {
++                if (active) _finishMergeContour(contour, paths);
++                current = start;
++                active = false;
++                break;
++            }
++        }
++    }
++    if (active) _finishMergeContour(contour, paths);
++    return pointIndex == source.pts.count;
++}
++
++
++static void _appendMergePath(const RenderPath& source, RenderPath& destination)
++{
++    destination.cmds.push(source.cmds);
++    destination.pts.push(source.pts);
++}
++
++
++static bool _appendTransformedMergePath(const RenderPath& source, const Matrix& transform, RenderPath& destination)
++{
++    auto commandCount = destination.cmds.count;
++    auto pointCount = destination.pts.count;
++    destination.cmds.push(source.cmds);
++    ARRAY_FOREACH(point, source.pts) {
++        auto transformed = *point * transform;
++        if (!std::isfinite(transformed.x) || !std::isfinite(transformed.y)) {
++            destination.cmds.count = commandCount;
++            destination.pts.count = pointCount;
++            return false;
++        }
++        destination.pts.push(transformed);
++    }
++    return true;
++}
++
++
++static bool _repeatMergePath(const RenderPath& source, const RenderRepeater& repeater, RenderPath& destination)
++{
++    if (repeater.cnt <= 0 || source.empty()) return true;
++
++    Matrix inverseTransform;
++    if (!inverse(&repeater.transform, &inverseTransform)) return false;
++
++    auto appendCopy = [&](int i) {
++        auto multiplier = repeater.offset + static_cast<float>(i);
++        auto transform = tvg::identity();
++        translate(&transform, repeater.position * multiplier + repeater.anchor);
++        scale(&transform, {
++            powf(repeater.scale.x * 0.01f, multiplier),
++            powf(repeater.scale.y * 0.01f, multiplier)
++        });
++        rotate(&transform, repeater.rotation * multiplier);
++        translateR(&transform, -repeater.anchor);
++        auto transformed = (repeater.transform * transform) * inverseTransform;
++        return _appendTransformedMergePath(source, transformed, destination);
++    };
++
++    if (repeater.inorder) {
++        for (int i = 0; i < repeater.cnt; ++i) {
++            if (!appendCopy(i)) return false;
++        }
++    } else {
++        for (int i = repeater.cnt - 1; i >= 0; --i) {
++            if (!appendCopy(i)) return false;
++        }
++    }
++    return true;
++}
++
++
++static bool _applyMergeModifiers(const RenderPath& source, const Array<RenderMergeModifier>& modifiers,
++                                 RenderPath& destination)
++{
++    if (modifiers.empty()) {
++        _appendMergePath(source, destination);
++        return true;
++    }
++
++    RenderPath stages[2];
++    const RenderPath* current = &source;
++    uint8_t stage = 0;
++    for (auto modifier = modifiers.end(); modifier > modifiers.begin();) {
++        --modifier;
++        auto& output = stages[stage];
++        output.clear();
++
++        if (modifier->type == RenderMergeModifier::Type::Trim) {
++            if (modifier->trim.begin == 0.0f && modifier->trim.end == 1.0f) {
++                _appendMergePath(*current, output);
++            } else {
++                modifier->trim.trim(*current, output);
++            }
++        } else if (!_repeatMergePath(*current, modifier->repeater, output)) {
++            return false;
++        }
++
++        current = &output;
++        stage ^= 1;
++    }
++
++    _appendMergePath(*current, destination);
++    return true;
++}
++
++
++static void _appendMergeSolution(const Clipper2Lib::Paths64& solution, RenderPath& destination)
++{
++    for (const auto& path : solution) {
++        if (path.size() < 3) continue;
++        destination.moveTo({
++            static_cast<float>(static_cast<double>(path[0].x) / MERGE_PATH_SCALE),
++            static_cast<float>(static_cast<double>(path[0].y) / MERGE_PATH_SCALE)
++        });
++        for (size_t i = 1; i < path.size(); ++i) {
++            destination.lineTo({
++                static_cast<float>(static_cast<double>(path[i].x) / MERGE_PATH_SCALE),
++                static_cast<float>(static_cast<double>(path[i].y) / MERGE_PATH_SCALE)
++            });
++        }
++        destination.close();
++    }
++}
++
++
++static bool _executeMergePath(LottieMergePath::Mode mode, const std::vector<Clipper2Lib::Paths64>& operands,
++                              Clipper2Lib::FillRule rule, Clipper2Lib::Paths64& solution)
++{
++    if (operands.empty()) return true;
++
++    if (operands.size() == 1) {
++        if (mode == LottieMergePath::Mode::Subtract || mode == LottieMergePath::Mode::Intersect) return true;
++        Clipper2Lib::Clipper64 clipper;
++        clipper.AddSubject(operands[0]);
++        return clipper.Execute(Clipper2Lib::ClipType::Union, rule, solution);
++    }
++
++    Clipper2Lib::Paths64 remainder;
++    size_t remainderCount = 0;
++    for (size_t i = 1; i < operands.size(); ++i) remainderCount += operands[i].size();
++    remainder.reserve(remainderCount);
++    for (size_t i = 1; i < operands.size(); ++i) {
++        remainder.insert(remainder.end(), operands[i].begin(), operands[i].end());
++    }
++
++    Clipper2Lib::ClipType operation;
++    switch (mode) {
++        case LottieMergePath::Mode::Add: operation = Clipper2Lib::ClipType::Union; break;
++        case LottieMergePath::Mode::Subtract: operation = Clipper2Lib::ClipType::Difference; break;
++        case LottieMergePath::Mode::Intersect: operation = Clipper2Lib::ClipType::Intersection; break;
++        case LottieMergePath::Mode::ExcludeIntersections: operation = Clipper2Lib::ClipType::Xor; break;
++        default: return false;
++    }
++
++    Clipper2Lib::Clipper64 clipper;
++    clipper.AddSubject(remainder);
++    clipper.AddClip(operands[0]);
++    return clipper.Execute(operation, rule, solution);
++}
++
++
++bool LottieBuilder::updateMergePathContents(LottieGroup* parent, Array<LottieObject*>& children,
++                                            LottieMergePath::Mode mode, float frameNo,
++                                            Inlist<RenderContext>& contexts, RenderContext* ctx,
++                                            RenderPath& output)
++{
++    std::vector<Clipper2Lib::Paths64> operands;
++    if (mode != LottieMergePath::Mode::Merge) operands.reserve(children.count);
++
++    ARRAY_REVERSE_FOREACH(content, children) {
++        auto object = *content;
++        auto operand = Shape::gen();
++        ctx->merging = operand;
++        bool isOperand = true;
++        bool modifiersApplied = false;
++
++        switch (object->type) {
++            case LottieObject::Group: {
++                auto group = static_cast<LottieGroup*>(object);
++                RenderContext nested(*ctx, ctx->propagator, true);
++                nested.geometryOnly = true;
++                nested.merging = nullptr;
++                auto& path = to<ShapeImpl>(operand)->rs.path;
++                if (!updateMergePathContents(group, group->children, LottieMergePath::Mode::Merge,
++                                             frameNo, contexts, &nested, path)) {
++                    Paint::rel(operand);
++                    return false;
++                }
++                modifiersApplied = true;
++                break;
++            }
++            case LottieObject::Transform: updateTransform(parent, &object, frameNo, contexts, ctx); isOperand = false; break;
++            case LottieObject::Rect: updateRect(parent, &object, frameNo, contexts, ctx); break;
++            case LottieObject::Ellipse: updateEllipse(parent, &object, frameNo, contexts, ctx); break;
++            case LottieObject::Path: updatePath(parent, &object, frameNo, contexts, ctx); break;
++            case LottieObject::Polystar: updatePolystar(parent, &object, frameNo, contexts, ctx); break;
++            case LottieObject::MergePath: updateMergePath(parent, &object, frameNo, contexts, ctx); break;
++            case LottieObject::Trimpath: updateTrimpath(parent, &object, frameNo, contexts, ctx); isOperand = false; break;
++            case LottieObject::Repeater: updateRepeater(parent, &object, frameNo, contexts, ctx); isOperand = false; break;
++            case LottieObject::RoundedCorner: updateRoundedCorner(parent, &object, frameNo, contexts, ctx); isOperand = false; break;
++            case LottieObject::OffsetPath: updateOffsetPath(parent, &object, frameNo, contexts, ctx); isOperand = false; break;
++            case LottieObject::PuckerBloat: updatePuckerBloat(parent, &object, frameNo, contexts, ctx); isOperand = false; break;
++            case LottieObject::ZigZag: updateZigZag(parent, &object, frameNo, contexts, ctx); isOperand = false; break;
++            default: isOperand = false; break;
++        }
++
++        if (isOperand) {
++            auto& path = to<ShapeImpl>(operand)->rs.path;
++            RenderPath processedPath;
++            const RenderPath* processed = &path;
++            if (!modifiersApplied) {
++                if (!_applyMergeModifiers(path, ctx->mergeModifiers, processedPath)) {
++                    TVGERR("LOTTIE", "MergePath modifier evaluation failed");
++                    Paint::rel(operand);
++                    return false;
++                }
++                processed = &processedPath;
++            }
++            if (mode == LottieMergePath::Mode::Merge) {
++                _appendMergePath(*processed, output);
++            } else {
++                Clipper2Lib::Paths64 paths;
++                if (!_mergeClipperPaths(*processed, paths)) {
++                    TVGERR("LOTTIE", "MergePath operand conversion failed");
++                    Paint::rel(operand);
++                    return false;
++                }
++                operands.push_back(std::move(paths));
++            }
++        }
++
++        ctx->merging = nullptr;
++        Paint::rel(operand);
++    }
++
++    if (mode != LottieMergePath::Mode::Merge) {
++        auto rule = ctx->propagator->fillRule() == FillRule::EvenOdd
++            ? Clipper2Lib::FillRule::EvenOdd
++            : Clipper2Lib::FillRule::NonZero;
++        Clipper2Lib::Paths64 solution;
++        if (!_executeMergePath(mode, operands, rule, solution)) {
++            TVGERR("LOTTIE", "MergePath boolean operation failed");
++            return false;
++        }
++        _appendMergeSolution(solution, output);
++    }
++    return true;
++}
++
++
++void LottieBuilder::updateMergePath(LottieGroup* parent, LottieObject** child, float frameNo,
++                                    Inlist<RenderContext>& contexts, RenderContext* ctx)
++{
++    auto merge = static_cast<LottieMergePath*>(*child);
++    if (merge->mode == LottieMergePath::Mode::Invalid) {
++        TVGERR("LOTTIE", "MergePath has an invalid mode");
++        return;
++    }
++
++    _draw(parent, merge, ctx);
++    auto& output = to<ShapeImpl>(ctx->merging)->rs.path;
++    RenderContext geometry(*ctx, ctx->propagator);
++    geometry.geometryOnly = true;
++    geometry.merging = nullptr;
++    geometry.mergeModifiers.clear();
++    if (!updateMergePathContents(parent, merge->children, merge->mode, frameNo, contexts, &geometry, output)) return;
++    PAINT(ctx->merging)->mark(RenderUpdateFlag::Path);
++}
++
++
+ static void _close(Array<Point>& pts, const Point& p, bool round)
+ {
+     if (round && tvg::zero(pts.last() - pts[pts.count - 2])) pts[pts.count - 2] = p;
+@@ -813,6 +1188,13 @@ void LottieBuilder::updateRepeater(TVG_UNUSED LottieGroup* parent, LottieObject*
+     r.startOpacity = repeater->startOpacity(frameNo, tween, exps);
+     r.endOpacity = repeater->endOpacity(frameNo, tween, exps);
+     r.inorder = repeater->inorder;
++
++    if (ctx->geometryOnly) {
++        r.transform = ctx->transform ? *ctx->transform : tvg::identity();
++        ctx->mergeModifiers.push({RenderMergeModifier::Type::Repeater, {}, r});
++        return;
++    }
++
+     ctx->repeaters.push(r);
+ 
+     ctx->merging = nullptr;
+@@ -826,6 +1208,15 @@ void LottieBuilder::updateTrimpath(TVG_UNUSED LottieGroup* parent, LottieObject*
+     float begin, end;
+     trimpath->segment(frameNo, begin, end, tween, exps);
+ 
++    if (ctx->geometryOnly) {
++        ctx->mergeModifiers.push({
++            RenderMergeModifier::Type::Trim,
++            {begin, end, trimpath->type == LottieTrimpath::Type::Simultaneous},
++            {}
++        });
++        return;
++    }
++
+     if (to<ShapeImpl>(ctx->propagator)->rs.stroke) {
+         auto length = fabsf(begin - end);
+         auto tmp = begin;
+@@ -858,19 +1249,19 @@ void LottieBuilder::updateChildren(LottieGroup* parent, float frameNo, Inlist<Re
+                     break;
+                 }
+                 case LottieObject::SolidFill: {
+-                    stop = updateSolidFill(parent, child, frameNo, contexts, ctx);
++                    if (!ctx->geometryOnly) stop = updateSolidFill(parent, child, frameNo, contexts, ctx);
+                     break;
+                 }
+                 case LottieObject::SolidStroke: {
+-                    stop = updateSolidStroke(parent, child, frameNo, contexts, ctx);
++                    if (!ctx->geometryOnly) stop = updateSolidStroke(parent, child, frameNo, contexts, ctx);
+                     break;
+                 }
+                 case LottieObject::GradientFill: {
+-                    stop = updateGradientFill(parent, child, frameNo, contexts, ctx);
++                    if (!ctx->geometryOnly) stop = updateGradientFill(parent, child, frameNo, contexts, ctx);
+                     break;
+                 }
+                 case LottieObject::GradientStroke: {
+-                    stop = updateGradientStroke(parent, child, frameNo, contexts, ctx);
++                    if (!ctx->geometryOnly) stop = updateGradientStroke(parent, child, frameNo, contexts, ctx);
+                     break;
+                 }
+                 case LottieObject::Rect: {
+@@ -889,6 +1280,10 @@ void LottieBuilder::updateChildren(LottieGroup* parent, float frameNo, Inlist<Re
+                     updatePolystar(parent, child, frameNo, contexts, ctx);
+                     break;
+                 }
++                case LottieObject::MergePath: {
++                    updateMergePath(parent, child, frameNo, contexts, ctx);
++                    break;
++                }
+                 case LottieObject::Trimpath: {
+                     updateTrimpath(parent, child, frameNo, contexts, ctx);
+                     break;
+diff --git a/src/loaders/lottie/tvgLottieBuilder.h b/src/loaders/lottie/tvgLottieBuilder.h
+index 435f95d3a1bc3daf603d696091a41916c5492219..ca617124221344b614f54fb5158a0f4f1a095990 100644
+--- a/src/loaders/lottie/tvgLottieBuilder.h
++++ b/src/loaders/lottie/tvgLottieBuilder.h
+@@ -46,6 +46,15 @@ struct RenderRepeater
+     bool inorder;
+ };
+ 
++struct RenderMergeModifier
++{
++    enum class Type : uint8_t { Trim, Repeater };
++
++    Type type;
++    RenderTrimPath trim{};
++    RenderRepeater repeater{};
++};
++
+ struct RenderText
+ {
+     Point cursor{};
+@@ -82,10 +91,12 @@ struct RenderContext
+     Shape* merging = nullptr;  //merging shapes if possible (if shapes have same properties)
+     LottieObject** begin = nullptr; //iteration entry point
+     Array<RenderRepeater> repeaters;
++    Array<RenderMergeModifier> mergeModifiers;
+     Matrix* transform = nullptr;
+     LottieModifier* modifiers = nullptr;
+     RenderFragment fragment = ByNone;  //render context has been fragmented
+     bool reqFragment = false;  //requirement to fragment the render context
++    bool geometryOnly = false;  //collect path geometry without emitting paints
+ 
+     RenderContext(Shape* propagator)
+     {
+@@ -106,7 +117,9 @@ struct RenderContext
+         if (mergeable) merging = rhs.merging;
+         propagator->ref();
+         repeaters = rhs.repeaters;
++        mergeModifiers = rhs.mergeModifiers;
+         fragment = rhs.fragment;
++        geometryOnly = rhs.geometryOnly;
+ 
+         // copy modifiers
+         auto m = rhs.modifiers;
+@@ -228,6 +241,9 @@ private:
+     void updateEllipse(LottieGroup* parent, LottieObject** child, float frameNo, Inlist<RenderContext>& contexts, RenderContext* ctx);
+     void updatePath(LottieGroup* parent, LottieObject** child, float frameNo, Inlist<RenderContext>& contexts, RenderContext* ctx);
+     void updatePolystar(LottieGroup* parent, LottieObject** child, float frameNo, Inlist<RenderContext>& contexts, RenderContext* ctx);
++    bool updateMergePathContents(LottieGroup* parent, Array<LottieObject*>& children, LottieMergePath::Mode mode,
++                                 float frameNo, Inlist<RenderContext>& contexts, RenderContext* ctx, RenderPath& output);
++    void updateMergePath(LottieGroup* parent, LottieObject** child, float frameNo, Inlist<RenderContext>& contexts, RenderContext* ctx);
+     void updateStar(LottiePolyStar* star, float frameNo, Matrix* transform, Shape* merging, RenderContext* ctx, Tween& tween, LottieExpressions* exps);
+     void updatePolygon(LottieGroup* parent, LottiePolyStar* star, float frameNo, Matrix* transform, Shape* merging, RenderContext* ctx, Tween& tween, LottieExpressions* exps);
+     void updateTrimpath(LottieGroup* parent, LottieObject** child, float frameNo, Inlist<RenderContext>& contexts, RenderContext* ctx);
+diff --git a/src/loaders/lottie/tvgLottieModel.cpp b/src/loaders/lottie/tvgLottieModel.cpp
+index 2837606b3849f278a5c2009adb20139824adccd8..265cb09a8561b2309102e2d13706566a32d4afdd 100644
+--- a/src/loaders/lottie/tvgLottieModel.cpp
++++ b/src/loaders/lottie/tvgLottieModel.cpp
+@@ -496,12 +496,65 @@ LottieProperty* LottieGroup::property(uint16_t ix)
+ }
+ 
+ 
++static bool _mergePathContent(LottieObject::Type type)
++{
++    switch (type) {
++        case LottieObject::Group:
++        case LottieObject::Rect:
++        case LottieObject::Ellipse:
++        case LottieObject::Path:
++        case LottieObject::Polystar:
++        case LottieObject::MergePath:
++        case LottieObject::Trimpath:
++        case LottieObject::Repeater:
++        case LottieObject::RoundedCorner:
++        case LottieObject::OffsetPath:
++        case LottieObject::PuckerBloat:
++        case LottieObject::ZigZag:
++            return true;
++        default:
++            return false;
++    }
++}
++
++
++static void _absorbMergePaths(Array<LottieObject*>& children)
++{
++    Array<LottieObject*> contents;
++    contents.reserve(children.count);
++
++    ARRAY_FOREACH(p, children) {
++        auto child = *p;
++        if (child->type != LottieObject::MergePath) {
++            contents.push(child);
++            continue;
++        }
++
++        auto merge = static_cast<LottieMergePath*>(child);
++        Array<LottieObject*> retained;
++        retained.reserve(contents.count + 1);
++        ARRAY_FOREACH(content, contents) {
++            if (_mergePathContent((*content)->type)) merge->children.push(*content);
++            else retained.push(*content);
++        }
++        retained.push(merge);
++        contents.reset();
++        retained.move(contents);
++    }
++
++    children.reset();
++    contents.move(children);
++}
++
++
+ void LottieGroup::prepare(LottieObject::Type type)
+ {
+     LottieObject::type = type;
+ 
+     if (children.count == 0) return;
+ 
++    _absorbMergePaths(children);
++
+     size_t strokeCnt = 0;
+     size_t fillCnt = 0;
+ 
+@@ -524,6 +577,7 @@ void LottieGroup::prepare(LottieObject::Type type)
+             case LottieObject::Ellipse:
+             case LottieObject::Path:
+             case LottieObject::Polystar:
++            case LottieObject::MergePath:
+             case LottieObject::Image:
+             case LottieObject::Text: {
+                 visible = true;
+diff --git a/src/loaders/lottie/tvgLottieModel.h b/src/loaders/lottie/tvgLottieModel.h
+index efbead88ddaf7eca20c71de1e028517ea246a8bf..0410e6ec05d257b2585c4351fb2ec072274a10d5 100644
+--- a/src/loaders/lottie/tvgLottieModel.h
++++ b/src/loaders/lottie/tvgLottieModel.h
+@@ -266,6 +266,7 @@ struct LottieObject
+         Ellipse,
+         Path,
+         Polystar,
++        MergePath,
+         Image,
+         Trimpath,
+         Text,
+@@ -606,6 +607,30 @@ struct LottieShape : LottieObject, LottieRenderPooler<Shape>
+ };
+ 
+ 
++struct LottieMergePath : LottieShape
++{
++    enum class Mode : uint8_t
++    {
++        Invalid = 0,
++        Merge = 1,
++        Add = 2,
++        Subtract = 3,
++        Intersect = 4,
++        ExcludeIntersections = 5
++    };
++
++    LottieMergePath() : LottieShape(LottieObject::MergePath) {}
++
++    ~LottieMergePath()
++    {
++        ARRAY_FOREACH(p, children) delete(*p);
++    }
++
++    Array<LottieObject*> children;
++    Mode mode = Mode::Invalid;
++};
++
++
+ struct LottieRoundedCorner : LottieObject
+ {
+     LottieRoundedCorner()
+diff --git a/src/loaders/lottie/tvgLottieParser.cpp b/src/loaders/lottie/tvgLottieParser.cpp
+index ee2728b5c652aff460aae4e16c8be67a04973df2..6d187735901dba601cad964a21f4775fd0906a5d 100644
+--- a/src/loaders/lottie/tvgLottieParser.cpp
++++ b/src/loaders/lottie/tvgLottieParser.cpp
+@@ -908,6 +908,27 @@ LottieZigZag* LottieParser::parseZigZag()
+     return zigzag;
+ }
+ 
++
++LottieMergePath* LottieParser::parseMergePath()
++{
++    auto merge = new LottieMergePath;
++
++    while (auto key = nextObjectKey()) {
++        if (parseCommon(merge, key)) continue;
++        else if (KEY_AS("mm")) {
++            auto mode = getInt();
++            if (mode >= static_cast<int>(LottieMergePath::Mode::Merge) &&
++                mode <= static_cast<int>(LottieMergePath::Mode::ExcludeIntersections)) {
++                merge->mode = static_cast<LottieMergePath::Mode>(mode);
++            } else {
++                merge->mode = LottieMergePath::Mode::Invalid;
++                TVGERR("LOTTIE", "Invalid MergePath mode(%d)", mode);
++            }
++        } else skip();
++    }
++    return merge;
++}
++
+ LottieObject* LottieParser::parseObject(const char* type)
+ {
+     if (!strcmp(type, "gr")) return parseGroup();
+@@ -926,7 +947,7 @@ LottieObject* LottieParser::parseObject(const char* type)
+     else if (!strcmp(type, "pb")) return parsePuckerBloat();
+     else if (!strcmp(type, "op")) return parseOffsetPath();
+     else if (!strcmp(type, "zz")) return parseZigZag();
+-    else if (!strcmp(type, "mm")) TVGLOG("LOTTIE", "MergePath(mm) is not supported yet");
++    else if (!strcmp(type, "mm")) return parseMergePath();
+     else if (!strcmp(type, "tw")) TVGLOG("LOTTIE", "Twist(tw) is not supported yet");
+     return nullptr;
+ }
+diff --git a/src/loaders/lottie/tvgLottieParser.h b/src/loaders/lottie/tvgLottieParser.h
+index 2d89503c6d41629064b21287ff49de259a475523..b3ae70f37f54475973ba6c0f8ca99914e2d6b6c8 100644
+--- a/src/loaders/lottie/tvgLottieParser.h
++++ b/src/loaders/lottie/tvgLottieParser.h
+@@ -98,6 +98,7 @@ private:
+     LottieOffsetPath* parseOffsetPath();
+     LottiePuckerBloat* parsePuckerBloat();
+     LottieZigZag* parseZigZag();
++    LottieMergePath* parseMergePath();
+     LottieFont* parseFont();
+     void parseFontData(LottieFont* font, const char* data);
+     LottieMarker* parseMarker();

@@ -1,102 +1,154 @@
 # Changelog
 
 All notable changes to Baby Cheese Lottie are documented here. The package is
-pre-1.0; entries describe delivered behavior and do not imply full Lottie
-parity.
+pre-1.0; entries describe delivered behavior and do not imply universal Lottie
+or After Effects parity.
 
-## [0.1.0] - 2026-07-13
+## [0.1.0] - 2026-07-14
 
-### Added
+### Import and baked data
 
-- Unity 6 URP package structure and assembly definitions.
-- Strict `.json`, gzip `.tgs`, and dotLottie v1/v2 animation-container import.
-- Multiple dotLottie animation sub-assets and manifest-default selection.
-- Imported animation metadata, markers, feature reports, and diagnostics.
-- Conservative capability detection and native routing for masks, track
-  mattes, merge paths, non-normal blend modes, effects, text, images,
-  expressions, repeaters, precompositions, solid layers, time remapping, 3D
-  layers, unsupported complex paint scopes, auto-orient, motion blur, layer
-  styles, malformed polystar points, unsupported paint ordering,
-  topology-changing paths, malformed shape payloads, invalid stroke styles,
-  and unsupported or unknown layer/shape types. Hidden render-only content is
-  ignored without losing analysis of hidden parent transforms.
-- Import-time baked managed meshes for the supported shape subset, with
-  back-to-front layer and sibling-group emission that preserves Lottie's
-  front-most-first stacking order.
-- Pinned LibTessDotNet 1.1.15 fill tessellation with nonzero/even-odd compound
-  contours, linear/radial vertex gradients, trim paths, dashed strokes,
-  butt/round/square caps, miter/round/bevel joins, animated miter limits, and
-  rounded fractional polystars in the managed lane.
-- Managed alpha shape track-matte baking, including the golden animation's
-  matte pair, plus an explicit Auto/Managed/Native backend preference for
-  deterministic fallback testing and developer control.
-- World-space `LottieRenderer` playback, seeking, segments, markers, once/loop/
-  ping-pong modes, sorting, material override, and billboard support. Playback
-  accepts signed deltas and speed, preserves traversal direction across large
-  loop/ping-pong advances, and keeps marker callbacks safe when they seek,
-  pause, stop, replace assets, disable the renderer, or attempt recursive
-  advancement.
-- Edit-mode inspector metadata, timeline scrubbing, and runtime-path preview.
-- ThorVG texture-quad backend with deterministic native/Unity resource cleanup
-  and managed fallback on expected native loader/preparation failures.
-- Reproducible pinned ThorVG 1.0.7, HarfBuzz 14.2.1, and FreeType 2.14.3 builds.
-- macOS universal dylibs, Android arm64-v8a/armeabi-v7a/x86_64 shared libraries,
-  WebGL static archives, and an iOS device/simulator XCFramework.
-- Static-link preparation for iOS and WebGL that applies a tracked ThorVG patch
-  making its four global allocation operators weak and replaceable, without
-  modifying the pinned source checkout.
-- Per-platform Unity plugin importer metadata, including Android 16 KiB ELF
-  alignment declarations, WebGL exclusion of currently unused HarfBuzz/
-  FreeType archives, and iOS link-without-embed postprocessing for the static
-  XCFramework.
-- Unity 6 Roslyn 4.3 compatibility source generator for authored
-  `[LibraryImport]` declarations, with deterministic compiler smoke tests.
-- EditMode math/container/capability/import tests and PlayMode playback, marker,
-  render-output, multi-instance, and steady-state allocation tests.
-- Importable `World-Space Playback` sample scene and `.tgs` animation.
-- Package, native integration, build, license, and verified run documentation.
+- Added Unity 6 URP package/assembly structure and strict `.json`, bounded gzip
+  `.tgs`, and bounded dotLottie v1/v2 import.
+- Added deterministic multiple-animation import, manifest default/initial
+  selection, embedded image/font/theme retention, project-local dependency
+  tracking, and safe native JSON resource embedding.
+- Added container traversal, decoded-size, aggregate-size, entry-count, and
+  exact non-truncating compression-ratio defenses with actionable diagnostics.
+- Added a strict typed Newtonsoft model covering standard layer and shape
+  discriminators, polymorphic properties, masks, mattes, effects, assets,
+  markers, and raw retention of unknown forward-compatible objects.
+- Replaced per-frame imported meshes with a validated binary IR: quantized
+  frame geometry, gradients, bounds, delta-encoded property SoA, layer timing,
+  parenting/matte links, stable property ids, and optional morph IR.
+- Added animation-wide and per-layer/precomposition capability records. Content
+  whose animation is not continuously represented in managed IR is tagged
+  `IntegerFrameBakedAnimation` and routed native with an explicit fallback
+  diagnostic.
 
-### Verified
+### Managed mesh lane
 
-- Unity `6000.3.10f1`: 69/69 EditMode and 21/21 PlayMode tests passed with no
-  failures or skips; the sample completed 60 frames.
-- The LibraryImport generator passed all seven compiler smoke paths and the
-  checked-in analyzer SHA-256 matched
-  `bac445b088511ec3bd53f76e85b05d5801fa41daf08af075920144018356fa5c`.
-- A macOS Mono player built without errors or warnings and rendered the native
-  546 x 510 golden animation for two loops.
-- An Android ARM64 IL2CPP player completed with a Unity BuildReport of zero
-  errors and warnings, packaged all four native libraries, and passed
-  `zipalign -P 16`. Its raw compiler log contained one Unity clang option-order
-  warning; it was not run on a device.
-- A WebGL player built with no errors and two Unity URP template macro warnings,
-  then rendered the native 546 x 510 animation for two loops in a browser with
-  no console errors.
-- An iOS DeviceSDK project generated without errors or warnings. Its static
-  XCFramework appeared once in Frameworks and not in Embed Frameworks; a
-  signing-disabled Xcode device build succeeded with all 17 ThorVG C ABI
-  symbols and no duplicate allocator errors. The Xcode log contained 129
-  warning lines from generated/toolchain output; it was not run on a signed
-  device.
+- Added shared asset/theme geometry arenas, one shared frame mesh, shared
+  gradient atlases/materials, and deterministic final-lease disposal.
+- Added Burst property/transform jobs and continuous render-driven transforms,
+  opacity, and single-color updates for bounded root-layer compositions.
+- Added a bounded topology-stable one-root path-morph lane with runtime
+  tessellation, dirty-frame reuse, fill/stroke/trim/dash, and gradient support.
+- Added adaptive bezier flattening, LibTessDotNet nonzero/even-odd compound
+  fills, rectangles, ellipses, polystars, paths, groups, linear/radial
+  gradients, trim paths, dashes, caps, joins, transforms, easing, spatial
+  tangents, and animated style evaluation to the managed baker.
+- Added managed alpha shape track-matte composition used by the repository
+  golden animation.
+- Added lit/unlit premultiplied-alpha URP material variants, frame/gradient
+  shader paths, two-sided plane normals, validated non-mutating material
+  overrides, sorting, billboard mode, and 4x MSAA project settings.
 
-### Known limitations
+### Native parity lane
 
-- The managed path is baked per frame and supports only simple shape-layer
-  geometry, solid fills/strokes, transforms, and related keyframes; it is not
-  the planned Burst/Jobs/SoA runtime implementation.
-- Repeaters, precompositions, unsupported paint stacking scopes, and several
-  parity-lane Lottie constructs are not implemented by the managed baker.
-- ThorVG 1.0.7 does not guarantee the requested merge-path, text, image,
-  expression, and effect parity in this integration.
-- Expression baking/bindings, HarfBuzz/FreeType text integration, font
-  resolution/subsetting/fallback, dotLottie images/themes, dynamic text, and
-  runtime property overrides are not implemented.
-- Windows and Linux native binaries and conformance-suite results are not
-  present in this release candidate.
-- Android and iOS device runtime smoke, macOS IL2CPP, CoreCLR player coverage,
-  and Windows/Linux player coverage have not been recorded.
+- Added deterministic ThorVG texture-quad rendering and cleanup with a single
+  precise managed-fallback warning for recoverable native failures.
+- Pinned ThorVG 1.0.7, Clipper2 2.0.1, HarfBuzz 14.2.1, FreeType 2.14.3, and
+  SheenBidi 3.0.0 with reproducible source verification.
+- Patched ThorVG for Unicode-scalar text iteration and Clipper2-backed Lottie
+  merge modes 1–5. Merge handling preserves subtract order, group transforms,
+  adaptive cubics, fill rules, Trim/Repeater ordering and transforms, nested
+  modifier scope, one-operand semantics, and stroke boundaries.
+- Added checked-in macOS universal dylibs, Android arm64-v8a/armeabi-v7a/x86_64
+  shared libraries, WebGL archives, and iOS device/simulator XCFramework
+  aggregates for renderer and text dependencies.
+- Added Android stripped/unversioned/16 KiB-aligned output, isolated WebGL text
+  symbols, weak replaceable allocators for static ThorVG links, and iOS
+  link-without-embed postprocessing.
+- Added Unity 6 Roslyn 4.3-compatible source generation for authored
+  `[LibraryImport]` declarations and a seven-path compiler smoke suite.
+
+### Expressions, bindings, resources, and themes
+
+- Added editor-only Jint expression baking for time/frame/value math, seeded
+  `wiggle`, `loopIn`/`loopOut`, explicit links, dependency ordering, and normal
+  layer-transform references (`thisComp.layer`, `thisLayer`, `transform`, and
+  `parent`). AE globals are recognized only when the identifier is not shadowed
+  by a JavaScript local.
+- Added precise invalid/cyclic/runtime-dependent diagnostics and typed fallback
+  bindings instead of silently freezing unproven expressions.
+- Added transactional numeric/vector/color/boolean property bindings for
+  native slots and encoded managed properties.
+- Added dotLottie theme validation and fully baked managed/native/property/text
+  variants with playback-preserving `SetTheme`/`ClearTheme`.
+- Added embedded/project-local image and font normalization for the native
+  renderer.
+
+### Text
+
+- Added a native text ABI over HarfBuzz, FreeType, HarfBuzz Subset, and
+  SheenBidi using source-generated interop.
+- Added bidi runs and mirroring, script runs, HarfBuzz shaping, cluster-level
+  glyph fallback, FreeType outlines/metrics, and strict Unicode validation.
+- Added embedded → developer-mapped → bundled Noto resolution, optional
+  import-only system fonts, glyph-level fallback, and static font subsetting
+  with retained required name/license records.
+- Added static/document-keyframed local-glyph rewriting, dynamic text bindings,
+  native reload with rollback, and position/scale/rotation/opacity/fill/stroke/
+  tracking animator plans.
+- Added fail-closed selector validation: the exact constant, non-randomized
+  Square Percentage selector with Start `0`, End `100`, and Offset `0` remains
+  available for complex shaping; other selective character/word/line ranges
+  require an equivalent logical cluster/unit stream, and mismatched ThorVG
+  percentage denominators report a precise preparation failure.
+- Added a Windows/Linux editor fallback that retains original text JSON and a
+  valid explicitly incomplete plan instead of hard-failing the whole import.
+
+### Playback and editor tooling
+
+- Added world-space `LottieRenderer` playback, seeking, segments, named
+  markers, Once/Loop/PingPong, signed speed/delta, stable marker ordering,
+  reentrant callback ownership, and bounded huge-delta marker replay.
+- Added Auto/Managed/Native preference, runtime route/output/vertex reporting,
+  themes, bindings, dynamic text, sorting, material, lighting, and billboard
+  APIs.
+- Added timeline scrubbing and live edit-mode preview through the real runtime
+  path, plus importer font-map assignment controls.
+- Added the importable `World-Space Playback` sample.
+
+### Tests and conformance evidence
+
+- Added math, easing, spatial bezier, tessellation, property IR, morph IR,
+  container, routing, expression, text, theme, resource, inspector, and native
+  integration tests.
+- Added Lottie Animation Community and Airbnb lottie-android snapshot fixtures
+  with exact revisions, hashes, and retained licenses.
+- Added deterministic golden discovery across `Assets/TestLottie`,
+  `Assets/TestLotie`, and `Assets/test-lotie`, including a visible generated
+  fixture when no supported input exists.
+- Added generic two-loop, visible-output, zero-steady-state-GC acceptance plus
+  repository-specific golden route/visual/performance regressions.
+- Added native Unicode/text and merge semantic smokes, including nested group
+  modifiers.
+
+### Verification boundary
+
+- A successful Unity `6000.3.10f1` baseline recorded 180/180 EditMode and 26/26
+  PlayMode tests, plus a focused 2/2 MSAA/lit renderer run. The final source assemblies
+  rebuild with warnings as errors and focused standalone expression/container
+  and native smokes pass.
+- A fresh Unity process could not be launched after the final patches because
+  the execution environment exhausted its approval quota. Therefore the final
+  tree is not claimed as a fresh all-suite Unity run; see `RUN_REPORT.md`.
+
+### Known boundaries
+
+- Managed continuous morph evaluation is deliberately bounded; other managed
+  animation uses integer-frame baked sampling and prefers native for subframe
+  fidelity.
+- Selective character/character-excluding-spaces animators cannot yet preserve
+  AE logical-character selection over ligature, decomposed, or reordered
+  shaping clusters. Index-based word/line selectors remain supported when the
+  authored unit order is preserved, including multi-glyph clusters and
+  reordering within a unit.
+- Windows/Linux native binaries are not shipped.
+- Android/iOS signed-device runtime, CoreCLR, macOS IL2CPP, Windows/Linux
+  players, and a broad reference-image/device performance matrix remain
+  additional release validation.
 - Missing `__Internal` symbols on iOS/WebGL are player-link failures rather than
   recoverable runtime fallback cases.
-
-Full project-goal parity is not complete; the verified matrix establishes the
-implemented subset and integration boundaries only.

@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using NUnit.Framework;
 using UnityEditor;
+using Unity.Mathematics;
 using UnityEngine;
 
 namespace BabyCheese.Lottie.Tests
@@ -76,6 +77,52 @@ namespace BabyCheese.Lottie.Tests
                         Mathf.Abs(centroid.x) < 0.2f && Mathf.Abs(centroid.y) < 0.2f,
                         Is.False,
                         "Even-odd tessellation emitted a triangle through the inner contour.");
+                }
+            }
+            finally
+            {
+                asset.ReleaseGeometryArena(arena);
+            }
+        }
+
+        [Test]
+        public void DegenerateRadialGradientUsesFirstStopWithFiniteZeroCoordinates()
+        {
+            string shapes =
+                "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[100,100]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]},\"r\":{\"a\":0,\"k\":0}}," +
+                "{\"ty\":\"gf\",\"o\":{\"a\":0,\"k\":100},\"r\":1,\"t\":2," +
+                "\"s\":{\"a\":0,\"k\":[80,90]},\"e\":{\"a\":0,\"k\":[80,90]}," +
+                "\"h\":{\"a\":0,\"k\":80},\"a\":{\"a\":0,\"k\":45}," +
+                "\"g\":{\"p\":2,\"k\":{\"a\":0,\"k\":[" +
+                "0,0.2509804,0.3764706,0.5019608,1,0.8,0.7,0.6]}}}," +
+                IdentityShapeTransform;
+
+            LottieAsset asset = Import(Composition("Degenerate radial", 1, shapes));
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            LottieGeometryArena arena = asset.AcquireGeometryArena();
+            try
+            {
+                Assert.That(arena.Header.GradientCount, Is.EqualTo(1));
+                LottieBakedIrGradient gradient = LottieBakedIr.ReadGradient(
+                    arena.Bytes,
+                    arena.Header,
+                    0);
+                Assert.That(gradient.FocalPoint, Is.EqualTo(float2.zero));
+                LottieBakedIrFrame frame = LottieBakedIr.ReadFrame(
+                    arena.Bytes,
+                    arena.Header,
+                    0);
+                for (var vertexIndex = 0; vertexIndex < frame.VertexCount; vertexIndex++)
+                {
+                    int offset = arena.Header.VertexDataOffset + frame.VertexByteOffset +
+                                 vertexIndex * LottieBakedIr.PackedVertexStride;
+                    Assert.That(LottieBakedIr.ReadSingle(arena.Bytes, offset + 12), Is.Zero);
+                    Assert.That(LottieBakedIr.ReadSingle(arena.Bytes, offset + 16), Is.Zero);
+                    Assert.That(LottieBakedIr.ReadInt32(arena.Bytes, offset + 20), Is.EqualTo(-1));
+                    Assert.That(arena.Bytes[offset + 4], Is.EqualTo(64).Within(1));
+                    Assert.That(arena.Bytes[offset + 5], Is.EqualTo(96).Within(1));
+                    Assert.That(arena.Bytes[offset + 6], Is.EqualTo(128).Within(1));
                 }
             }
             finally

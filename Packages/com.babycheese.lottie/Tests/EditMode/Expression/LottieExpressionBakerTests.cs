@@ -43,11 +43,11 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
-        public void Bake_Wiggle_IsSeededPathStableAndCultureIndependent()
+        public void Bake_Wiggle_UsesAeSignatureDeterministicVectorsAndStablePropertyIdentity()
         {
             var source = JObject.Parse(
-                @"{""p"":{""a"":0,""k"":[10,20],""x"":""wiggle(42, 3)""}}");
-            var metadata = Metadata("wiggle", 30d, 0d, 8d);
+                @"{""p"":{""a"":0,""k"":[10,20],""x"":""seedRandom(42, true); wiggle(2, 3, 2, 0.5)""}}");
+            var metadata = Metadata("wiggle", 4d, 0d, 8d);
             var originalCulture = CultureInfo.CurrentCulture;
             var originalUiCulture = CultureInfo.CurrentUICulture;
             try
@@ -71,15 +71,23 @@ namespace BabyCheese.Lottie.Tests
             }
 
             var first = LottieExpressionBaker.Bake(source, metadata);
+            Assert.That(first.BakedCount, Is.EqualTo(1));
+            Assert.That(first.BindingCount, Is.Zero);
+            Assert.That(Sample(first.Composition, "p", 0, 0), Is.EqualTo(13.4183229d).Within(0.0000001d));
+            Assert.That(Sample(first.Composition, "p", 0, 1), Is.EqualTo(19.6879137d).Within(0.0000001d));
+            Assert.That(Sample(first.Composition, "p", 1, 0), Is.EqualTo(9.6059924d).Within(0.0000001d));
+            Assert.That(Sample(first.Composition, "p", 2, 1), Is.EqualTo(17.7901696d).Within(0.0000001d));
+            Assert.That(Sample(first.Composition, "p", 3, 0), Is.EqualTo(9.5425463d).Within(0.0000001d));
+
             var differentSeedSource = (JObject)source.DeepClone();
-            differentSeedSource["p"]["x"] = "wiggle(43, 3)";
+            differentSeedSource["p"]["x"] = "seedRandom(43, true); wiggle(2, 3, 2, 0.5)";
             var differentSeed = LottieExpressionBaker.Bake(differentSeedSource, metadata);
             Assert.That(
                 Sample(first.Composition, "p", 0, 0),
                 Is.Not.EqualTo(Sample(differentSeed.Composition, "p", 0, 0)));
 
             var differentPathSource = JObject.Parse(
-                @"{""q"":{""a"":0,""k"":[10,20],""x"":""wiggle(42, 3)""}}");
+                @"{""q"":{""a"":0,""k"":[10,20],""x"":""seedRandom(42, true); wiggle(2, 3, 2, 0.5)""}}");
             var differentPath = LottieExpressionBaker.Bake(differentPathSource, metadata);
             Assert.That(
                 Sample(first.Composition, "p", 0, 0),
@@ -102,6 +110,148 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(Sample(result.Composition, "dependent", 0), Is.EqualTo(1d));
             Assert.That(Sample(result.Composition, "dependent", 1), Is.EqualTo(3d));
             Assert.That(Sample(result.Composition, "dependent", 2), Is.EqualTo(5d));
+        }
+
+        [Test]
+        public void Bake_AeLayerTransformReferences_ResolveToDeterministicDependencies()
+        {
+            var source = new JObject
+            {
+                ["layers"] = new JArray(
+                    new JObject
+                    {
+                        ["ind"] = 10,
+                        ["nm"] = "Control",
+                        ["ks"] = new JObject
+                        {
+                            ["o"] = new JObject
+                            {
+                                ["a"] = 1,
+                                ["k"] = new JArray(
+                                    LinearKeyframe(0d, 20d, 60d),
+                                    new JObject
+                                    {
+                                        ["t"] = 2d,
+                                        ["s"] = new JArray(60d)
+                                    })
+                            },
+                            ["p"] = new JObject
+                            {
+                                ["a"] = 0,
+                                ["k"] = new JArray(4d, 8d)
+                            }
+                        }
+                    },
+                    new JObject
+                    {
+                        ["ind"] = 20,
+                        ["nm"] = "Child",
+                        ["parent"] = 10,
+                        ["ks"] = new JObject
+                        {
+                            ["o"] = ExpressionProperty(
+                                "thisComp.layer('Control').transform.opacity.value / 2"),
+                            ["r"] = ExpressionProperty("parent.transform.opacity + frame"),
+                            ["sk"] = ExpressionProperty("thisLayer.transform.opacity + 1"),
+                            ["sa"] = ExpressionProperty("transform.rotation + 2"),
+                            ["rx"] = ExpressionProperty("thisComp.layer(1).transform.opacity"),
+                            ["ry"] = ExpressionProperty(
+                                "thisComp.layer('Control').transform.position[1] + frame")
+                        }
+                    })
+            };
+
+            LottieExpressionBakeResult result = LottieExpressionBaker.Bake(
+                source,
+                Metadata("ae-links", 1d, 0d, 3d));
+
+            Assert.That(result.BakedCount, Is.EqualTo(6), DiagnosticMessages(result));
+            Assert.That(result.BindingCount, Is.Zero, DiagnosticMessages(result));
+            JObject transform = (JObject)result.Composition["layers"][1]["ks"];
+            Assert.That(SampleProperty(transform, "o", 0), Is.EqualTo(10d));
+            Assert.That(SampleProperty(transform, "o", 1), Is.EqualTo(20d));
+            Assert.That(SampleProperty(transform, "o", 2), Is.EqualTo(30d));
+            Assert.That(SampleProperty(transform, "r", 1), Is.EqualTo(41d));
+            Assert.That(SampleProperty(transform, "sk", 2), Is.EqualTo(31d));
+            Assert.That(SampleProperty(transform, "sa", 2), Is.EqualTo(64d));
+            Assert.That(SampleProperty(transform, "rx", 1), Is.EqualTo(40d));
+            Assert.That(SampleProperty(transform, "ry", 2), Is.EqualTo(10d));
+        }
+
+        [Test]
+        public void Bake_AeLayerTransformReferences_DoNotCaptureShadowingLocals()
+        {
+            var source = new JObject
+            {
+                ["layers"] = new JArray(
+                    new JObject
+                    {
+                        ["ind"] = 10,
+                        ["nm"] = "Control",
+                        ["ks"] = new JObject
+                        {
+                            ["o"] = new JObject { ["a"] = 0, ["k"] = 40 }
+                        }
+                    },
+                    new JObject
+                    {
+                        ["ind"] = 20,
+                        ["nm"] = "Child",
+                        ["parent"] = 10,
+                        ["ks"] = new JObject
+                        {
+                            ["o"] = ExpressionProperty(
+                                "var parent = null; parent.transform.opacity"),
+                            ["r"] = ExpressionProperty(
+                                "var thisLayer = null; thisLayer.transform.opacity"),
+                            ["sk"] = ExpressionProperty(
+                                "var transform = null; transform.opacity"),
+                            ["sa"] = ExpressionProperty(
+                                "var thisComp = null; thisComp.layer(1).transform.opacity")
+                        }
+                    })
+            };
+
+            LottieExpressionBakeResult result = LottieExpressionBaker.Bake(
+                source,
+                Metadata("ae-shadowed-links", 1d, 0d, 1d));
+
+            Assert.That(result.BakedCount, Is.Zero, DiagnosticMessages(result));
+            Assert.That(result.BindingCount, Is.EqualTo(4), DiagnosticMessages(result));
+            for (var index = 0; index < result.Bindings.Length; index++)
+            {
+                Assert.That(
+                    result.Bindings[index].Reason,
+                    Is.EqualTo(LottieExpressionDiagnosticCode.RuntimeReference),
+                    DiagnosticMessages(result));
+            }
+        }
+
+        [Test]
+        public void Bake_AeLayerTransformReferences_RejectAmbiguousAndSeparatedTargetsPrecisely()
+        {
+            var source = JObject.Parse(@"{
+                'layers':[
+                    {'ind':1,'nm':'Duplicate','ks':{'o':{'a':0,'k':100}}},
+                    {'ind':2,'nm':'Duplicate','ks':{'o':{'a':0,'k':50}}},
+                    {'ind':3,'nm':'Consumer','ks':{
+                        'p':{'s':true,'x':{'a':0,'k':10},'y':{'a':0,'k':20}},
+                        'o':{'a':0,'k':0,'x':" +
+                            "\"thisComp.layer('Duplicate').transform.opacity\"" + @"},
+                        'r':{'a':0,'k':0,'x':'thisLayer.transform.position[0]'}
+                    }}
+                ]
+            }");
+
+            LottieExpressionBakeResult result = LottieExpressionBaker.Bake(
+                source,
+                Metadata("ae-invalid-links", 30d, 0d, 1d));
+
+            Assert.That(result.BindingCount, Is.EqualTo(2));
+            Assert.That(result.Bindings[0].Reason, Is.EqualTo(LottieExpressionDiagnosticCode.InvalidLink));
+            Assert.That(result.Bindings[1].Reason, Is.EqualTo(LottieExpressionDiagnosticCode.InvalidLink));
+            StringAssert.Contains("ambiguous", result.Diagnostics[0].Message);
+            StringAssert.Contains("separated position dimensions", result.Diagnostics[1].Message);
         }
 
         [Test]
@@ -161,7 +311,7 @@ namespace BabyCheese.Lottie.Tests
             var result = LottieExpressionBaker.Bake(source, Metadata("loops", 30d, -2d, 5d));
 
             Assert.That(result.BakedCount, Is.EqualTo(2));
-            Assert.That(Sample(result.Composition, "in", 0), Is.EqualTo(0d));
+            Assert.That(Sample(result.Composition, "in", 0), Is.EqualTo(10d));
             Assert.That(Sample(result.Composition, "in", 1), Is.EqualTo(5d));
             Assert.That(Sample(result.Composition, "out", 5), Is.EqualTo(5d));
             Assert.That(Sample(result.Composition, "out", 6), Is.EqualTo(0d));
@@ -229,22 +379,73 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
-        public void Bake_UnsupportedLoopMode_IsBindingWithOriginalFallback()
+        public void Bake_LoopModesAndKeyframeCounts_MatchDocumentedReferenceVectors()
         {
             var source = new JObject
             {
-                ["p"] = AnimatedCycleProperty("loopOut('pingpong')")
+                ["inCycle"] = AnimatedLoopProperty("loopIn('cycle', 1)"),
+                ["inPingpong"] = AnimatedLoopProperty("loopIn('pingpong', 1)"),
+                ["inOffset"] = AnimatedLoopProperty("loopIn('offset', 1)"),
+                ["inContinue"] = AnimatedLoopProperty("loopIn('continue')"),
+                ["outCycle"] = AnimatedLoopProperty("loopOut('cycle', 1)"),
+                ["outPingpong"] = AnimatedLoopProperty("loopOut('pingpong', 1)"),
+                ["outOffset"] = AnimatedLoopProperty("loopOut('offset', 1)"),
+                ["outContinue"] = AnimatedLoopProperty("loopOut('continue')")
             };
-            var originalFallback = source["p"]["k"].DeepClone();
+
+            var result = LottieExpressionBaker.Bake(source, Metadata("loop-modes", 1d, -4d, 9d));
+
+            Assert.That(result.BakedCount, Is.EqualTo(8));
+            Assert.That(result.BindingCount, Is.Zero);
+            Assert.That(Sample(result.Composition, "inCycle", 0), Is.EqualTo(10d));
+            Assert.That(Sample(result.Composition, "inPingpong", 0), Is.EqualTo(0d));
+            Assert.That(Sample(result.Composition, "inOffset", 0), Is.EqualTo(-20d));
+            Assert.That(Sample(result.Composition, "inContinue", 0), Is.EqualTo(-20d).Within(0.0001d));
+
+            const int sourceFrameEight = 12;
+            Assert.That(Sample(result.Composition, "outCycle", sourceFrameEight), Is.EqualTo(10d));
+            Assert.That(Sample(result.Composition, "outPingpong", sourceFrameEight), Is.EqualTo(30d));
+            Assert.That(Sample(result.Composition, "outOffset", sourceFrameEight), Is.EqualTo(70d));
+            Assert.That(Sample(result.Composition, "outContinue", sourceFrameEight), Is.EqualTo(70d).Within(0.0001d));
+        }
+
+        [Test]
+        public void Bake_UnsupportedExpressionArguments_AreBindingsWithPreciseFallbacks()
+        {
+            var source = new JObject
+            {
+                ["loop"] = AnimatedCycleProperty("loopOut(frame > 1 ? 'cycle' : 'offset')"),
+                ["time"] = new JObject
+                {
+                    ["a"] = 0,
+                    ["k"] = 5,
+                    ["x"] = "wiggle(2, 3, 1, 0.5, 0)"
+                },
+                ["seed"] = new JObject
+                {
+                    ["a"] = 0,
+                    ["k"] = 6,
+                    ["x"] = "seedRandom(7, frame > 0); wiggle(2, 3)"
+                }
+            };
+            var originalFallback = (JObject)source.DeepClone();
 
             var result = LottieExpressionBaker.Bake(source, Metadata("loop-mode", 30d, 0d, 3d));
 
-            Assert.That(result.BindingCount, Is.EqualTo(1));
-            Assert.That(
-                result.Bindings[0].Reason,
-                Is.EqualTo(LottieExpressionDiagnosticCode.UnsupportedReference));
-            Assert.That(JToken.DeepEquals(result.Composition["p"]["k"], originalFallback), Is.True);
-            Assert.That(result.Composition["p"]["x"], Is.Null);
+            Assert.That(result.BindingCount, Is.EqualTo(3));
+            for (var i = 0; i < result.Bindings.Length; i++)
+                Assert.That(result.Bindings[i].Reason, Is.EqualTo(LottieExpressionDiagnosticCode.UnsupportedReference));
+            StringAssert.Contains("mode must be a literal", result.Diagnostics[0].Message);
+            StringAssert.Contains("current time", result.Diagnostics[1].Message);
+            StringAssert.Contains("literal boolean", result.Diagnostics[2].Message);
+            foreach (var property in result.Composition.Properties())
+            {
+                Assert.That(property.Value["x"], Is.Null, property.Name);
+                Assert.That(
+                    JToken.DeepEquals(property.Value["k"], originalFallback[property.Name]["k"]),
+                    Is.True,
+                    property.Name);
+            }
         }
 
         [Test]
@@ -377,6 +578,70 @@ namespace BabyCheese.Lottie.Tests
                     }),
                 ["x"] = expression
             };
+        }
+
+        private static JObject AnimatedLoopProperty(string expression)
+        {
+            return new JObject
+            {
+                ["a"] = 1,
+                ["k"] = new JArray(
+                    LinearKeyframe(0d, 0d, 10d),
+                    LinearKeyframe(2d, 10d, 30d),
+                    new JObject
+                    {
+                        ["t"] = 4d,
+                        ["s"] = new JArray(30d)
+                    }),
+                ["x"] = expression
+            };
+        }
+
+        private static JObject LinearKeyframe(double time, double start, double end)
+        {
+            return new JObject
+            {
+                ["t"] = time,
+                ["s"] = new JArray(start),
+                ["e"] = new JArray(end),
+                ["o"] = new JObject
+                {
+                    ["x"] = new JArray(0.3333333d),
+                    ["y"] = new JArray(0.3333333d)
+                },
+                ["i"] = new JObject
+                {
+                    ["x"] = new JArray(0.6666667d),
+                    ["y"] = new JArray(0.6666667d)
+                }
+            };
+        }
+
+        private static JObject ExpressionProperty(string expression)
+        {
+            return new JObject
+            {
+                ["a"] = 0,
+                ["k"] = 0,
+                ["x"] = expression
+            };
+        }
+
+        private static double SampleProperty(JObject owner, string propertyName, int frame)
+        {
+            return owner[propertyName]["k"][frame]["s"][0].Value<double>();
+        }
+
+        private static string DiagnosticMessages(in LottieExpressionBakeResult result)
+        {
+            var messages = new string[result.Diagnostics.Length];
+            for (var index = 0; index < messages.Length; index++)
+            {
+                messages[index] = result.Diagnostics[index].PropertyPath + ": " +
+                    result.Diagnostics[index].Code + " - " +
+                    result.Diagnostics[index].Message;
+            }
+            return string.Join(" | ", messages);
         }
 
         private static double Sample(JObject composition, string propertyName, int frame, int component = 0)

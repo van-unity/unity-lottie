@@ -131,6 +131,11 @@ namespace BabyCheese.Lottie.Editor
 
     internal static class LottieContainer
     {
+        private const long MaximumTgsDecodedBytes = 64L * 1024L * 1024L;
+        private const int MaximumArchiveEntryCount = 2048;
+        private const long MaximumArchiveEntryBytes = 64L * 1024L * 1024L;
+        private const long MaximumArchiveDecodedBytes = 256L * 1024L * 1024L;
+        private const int MaximumCompressionRatio = 512;
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
         internal static LottieContainerContent Read(string extension, byte[] sourceBytes)
@@ -242,10 +247,14 @@ namespace BabyCheese.Lottie.Editor
             {
                 using (var input = new MemoryStream(sourceBytes, false))
                 using (var gzip = new GZipStream(input, CompressionMode.Decompress, false))
-                using (var output = new MemoryStream())
                 {
-                    gzip.CopyTo(output);
-                    jsonUtf8 = output.ToArray();
+                    long ratioLimit = Math.Min(
+                        MaximumTgsDecodedBytes,
+                        Math.Max(1L, sourceBytes.LongLength) * MaximumCompressionRatio);
+                    jsonUtf8 = ReadBounded(
+                        gzip,
+                        ratioLimit,
+                        "TGS gzip payload exceeds the decoded-size or compression-ratio safety limit.");
                 }
             }
             catch (InvalidDataException exception)
@@ -284,8 +293,14 @@ namespace BabyCheese.Lottie.Editor
         private static LottieContainerContent ReadDotLottieArchive(ZipArchive archive)
         {
             var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
+            long decodedBytes = 0L;
             foreach (ZipArchiveEntry entry in archive.Entries)
             {
+                if (entries.Count >= MaximumArchiveEntryCount)
+                {
+                    throw new FormatException(
+                        $"dotLottie ZIP contains more than {MaximumArchiveEntryCount} entries.");
+                }
                 if (!TryCanonicalizeArchivePath(entry.FullName, out string canonicalPath))
                 {
                     throw new FormatException(
@@ -297,6 +312,17 @@ namespace BabyCheese.Lottie.Editor
                     throw new FormatException(
                         $"dotLottie ZIP entries '{previousEntry.FullName}' and '{entry.FullName}' " +
                         $"have duplicate canonical path '{canonicalPath}'.");
+                }
+
+                if (!IsDirectoryEntry(entry))
+                {
+                    ValidateEntryBudget(entry);
+                    if (decodedBytes > MaximumArchiveDecodedBytes - entry.Length)
+                    {
+                        throw new FormatException(
+                            $"dotLottie ZIP exceeds the {MaximumArchiveDecodedBytes} byte aggregate decoded-size limit.");
+                    }
+                    decodedBytes += entry.Length;
                 }
 
                 entries.Add(canonicalPath, entry);
@@ -905,17 +931,16 @@ namespace BabyCheese.Lottie.Editor
         {
             if (entry.Length <= 0)
                 throw new FormatException($"dotLottie ZIP entry '{entry.FullName}' is empty.");
-            if (entry.Length > int.MaxValue)
-                throw new FormatException($"dotLottie ZIP entry '{entry.FullName}' is too large to import.");
+            ValidateEntryBudget(entry);
 
             try
             {
                 using (Stream input = entry.Open())
-                using (var output = new MemoryStream((int)entry.Length))
-                {
-                    input.CopyTo(output);
-                    return output.ToArray();
-                }
+                    return ReadBounded(
+                        input,
+                        entry.Length,
+                        $"dotLottie ZIP entry '{entry.FullName}' exceeds its declared decoded size.",
+                        (int)entry.Length);
             }
             catch (InvalidDataException exception)
             {
@@ -926,6 +951,51 @@ namespace BabyCheese.Lottie.Editor
             {
                 throw new FormatException(
                     $"dotLottie ZIP entry '{entry.FullName}' could not be read.", exception);
+            }
+        }
+
+        private static void ValidateEntryBudget(ZipArchiveEntry entry)
+        {
+            if (entry.Length < 0L || entry.Length > MaximumArchiveEntryBytes)
+            {
+                throw new FormatException(
+                    $"dotLottie ZIP entry '{entry.FullName}' exceeds the " +
+                    $"{MaximumArchiveEntryBytes} byte decoded-size limit.");
+            }
+            if (entry.Length == 0L)
+                return;
+            long minimumCompressedLength = entry.Length / MaximumCompressionRatio;
+            if (entry.Length % MaximumCompressionRatio != 0L)
+                minimumCompressedLength++;
+            if (entry.CompressedLength <= 0L ||
+                entry.CompressedLength < minimumCompressedLength)
+            {
+                throw new FormatException(
+                    $"dotLottie ZIP entry '{entry.FullName}' exceeds the " +
+                    $"{MaximumCompressionRatio}:1 compression-ratio limit.");
+            }
+        }
+
+        private static byte[] ReadBounded(
+            Stream input,
+            long maximumBytes,
+            string limitMessage,
+            int initialCapacity = 0)
+        {
+            var buffer = new byte[81920];
+            using (var output = initialCapacity > 0
+                ? new MemoryStream(initialCapacity)
+                : new MemoryStream())
+            {
+                while (true)
+                {
+                    int read = input.Read(buffer, 0, buffer.Length);
+                    if (read == 0)
+                        return output.ToArray();
+                    if (output.Length > maximumBytes - read)
+                        throw new FormatException(limitMessage);
+                    output.Write(buffer, 0, read);
+                }
             }
         }
 

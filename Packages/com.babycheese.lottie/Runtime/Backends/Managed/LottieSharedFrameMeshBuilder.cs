@@ -13,20 +13,31 @@ namespace BabyCheese.Lottie
 {
     internal static class LottieSharedFrameMeshBuilder
     {
-        private const int SharedVertexStride = 24;
+        private const int SharedVertexStride = 36;
 
         private static readonly VertexAttributeDescriptor[] VertexLayout =
         {
             new VertexAttributeDescriptor(VertexAttribute.Position, VertexAttributeFormat.Float32, 3),
             new VertexAttributeDescriptor(VertexAttribute.Color, VertexAttributeFormat.UNorm8, 4),
             new VertexAttributeDescriptor(VertexAttribute.TexCoord1, VertexAttributeFormat.Float32, 1),
-            new VertexAttributeDescriptor(VertexAttribute.TexCoord2, VertexAttributeFormat.Float32, 1)
+            new VertexAttributeDescriptor(VertexAttribute.TexCoord2, VertexAttributeFormat.Float32, 1),
+            new VertexAttributeDescriptor(VertexAttribute.TexCoord3, VertexAttributeFormat.Float32, 2),
+            new VertexAttributeDescriptor(VertexAttribute.TexCoord4, VertexAttributeFormat.Float32, 1)
         };
 
         internal static Mesh Build(
             NativeArray<byte> bytes,
             in LottieBakedIrHeader header,
             string name)
+        {
+            return Build(bytes, in header, name, 0);
+        }
+
+        internal static Mesh Build(
+            NativeArray<byte> bytes,
+            in LottieBakedIrHeader header,
+            string name,
+            ushort renderDrivenEligibility)
         {
             ValidateHeader(bytes, in header);
             if (UnsafeUtility.SizeOf<SharedFrameVertex>() != SharedVertexStride)
@@ -37,6 +48,7 @@ namespace BabyCheese.Lottie
             }
 
             NativeArray<FrameRange> ranges = default;
+            NativeArray<int> vertexRemap = default;
             NativeArray<SharedFrameVertex> vertices = default;
             NativeArray<uint> indices = default;
             try
@@ -49,6 +61,16 @@ namespace BabyCheese.Lottie
                     bytes,
                     in header,
                     ranges,
+                    out int totalSourceVertexCount);
+                vertexRemap = new NativeArray<int>(
+                    totalSourceVertexCount,
+                    Allocator.TempJob,
+                    NativeArrayOptions.UninitializedMemory);
+                BuildSelectedRanges(
+                    bytes,
+                    ranges,
+                    vertexRemap,
+                    renderDrivenEligibility,
                     out int totalVertexCount,
                     out int totalIndexCount);
 
@@ -65,6 +87,7 @@ namespace BabyCheese.Lottie
                 {
                     Source = bytes,
                     Ranges = ranges,
+                    VertexRemap = vertexRemap,
                     Vertices = vertices,
                     Indices = indices,
                     PositionCenter = header.PositionCenter,
@@ -86,6 +109,8 @@ namespace BabyCheese.Lottie
                     indices.Dispose();
                 if (vertices.IsCreated)
                     vertices.Dispose();
+                if (vertexRemap.IsCreated)
+                    vertexRemap.Dispose();
                 if (ranges.IsCreated)
                     ranges.Dispose();
             }
@@ -107,7 +132,11 @@ namespace BabyCheese.Lottie
             }
             if (header.FrameCount <= 0 ||
                 header.MaxVertexCount < 0 ||
-                header.MaxIndexCount < 0)
+                header.MaxIndexCount < 0 ||
+                header.GradientCount < 0 ||
+                header.GradientCount > LottieBakedIr.MaximumGradientCount ||
+                header.MaximumGradientStopCount < 0 ||
+                header.MaximumGradientStopCount > LottieBakedIr.MaximumGradientStops)
             {
                 throw new FormatException("Baked Lottie IR contains invalid frame or maximum counts.");
             }
@@ -130,8 +159,13 @@ namespace BabyCheese.Lottie
                 frameTableEnd != header.VertexDataOffset ||
                 header.VertexDataOffset < header.FrameTableOffset ||
                 header.IndexDataOffset < header.VertexDataOffset ||
-                header.IndexDataOffset > header.TotalLength ||
-                header.IndexDataOffset % sizeof(uint) != 0)
+                header.GradientTableOffset < header.IndexDataOffset ||
+                header.GradientDataOffset < header.GradientTableOffset ||
+                header.GradientDataOffset > header.TotalLength ||
+                header.IndexDataOffset % sizeof(uint) != 0 ||
+                header.GradientTableOffset % sizeof(uint) != 0 ||
+                header.GradientDataOffset != header.GradientTableOffset +
+                    (long)header.GradientCount * LottieBakedIr.GradientRecordStride)
             {
                 throw new FormatException("Baked Lottie IR section offsets are invalid or misaligned.");
             }
@@ -141,13 +175,11 @@ namespace BabyCheese.Lottie
             NativeArray<byte> bytes,
             in LottieBakedIrHeader header,
             NativeArray<FrameRange> ranges,
-            out int totalVertexCount,
-            out int totalIndexCount)
+            out int totalSourceVertexCount)
         {
-            totalVertexCount = 0;
-            totalIndexCount = 0;
-            long expectedVertexBytes = 0;
-            long expectedIndexBytes = 0;
+            totalSourceVertexCount = 0;
+            long nextVertexByteOffset = 0;
+            long nextIndexByteOffset = 0;
             var maximumVertexCount = 0;
             var maximumIndexCount = 0;
 
@@ -158,41 +190,46 @@ namespace BabyCheese.Lottie
                     bytes,
                     in header,
                     frame,
-                    frameIndex,
-                    expectedVertexBytes,
-                    expectedIndexBytes);
-
-                int destinationVertexStart = totalVertexCount;
-                int destinationIndexStart = totalIndexCount;
-                totalVertexCount = CheckedAggregateCount(
-                    totalVertexCount,
-                    frame.VertexCount,
-                    "vertex",
                     frameIndex);
-                totalIndexCount = CheckedAggregateCount(
-                    totalIndexCount,
+                ValidateCanonicalRange(
+                    ranges,
+                    frameIndex,
+                    frame.VertexByteOffset,
+                    frame.VertexCount,
+                    header.PackedVertexStride,
+                    true,
+                    ref nextVertexByteOffset);
+                ValidateCanonicalRange(
+                    ranges,
+                    frameIndex,
+                    frame.IndexByteOffset,
                     frame.IndexCount,
-                    "index",
+                    sizeof(uint),
+                    false,
+                    ref nextIndexByteOffset);
+
+                int sourceVertexSequenceStart = totalSourceVertexCount;
+                totalSourceVertexCount = CheckedAggregateCount(
+                    totalSourceVertexCount,
+                    frame.VertexCount,
+                    "source vertex",
                     frameIndex);
 
                 ranges[frameIndex] = new FrameRange
                 {
                     VertexSourceOffset = header.VertexDataOffset + frame.VertexByteOffset,
-                    VertexCount = frame.VertexCount,
+                    SourceVertexCount = frame.VertexCount,
                     IndexSourceOffset = header.IndexDataOffset + frame.IndexByteOffset,
-                    IndexCount = frame.IndexCount,
-                    DestinationVertexStart = destinationVertexStart,
-                    DestinationIndexStart = destinationIndexStart
+                    SourceIndexCount = frame.IndexCount,
+                    SourceVertexSequenceStart = sourceVertexSequenceStart
                 };
 
-                expectedVertexBytes += (long)frame.VertexCount * header.PackedVertexStride;
-                expectedIndexBytes += (long)frame.IndexCount * sizeof(uint);
                 maximumVertexCount = math.max(maximumVertexCount, frame.VertexCount);
                 maximumIndexCount = math.max(maximumIndexCount, frame.IndexCount);
             }
 
-            if (header.VertexDataOffset + expectedVertexBytes != header.IndexDataOffset ||
-                header.IndexDataOffset + expectedIndexBytes != header.TotalLength)
+            if (header.VertexDataOffset + nextVertexByteOffset != header.IndexDataOffset ||
+                header.IndexDataOffset + nextIndexByteOffset != header.GradientTableOffset)
             {
                 throw new FormatException("Baked Lottie IR frame ranges do not exactly cover their data sections.");
             }
@@ -203,13 +240,133 @@ namespace BabyCheese.Lottie
             }
         }
 
+        private static void ValidateCanonicalRange(
+            NativeArray<FrameRange> ranges,
+            int frameIndex,
+            int byteOffset,
+            int elementCount,
+            int elementStride,
+            bool vertexRange,
+            ref long nextByteOffset)
+        {
+            long end = byteOffset + (long)elementCount * elementStride;
+            string label = vertexRange ? "vertex" : "index";
+            if (byteOffset == nextByteOffset)
+            {
+                nextByteOffset = end;
+                return;
+            }
+            if (byteOffset > nextByteOffset)
+            {
+                throw new FormatException(
+                    $"Baked Lottie IR frame {frameIndex} leaves a gap in its packed {label} data.");
+            }
+
+            for (var previousFrameIndex = 0;
+                 previousFrameIndex < frameIndex;
+                 previousFrameIndex++)
+            {
+                FrameRange previous = ranges[previousFrameIndex];
+                int previousAbsoluteOffset = vertexRange
+                    ? previous.VertexSourceOffset
+                    : previous.IndexSourceOffset;
+                int firstAbsoluteOffset = vertexRange
+                    ? ranges[0].VertexSourceOffset
+                    : ranges[0].IndexSourceOffset;
+                int previousOffset = previousAbsoluteOffset - firstAbsoluteOffset;
+                int previousCount = vertexRange
+                    ? previous.SourceVertexCount
+                    : previous.SourceIndexCount;
+                if (previousOffset == byteOffset && previousCount == elementCount)
+                    return;
+            }
+
+            throw new FormatException(
+                $"Baked Lottie IR frame {frameIndex} has a non-canonical overlapping {label} range.");
+        }
+
+        private static void BuildSelectedRanges(
+            NativeArray<byte> bytes,
+            NativeArray<FrameRange> ranges,
+            NativeArray<int> vertexRemap,
+            ushort renderDrivenEligibility,
+            out int totalVertexCount,
+            out int totalIndexCount)
+        {
+            totalVertexCount = 0;
+            totalIndexCount = 0;
+            for (var frameIndex = 0; frameIndex < ranges.Length; frameIndex++)
+            {
+                FrameRange range = ranges[frameIndex];
+                int selectedVertexCount = 0;
+                for (var vertexIndex = 0;
+                     vertexIndex < range.SourceVertexCount;
+                     vertexIndex++)
+                {
+                    int sourceOffset = range.VertexSourceOffset +
+                                       vertexIndex * LottieBakedIr.PackedVertexStride;
+                    int owner = LottieBakedIr.ReadInt32(bytes, sourceOffset + 8);
+                    bool selected = frameIndex == 0 ||
+                                    !IsRenderDrivenOwner(owner, renderDrivenEligibility);
+                    vertexRemap[range.SourceVertexSequenceStart + vertexIndex] =
+                        selected ? selectedVertexCount++ : -1;
+                }
+
+                int selectedIndexCount = 0;
+                for (var index = 0; index < range.SourceIndexCount; index += 3)
+                {
+                    int first = checked((int)LottieBakedIr.ReadUInt32(
+                        bytes,
+                        range.IndexSourceOffset + index * sizeof(uint)));
+                    int second = checked((int)LottieBakedIr.ReadUInt32(
+                        bytes,
+                        range.IndexSourceOffset + (index + 1) * sizeof(uint)));
+                    int third = checked((int)LottieBakedIr.ReadUInt32(
+                        bytes,
+                        range.IndexSourceOffset + (index + 2) * sizeof(uint)));
+                    bool firstSelected = vertexRemap[
+                        range.SourceVertexSequenceStart + first] >= 0;
+                    bool secondSelected = vertexRemap[
+                        range.SourceVertexSequenceStart + second] >= 0;
+                    bool thirdSelected = vertexRemap[
+                        range.SourceVertexSequenceStart + third] >= 0;
+                    if (firstSelected != secondSelected || firstSelected != thirdSelected)
+                    {
+                        throw new InvalidOperationException(
+                            $"Render-driven eligibility crosses a triangle in baked frame {frameIndex}.");
+                    }
+                    if (firstSelected)
+                        selectedIndexCount += 3;
+                }
+
+                range.DestinationVertexStart = totalVertexCount;
+                range.DestinationVertexCount = selectedVertexCount;
+                range.DestinationIndexStart = totalIndexCount;
+                range.DestinationIndexCount = selectedIndexCount;
+                ranges[frameIndex] = range;
+                totalVertexCount = CheckedAggregateCount(
+                    totalVertexCount,
+                    selectedVertexCount,
+                    "selected vertex",
+                    frameIndex);
+                totalIndexCount = CheckedAggregateCount(
+                    totalIndexCount,
+                    selectedIndexCount,
+                    "selected index",
+                    frameIndex);
+            }
+        }
+
+        private static bool IsRenderDrivenOwner(int owner, ushort eligibility)
+        {
+            return (uint)owner < 16u && (eligibility & 1 << owner) != 0;
+        }
+
         private static void ValidateFrame(
             NativeArray<byte> bytes,
             in LottieBakedIrHeader header,
             LottieBakedIrFrame frame,
-            int frameIndex,
-            long expectedVertexBytes,
-            long expectedIndexBytes)
+            int frameIndex)
         {
             if (frame.VertexByteOffset < 0 || frame.VertexCount < 0 ||
                 frame.IndexByteOffset < 0 || frame.IndexCount < 0)
@@ -217,13 +374,11 @@ namespace BabyCheese.Lottie
                 throw new FormatException(
                     $"Baked Lottie IR frame {frameIndex} contains a negative range.");
             }
-            if (frame.VertexByteOffset != expectedVertexBytes ||
-                frame.IndexByteOffset != expectedIndexBytes ||
-                frame.VertexByteOffset % header.PackedVertexStride != 0 ||
+            if (frame.VertexByteOffset % header.PackedVertexStride != 0 ||
                 frame.IndexByteOffset % sizeof(uint) != 0)
             {
                 throw new FormatException(
-                    $"Baked Lottie IR frame {frameIndex} is non-contiguous or misaligned.");
+                    $"Baked Lottie IR frame {frameIndex} has a misaligned data range.");
             }
             if (frame.IndexCount % 3 != 0)
             {
@@ -236,7 +391,7 @@ namespace BabyCheese.Lottie
             long indexStart = header.IndexDataOffset + (long)frame.IndexByteOffset;
             long indexEnd = indexStart + (long)frame.IndexCount * sizeof(uint);
             if (vertexStart < header.VertexDataOffset || vertexEnd > header.IndexDataOffset ||
-                indexStart < header.IndexDataOffset || indexEnd > header.TotalLength)
+                indexStart < header.IndexDataOffset || indexEnd > header.GradientTableOffset)
             {
                 throw new FormatException(
                     $"Baked Lottie IR frame {frameIndex} extends outside its data section.");
@@ -266,6 +421,19 @@ namespace BabyCheese.Lottie
                 {
                     throw new FormatException(
                         $"Baked Lottie IR frame {frameIndex} vertex {vertexIndex} contains invalid layer owner {owner}.");
+                }
+                float2 gradientCoordinate = new float2(
+                    LottieBakedIr.ReadSingle(bytes, sourceOffset + 12),
+                    LottieBakedIr.ReadSingle(bytes, sourceOffset + 16));
+                int gradientSelector = LottieBakedIr.ReadInt32(bytes, sourceOffset + 20);
+                if (!math.all(math.isfinite(gradientCoordinate)) ||
+                    gradientSelector == int.MinValue ||
+                    (gradientSelector != 0 &&
+                     (uint)(math.abs(gradientSelector) - 1) >=
+                     (uint)header.GradientCount))
+                {
+                    throw new FormatException(
+                        $"Baked Lottie IR frame {frameIndex} vertex {vertexIndex} contains invalid gradient metadata.");
                 }
             }
 
@@ -396,11 +564,14 @@ namespace BabyCheese.Lottie
         private struct FrameRange
         {
             internal int VertexSourceOffset;
-            internal int VertexCount;
+            internal int SourceVertexCount;
             internal int IndexSourceOffset;
-            internal int IndexCount;
+            internal int SourceIndexCount;
+            internal int SourceVertexSequenceStart;
             internal int DestinationVertexStart;
+            internal int DestinationVertexCount;
             internal int DestinationIndexStart;
+            internal int DestinationIndexCount;
         }
 
         [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -413,6 +584,8 @@ namespace BabyCheese.Lottie
             internal byte Alpha;
             internal float Frame;
             internal float LayerOwner;
+            internal float2 GradientCoordinate;
+            internal float GradientSelector;
         }
 
         [BurstCompile]
@@ -420,6 +593,7 @@ namespace BabyCheese.Lottie
         {
             [ReadOnly] internal NativeArray<byte> Source;
             [ReadOnly] internal NativeArray<FrameRange> Ranges;
+            [ReadOnly] internal NativeArray<int> VertexRemap;
             [WriteOnly, NativeDisableParallelForRestriction]
             internal NativeArray<SharedFrameVertex> Vertices;
             [WriteOnly, NativeDisableParallelForRestriction]
@@ -430,13 +604,21 @@ namespace BabyCheese.Lottie
             public void Execute(int frameIndex)
             {
                 FrameRange range = Ranges[frameIndex];
-                for (int vertexIndex = 0; vertexIndex < range.VertexCount; vertexIndex++)
+                for (int vertexIndex = 0;
+                     vertexIndex < range.SourceVertexCount;
+                     vertexIndex++)
                 {
+                    int destinationVertex = VertexRemap[
+                        range.SourceVertexSequenceStart + vertexIndex];
+                    if (destinationVertex < 0)
+                        continue;
+
                     int sourceOffset = range.VertexSourceOffset +
                                        vertexIndex * LottieBakedIr.PackedVertexStride;
                     short quantizedX = LottieBakedIr.ReadInt16(Source, sourceOffset);
                     short quantizedY = LottieBakedIr.ReadInt16(Source, sourceOffset + 2);
-                    Vertices[range.DestinationVertexStart + vertexIndex] = new SharedFrameVertex
+                    int gradientSelector = LottieBakedIr.ReadInt32(Source, sourceOffset + 20);
+                    Vertices[range.DestinationVertexStart + destinationVertex] = new SharedFrameVertex
                     {
                         Position = new float3(
                             PositionCenter.x + PositionExtent.x * (quantizedX / 32767f),
@@ -447,18 +629,27 @@ namespace BabyCheese.Lottie
                         Blue = Source[sourceOffset + 6],
                         Alpha = Source[sourceOffset + 7],
                         Frame = frameIndex,
-                        LayerOwner = LottieBakedIr.ReadInt32(Source, sourceOffset + 8)
+                        LayerOwner = LottieBakedIr.ReadInt32(Source, sourceOffset + 8),
+                        GradientCoordinate = new float2(
+                            LottieBakedIr.ReadSingle(Source, sourceOffset + 12),
+                            LottieBakedIr.ReadSingle(Source, sourceOffset + 16)),
+                        GradientSelector = gradientSelector
                     };
                 }
 
                 uint destinationVertexStart = (uint)range.DestinationVertexStart;
-                for (int index = 0; index < range.IndexCount; index++)
+                int destinationIndex = 0;
+                for (int index = 0; index < range.SourceIndexCount; index++)
                 {
                     uint sourceIndex = LottieBakedIr.ReadUInt32(
                         Source,
                         range.IndexSourceOffset + index * sizeof(uint));
-                    Indices[range.DestinationIndexStart + index] =
-                        destinationVertexStart + sourceIndex;
+                    int remappedIndex = VertexRemap[
+                        range.SourceVertexSequenceStart + (int)sourceIndex];
+                    if (remappedIndex < 0)
+                        continue;
+                    Indices[range.DestinationIndexStart + destinationIndex++] =
+                        destinationVertexStart + (uint)remappedIndex;
                 }
             }
         }

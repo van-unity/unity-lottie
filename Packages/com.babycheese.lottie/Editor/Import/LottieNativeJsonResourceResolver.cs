@@ -47,6 +47,295 @@ namespace BabyCheese.Lottie.Editor
             return SerializeCanonical(root);
         }
 
+        internal static byte[] ResolveProjectImages(
+            string animationId,
+            byte[] animationJsonUtf8,
+            string sourceAssetPath,
+            out string[] referencedAssetPaths)
+        {
+            if (string.IsNullOrWhiteSpace(animationId))
+                throw new ArgumentException("Animation id must be non-empty.", nameof(animationId));
+            if (animationJsonUtf8 == null)
+                throw new ArgumentNullException(nameof(animationJsonUtf8));
+            if (string.IsNullOrWhiteSpace(sourceAssetPath))
+                throw new ArgumentException("Source asset path must be non-empty.", nameof(sourceAssetPath));
+
+            string normalizedSourcePath = sourceAssetPath.Replace('\\', '/');
+            if (Path.IsPathRooted(normalizedSourcePath) ||
+                !normalizedSourcePath.StartsWith("Assets/", StringComparison.Ordinal) &&
+                !normalizedSourcePath.StartsWith("Packages/", StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"Source asset path '{sourceAssetPath}' is not a Unity project asset path.",
+                    nameof(sourceAssetPath));
+            }
+
+            JObject root = ParseAnimation(animationId, animationJsonUtf8);
+            string sourceDirectory = Path.GetDirectoryName(normalizedSourcePath)?.Replace(
+                '\\', '/') ?? string.Empty;
+            var referencedPaths = new HashSet<string>(StringComparer.Ordinal);
+            var retainedImages = new Dictionary<string, LottieContainerResource>(
+                StringComparer.Ordinal);
+            CollectProjectImages(
+                root,
+                animationId,
+                sourceDirectory,
+                retainedImages);
+            EmbedProjectFonts(
+                root,
+                animationId,
+                sourceDirectory,
+                referencedPaths);
+
+            var images = new List<LottieContainerResource>(retainedImages.Values);
+            images.Sort(CompareResources);
+            NormalizeAssetArrays(root, animationId, images, referencedPaths);
+
+            referencedAssetPaths = new string[referencedPaths.Count];
+            var referencedIndex = 0;
+            foreach (string referencedPath in referencedPaths)
+            {
+                referencedAssetPaths[referencedIndex++] =
+                    sourceDirectory + "/" + referencedPath;
+            }
+            Array.Sort(referencedAssetPaths, StringComparer.Ordinal);
+            return SerializeCanonical(root);
+        }
+
+        private static void CollectProjectImages(
+            JToken token,
+            string animationId,
+            string sourceDirectory,
+            Dictionary<string, LottieContainerResource> retainedImages)
+        {
+            if (token is JObject objectToken)
+            {
+                foreach (JProperty property in objectToken.Properties())
+                {
+                    if (property.Name == "assets")
+                    {
+                        if (!(property.Value is JArray assets))
+                        {
+                            throw At(
+                                animationId,
+                                JsonPath(property.Value),
+                                "property 'assets' must be an array when present.");
+                        }
+                        for (var assetIndex = 0; assetIndex < assets.Count; assetIndex++)
+                        {
+                            if (assets[assetIndex] is JObject asset && asset["p"] != null)
+                            {
+                                RetainProjectImage(
+                                    asset,
+                                    animationId,
+                                    sourceDirectory,
+                                    retainedImages);
+                            }
+                            CollectProjectImages(
+                                assets[assetIndex],
+                                animationId,
+                                sourceDirectory,
+                                retainedImages);
+                        }
+                    }
+                    else
+                    {
+                        CollectProjectImages(
+                            property.Value,
+                            animationId,
+                            sourceDirectory,
+                            retainedImages);
+                    }
+                }
+                return;
+            }
+
+            if (!(token is JArray arrayToken))
+                return;
+
+            for (var index = 0; index < arrayToken.Count; index++)
+            {
+                CollectProjectImages(
+                    arrayToken[index],
+                    animationId,
+                    sourceDirectory,
+                    retainedImages);
+            }
+        }
+
+        private static void RetainProjectImage(
+            JObject asset,
+            string animationId,
+            string sourceDirectory,
+            Dictionary<string, LottieContainerResource> retainedImages)
+        {
+            JToken pathToken = asset["p"];
+            if (pathToken.Type != JTokenType.String ||
+                string.IsNullOrWhiteSpace(pathToken.Value<string>()))
+            {
+                throw At(
+                    animationId,
+                    JsonPath(pathToken),
+                    "image property 'p' must be a non-empty string.");
+            }
+
+            string file = pathToken.Value<string>();
+            JToken locationToken = asset["u"];
+            if (locationToken != null &&
+                locationToken.Type != JTokenType.Null &&
+                locationToken.Type != JTokenType.String)
+            {
+                throw At(
+                    animationId,
+                    JsonPath(locationToken),
+                    "image property 'u' must be a string when present.");
+            }
+
+            string location = locationToken?.Value<string>();
+            if (IsEmbedded(asset, file) ||
+                IsExternalLocation(file) ||
+                IsExternalLocation(location))
+            {
+                return;
+            }
+
+            string combined = string.IsNullOrEmpty(location)
+                ? file
+                : location.EndsWith("/", StringComparison.Ordinal)
+                    ? location + file
+                    : location + "/" + file;
+            if (!TryCanonicalizeLocalPath(combined, out string canonicalPath) ||
+                combined.EndsWith("/", StringComparison.Ordinal))
+            {
+                throw At(
+                    animationId,
+                    JsonPath(pathToken),
+                    $"project-local image reference '{combined}' uses an unsafe path.");
+            }
+            if (retainedImages.ContainsKey(canonicalPath))
+                return;
+
+            string projectPath = sourceDirectory + "/" + canonicalPath;
+            byte[] bytes;
+            try
+            {
+                bytes = File.ReadAllBytes(projectPath);
+            }
+            catch (Exception exception) when (
+                exception is FileNotFoundException ||
+                exception is DirectoryNotFoundException ||
+                exception is IOException ||
+                exception is UnauthorizedAccessException ||
+                exception is NotSupportedException)
+            {
+                throw At(
+                    animationId,
+                    JsonPath(pathToken),
+                    $"project-local image reference '{combined}' could not be read from " +
+                    $"'{projectPath}': {exception.Message}",
+                    exception);
+            }
+            if (bytes.Length == 0)
+            {
+                throw At(
+                    animationId,
+                    JsonPath(pathToken),
+                    $"project-local image resource '{projectPath}' is empty.");
+            }
+
+            retainedImages.Add(
+                canonicalPath,
+                new LottieContainerResource(
+                    canonicalPath,
+                    canonicalPath,
+                    bytes,
+                    new[] { animationId }));
+        }
+
+        private static void EmbedProjectFonts(
+            JObject root,
+            string animationId,
+            string sourceDirectory,
+            HashSet<string> referencedPaths)
+        {
+            if (root["fonts"]?["list"] is not JArray fonts)
+                return;
+
+            for (var index = 0; index < fonts.Count; index++)
+            {
+                if (fonts[index] is not JObject font)
+                    continue;
+                JToken pathToken = font["fPath"];
+                if (pathToken == null || pathToken.Type == JTokenType.Null)
+                    continue;
+                if (pathToken.Type != JTokenType.String)
+                {
+                    throw At(
+                        animationId,
+                        JsonPath(pathToken),
+                        "font property 'fPath' must be a string when present.");
+                }
+
+                string path = pathToken.Value<string>();
+                if (string.IsNullOrWhiteSpace(path) || IsExternalLocation(path))
+                    continue;
+                if (!TryCanonicalizeLocalPath(path, out string canonicalPath) ||
+                    path.EndsWith("/", StringComparison.Ordinal))
+                {
+                    throw At(
+                        animationId,
+                        JsonPath(pathToken),
+                        $"project-local font reference '{path}' uses an unsafe path.");
+                }
+
+                string projectPath = sourceDirectory + "/" + canonicalPath;
+                byte[] bytes;
+                try
+                {
+                    bytes = File.ReadAllBytes(projectPath);
+                }
+                catch (Exception exception) when (
+                    exception is FileNotFoundException ||
+                    exception is DirectoryNotFoundException ||
+                    exception is IOException ||
+                    exception is UnauthorizedAccessException ||
+                    exception is NotSupportedException)
+                {
+                    throw At(
+                        animationId,
+                        JsonPath(pathToken),
+                        $"project-local font reference '{path}' could not be read from " +
+                        $"'{projectPath}': {exception.Message}",
+                        exception);
+                }
+                if (bytes.Length == 0)
+                {
+                    throw At(
+                        animationId,
+                        JsonPath(pathToken),
+                        $"project-local font resource '{projectPath}' is empty.");
+                }
+
+                font["fPath"] = "data:" + FontMimeType(canonicalPath) + ";base64," +
+                                Convert.ToBase64String(bytes);
+                referencedPaths.Add(canonicalPath);
+            }
+        }
+
+        private static string FontMimeType(string path)
+        {
+            string extension = Path.GetExtension(path)?.ToLowerInvariant();
+            return extension switch
+            {
+                ".ttf" => "font/ttf",
+                ".otf" => "font/otf",
+                ".ttc" or ".otc" => "font/collection",
+                ".woff" => "font/woff",
+                ".woff2" => "font/woff2",
+                _ => "application/octet-stream"
+            };
+        }
+
         private static JObject ParseAnimation(string animationId, byte[] jsonUtf8)
         {
             if (jsonUtf8.Length == 0)
@@ -340,7 +629,8 @@ namespace BabyCheese.Lottie.Editor
                 throw At(
                     animationId,
                     jsonPath,
-                    $"image resource '{resource.Path}' has no supported image signature" +
+                    $"image resource '{resource.Path}' is not PNG, JPEG, WebP, or SVG, the " +
+                    "image formats enabled in the bundled ThorVG build" +
                     (extensionMimeType == null
                         ? "."
                         : $" for declared MIME type '{extensionMimeType}'."));
@@ -371,38 +661,14 @@ namespace BabyCheese.Lottie.Editor
             {
                 return "image/jpeg";
             }
-            if (HasAscii(bytes, 0, "GIF87a") || HasAscii(bytes, 0, "GIF89a"))
-                return "image/gif";
             if (bytes.Length >= 12 &&
                 HasAscii(bytes, 0, "RIFF") && HasAscii(bytes, 8, "WEBP"))
             {
                 return "image/webp";
             }
-            if (bytes.Length >= 2 && bytes[0] == 0x42 && bytes[1] == 0x4d)
-                return "image/bmp";
-            if (bytes.Length >= 4 &&
-                bytes[0] == 0x00 && bytes[1] == 0x00 &&
-                bytes[2] == 0x01 && bytes[3] == 0x00)
-            {
-                return "image/vnd.microsoft.icon";
-            }
-            if (IsAvif(bytes))
-                return "image/avif";
             if (IsSvg(bytes))
                 return "image/svg+xml";
             return null;
-        }
-
-        private static bool IsAvif(byte[] bytes)
-        {
-            if (bytes.Length < 12 || !HasAscii(bytes, 4, "ftyp"))
-                return false;
-            for (var offset = 8; offset + 4 <= bytes.Length; offset += 4)
-            {
-                if (HasAscii(bytes, offset, "avif") || HasAscii(bytes, offset, "avis"))
-                    return true;
-            }
-            return false;
         }
 
         private static bool IsSvg(byte[] bytes)
@@ -480,16 +746,8 @@ namespace BabyCheese.Lottie.Editor
                 case ".jpeg":
                 case ".jpe":
                     return "image/jpeg";
-                case ".gif":
-                    return "image/gif";
                 case ".webp":
                     return "image/webp";
-                case ".bmp":
-                    return "image/bmp";
-                case ".ico":
-                    return "image/vnd.microsoft.icon";
-                case ".avif":
-                    return "image/avif";
                 case ".svg":
                     return "image/svg+xml";
                 default:

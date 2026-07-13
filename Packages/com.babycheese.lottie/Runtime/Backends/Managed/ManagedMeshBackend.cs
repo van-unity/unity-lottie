@@ -30,6 +30,9 @@ namespace BabyCheese.Lottie
         private LottieAsset asset;
         private LottieGeometryArena geometryArena;
         private Mesh sharedFrameMesh;
+        private LottieRuntimeMorphMesh runtimeMorphMesh;
+        private Material sourceMaterial;
+        private Material gradientMaterial;
         private NativeArray<float4> evaluatedProperties;
         private NativeArray<float4> propertyOverrides;
         private NativeArray<byte> propertyOverrideFlags;
@@ -37,6 +40,7 @@ namespace BabyCheese.Lottie
         private float3x3[] baseWorldTransforms = Array.Empty<float3x3>();
         private int displayedFrame = -1;
         private bool hasRenderDrivenLayers;
+        private bool runtimeMorphFailureLogged;
 
         public bool Supports(LottieAsset candidate, RenderPath path)
         {
@@ -56,9 +60,6 @@ namespace BabyCheese.Lottie
             try
             {
                 geometryArena = asset.AcquireGeometryArena(renderer.ActiveThemeId);
-                sharedFrameMesh = geometryArena.GetOrCreateSharedFrameMesh(
-                    $"{candidate.name} (Shared Managed IR)");
-                meshFilter.sharedMesh = sharedFrameMesh;
                 if (geometryArena.PropertyHeader.PropertyCount > 0)
                 {
                     int propertyCount = geometryArena.PropertyHeader.PropertyCount;
@@ -75,8 +76,40 @@ namespace BabyCheese.Lottie
                         Allocator.Persistent,
                         NativeArrayOptions.ClearMemory);
                     EvaluateProperties(asset.InFrame);
-                    BuildLayerRenderPlans();
+                    if (geometryArena.HasMorphIr)
+                    {
+                        geometryArena.CacheRenderDrivenEligibility(0);
+                        if (!LottieRuntimeMorphMesh.TryCreate(
+                                geometryArena,
+                                $"{candidate.name} (Runtime Managed Morph)",
+                                out runtimeMorphMesh,
+                                out string morphError) &&
+                            !string.IsNullOrEmpty(morphError))
+                        {
+                            Debug.LogWarning(
+                                $"Lottie runtime tessellation could not prepare '{candidate.name}'; " +
+                                $"using baked frames. {morphError}",
+                                candidate);
+                            runtimeMorphFailureLogged = true;
+                        }
+                    }
+                    else
+                    {
+                        BuildLayerRenderPlans();
+                    }
                 }
+
+                ushort renderDrivenEligibility = 0;
+                geometryArena.TryGetRenderDrivenEligibility(out renderDrivenEligibility);
+                sharedFrameMesh = geometryArena.GetOrCreateSharedFrameMesh(
+                    $"{candidate.name} (Shared Managed IR)",
+                    renderDrivenEligibility);
+                meshFilter.sharedMesh = sharedFrameMesh;
+                sourceMaterial = meshRenderer.sharedMaterial;
+                gradientMaterial = geometryArena.GetOrCreateGradientMaterial(
+                    sourceMaterial,
+                    $"{candidate.name} Managed Gradient");
+                meshRenderer.sharedMaterial = gradientMaterial;
 
                 meshRenderer.GetPropertyBlock(materialProperties);
                 materialProperties.SetFloat(UseTexturePropertyId, 0f);
@@ -101,6 +134,38 @@ namespace BabyCheese.Lottie
             }
 
             EvaluateProperties(asset.InFrame + timeSeconds * asset.FrameRate);
+            if (runtimeMorphMesh != null)
+            {
+                bool runtimeSucceeded = runtimeMorphMesh.Evaluate(
+                    asset.InFrame + timeSeconds * asset.FrameRate,
+                    evaluatedProperties);
+                if (runtimeSucceeded)
+                {
+                    if (meshFilter.sharedMesh != runtimeMorphMesh.Mesh)
+                    {
+                        meshFilter.sharedMesh = runtimeMorphMesh.Mesh;
+                        materialProperties.SetFloat(FramePropertyId, 0f);
+                        materialProperties.SetFloat(FrameSelectionPropertyId, 0f);
+                        meshRenderer.SetPropertyBlock(materialProperties);
+                    }
+                    displayedFrame = -1;
+                    return;
+                }
+                if (!runtimeMorphFailureLogged)
+                {
+                    Debug.LogWarning(
+                        $"Lottie runtime tessellation exceeded its validated topology or capacity for " +
+                        $"'{asset.name}'; using deterministic baked frames.",
+                        asset);
+                    runtimeMorphFailureLogged = true;
+                }
+                if (meshFilter.sharedMesh != sharedFrameMesh)
+                {
+                    meshFilter.sharedMesh = sharedFrameMesh;
+                    materialProperties.SetFloat(FrameSelectionPropertyId, 1f);
+                    displayedFrame = -1;
+                }
+            }
             if (hasRenderDrivenLayers)
                 UpdateRenderDrivenLayers();
 
@@ -164,7 +229,8 @@ namespace BabyCheese.Lottie
                     propertyIndex);
                 if (property.PropertyId != propertyId)
                     continue;
-                if (!IsPropertyUsedByRenderDrivenLayer(propertyIndex) ||
+                if (!(IsPropertyUsedByRenderDrivenLayer(propertyIndex) ||
+                      runtimeMorphMesh != null && runtimeMorphMesh.UsesPropertyIndex(propertyIndex)) ||
                     !BindingKindMatches(property.ValueType, valueKind))
                 {
                     return false;
@@ -192,8 +258,14 @@ namespace BabyCheese.Lottie
 
         public void Dispose()
         {
-            if (meshFilter != null && meshFilter.sharedMesh == sharedFrameMesh)
+            if (meshFilter != null &&
+                (meshFilter.sharedMesh == sharedFrameMesh ||
+                 runtimeMorphMesh != null && meshFilter.sharedMesh == runtimeMorphMesh.Mesh))
+            {
                 meshFilter.sharedMesh = null;
+            }
+            if (meshRenderer != null && meshRenderer.sharedMaterial == gradientMaterial)
+                meshRenderer.sharedMaterial = sourceMaterial;
             if (meshRenderer != null)
             {
                 materialProperties.SetFloat(FramePropertyId, 0f);
@@ -210,13 +282,18 @@ namespace BabyCheese.Lottie
             if (evaluatedProperties.IsCreated)
                 evaluatedProperties.Dispose();
             evaluatedProperties = default;
+            runtimeMorphMesh?.Dispose();
+            runtimeMorphMesh = null;
             if (asset != null && geometryArena != null)
                 asset.ReleaseGeometryArena(geometryArena);
 
             layerPlans = Array.Empty<LayerRenderPlan>();
             baseWorldTransforms = Array.Empty<float3x3>();
             hasRenderDrivenLayers = false;
+            runtimeMorphFailureLogged = false;
             sharedFrameMesh = null;
+            gradientMaterial = null;
+            sourceMaterial = null;
             geometryArena = null;
             meshRenderer = null;
             meshFilter = null;
@@ -520,6 +597,7 @@ namespace BabyCheese.Lottie
             int layerCount = layerPlans.Length;
             var basePositions = new float2[layerCount][];
             var baseColors = new Color32[layerCount][];
+            var baseGradients = new float3[layerCount][];
             var baseTopology = new int[layerCount][];
             var vertexCounts = new int[layerCount];
             var topologyCounts = new int[layerCount];
@@ -548,6 +626,7 @@ namespace BabyCheese.Lottie
                 }
                 basePositions[owner] = new float2[vertexCounts[owner]];
                 baseColors[owner] = new Color32[vertexCounts[owner]];
+                baseGradients[owner] = new float3[vertexCounts[owner]];
             }
 
             ResetLocalVertexIndices(localVertexIndices, baseFrame.VertexCount);
@@ -561,6 +640,9 @@ namespace BabyCheese.Lottie
                 localVertexIndices[vertexIndex] = localIndex;
                 basePositions[owner][localIndex] = ReadBakedPosition(baseFrame, vertexIndex);
                 baseColors[owner][localIndex] = ReadBakedColor(baseFrame, vertexIndex);
+                baseGradients[owner][localIndex] = ReadBakedGradientVertex(
+                    baseFrame,
+                    vertexIndex);
             }
             CountOrRejectBaseTopology(baseFrame, topologyCounts);
             for (var owner = 0; owner < layerCount; owner++)
@@ -645,6 +727,7 @@ namespace BabyCheese.Lottie
                                 vertexIndex,
                                 basePositions[owner][localIndex],
                                 baseColors[owner][localIndex],
+                                baseGradients[owner][localIndex],
                                 frameDeltas[owner],
                                 frameStyles[owner],
                                 layerPlans[owner].ColorProperty >= 0,
@@ -796,6 +879,7 @@ namespace BabyCheese.Lottie
             int vertexIndex,
             float2 basePosition,
             Color32 baseColor,
+            float3 baseGradient,
             in float3x3 delta,
             in float4 style,
             bool replaceColor,
@@ -814,6 +898,13 @@ namespace BabyCheese.Lottie
                                quantizationY + PositionComparisonEpsilon;
             if (math.abs(actualPosition.x - expectedPosition.x) > toleranceX ||
                 math.abs(actualPosition.y - expectedPosition.y) > toleranceY)
+            {
+                return false;
+            }
+
+            float3 actualGradient = ReadBakedGradientVertex(frame, vertexIndex);
+            if ((int)actualGradient.z != (int)baseGradient.z ||
+                math.any(math.asuint(actualGradient.xy) != math.asuint(baseGradient.xy)))
             {
                 return false;
             }
@@ -862,6 +953,18 @@ namespace BabyCheese.Lottie
                 geometryArena.Bytes[offset + 1],
                 geometryArena.Bytes[offset + 2],
                 geometryArena.Bytes[offset + 3]);
+        }
+
+        private float3 ReadBakedGradientVertex(
+            in LottieBakedIrFrame frame,
+            int vertexIndex)
+        {
+            int offset = geometryArena.Header.VertexDataOffset + frame.VertexByteOffset +
+                         vertexIndex * LottieBakedIr.PackedVertexStride;
+            return new float3(
+                LottieBakedIr.ReadSingle(geometryArena.Bytes, offset + 12),
+                LottieBakedIr.ReadSingle(geometryArena.Bytes, offset + 16),
+                LottieBakedIr.ReadInt32(geometryArena.Bytes, offset + 20));
         }
 
         private int ReadLayerOwner(in LottieBakedIrFrame frame, int vertexIndex)

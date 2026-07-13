@@ -29,6 +29,7 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
+    - _LottieLit: 0
     - _Opacity: 1
     - _UseTexture: 0
     m_Colors: []

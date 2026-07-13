@@ -31,7 +31,11 @@ namespace BabyCheese.Lottie
         private float totalFrames;
         private float durationSeconds;
         private float displayedFrame = -1f;
+        // ThorVG deletion resets shared targets, so delete only at defaults and retain at most
+        // the current slot plus one non-current slot owned for rollback or deferred cleanup.
         private uint appliedSlotId;
+        private uint retainedSlotId;
+        private LottieRuntimeText runtimeText;
 
         internal Texture2D OutputTexture => texture;
 
@@ -84,6 +88,15 @@ namespace BabyCheese.Lottie
                 throw new InvalidOperationException("ThorVG is not available for the current platform or asset.");
 
             Dispose();
+            LottieTextPlan textPlan = candidate.GetTextPlan(renderer.ActiveThemeId);
+            if ((candidate.NativeFeatures & LottieFeature.Text) != LottieFeature.None &&
+                (textPlan == null || textPlan.NativePreparationUnavailable))
+            {
+                throw new InvalidOperationException(
+                    "native text preprocessing was unavailable when this asset variant was " +
+                    "imported. Reimport it in an editor where the BabyCheese native text ABI " +
+                    "is packaged; until then only the managed mesh-able subset can render");
+            }
             meshFilter = renderer.MeshFilter;
             meshRenderer = renderer.MeshRenderer;
             var renderMaterial = meshRenderer.sharedMaterial;
@@ -149,6 +162,26 @@ namespace BabyCheese.Lottie
                 (byte)'+', (byte)'j', (byte)'s', (byte)'o', (byte)'n', 0
             };
             ReadOnlySpan<byte> sourceJson = candidate.GetSourceJsonUtf8(renderer.ActiveThemeId);
+            byte[] generatedTextJson = null;
+            if (textPlan != null && textPlan.HasRuntimeTemplate)
+            {
+                if (!LottieRuntimeText.TryCreate(
+                        textPlan,
+                        out runtimeText,
+                        out string runtimeTextFailure))
+                {
+                    throw new InvalidOperationException(runtimeTextFailure);
+                }
+                if (!runtimeText.TryBuild(
+                        sourceJson,
+                        renderer.BuildRuntimeTextOverrides(textPlan),
+                        out generatedTextJson,
+                        out runtimeTextFailure))
+                {
+                    throw new InvalidOperationException(runtimeTextFailure);
+                }
+                sourceJson = generatedTextJson;
+            }
             fixed (byte* source = sourceJson)
             {
                 Require(
@@ -193,6 +226,23 @@ namespace BabyCheese.Lottie
             Evaluate(0f);
         }
 
+        internal bool TryValidateRuntimeTextState(
+            LottieRenderer renderer,
+            out string failure)
+        {
+            if (runtimeText == null)
+            {
+                failure = "The active ThorVG animation has no dynamic-text template.";
+                return false;
+            }
+            LottieTextPlan textPlan = renderer.Asset.GetTextPlan(renderer.ActiveThemeId);
+            return runtimeText.TryBuild(
+                renderer.Asset.GetSourceJsonUtf8(renderer.ActiveThemeId),
+                renderer.BuildRuntimeTextOverrides(textPlan),
+                out _,
+                out failure);
+        }
+
         internal bool TryApplyBindings(LottieRenderer renderer, out string failure)
         {
             if (animation == IntPtr.Zero)
@@ -201,7 +251,8 @@ namespace BabyCheese.Lottie
                 return false;
             }
 
-            if (appliedSlotId != 0)
+            string slotJson = renderer.BuildNativeBindingSlotJson();
+            if (appliedSlotId != 0 || retainedSlotId != 0)
             {
                 ThorVGResult reset = ThorVGNative.AnimationApplySlot(animation, 0);
                 if (reset != ThorVGResult.Success)
@@ -209,18 +260,34 @@ namespace BabyCheese.Lottie
                     failure = $"ThorVG binding reset failed with {reset} ({(int)reset}).";
                     return false;
                 }
-                ThorVGResult deleted = ThorVGNative.AnimationDeleteSlot(animation, appliedSlotId);
+            }
+
+            if (retainedSlotId != 0)
+            {
+                ThorVGResult deleted = ThorVGNative.AnimationDeleteSlot(animation, retainedSlotId);
                 if (deleted != ThorVGResult.Success)
                 {
+                    if (appliedSlotId != 0)
+                        ThorVGNative.AnimationApplySlot(animation, appliedSlotId);
                     failure = $"ThorVG binding-slot cleanup failed with {deleted} ({(int)deleted}).";
                     return false;
                 }
-                appliedSlotId = 0;
+                retainedSlotId = 0;
             }
 
-            string slotJson = renderer.BuildNativeBindingSlotJson();
             if (string.IsNullOrEmpty(slotJson))
             {
+                if (appliedSlotId != 0)
+                {
+                    ThorVGResult deleted = ThorVGNative.AnimationDeleteSlot(animation, appliedSlotId);
+                    if (deleted != ThorVGResult.Success)
+                    {
+                        ThorVGNative.AnimationApplySlot(animation, appliedSlotId);
+                        failure = $"ThorVG binding-slot cleanup failed with {deleted} ({(int)deleted}).";
+                        return false;
+                    }
+                    appliedSlotId = 0;
+                }
                 displayedFrame = -1f;
                 failure = string.Empty;
                 return true;
@@ -232,17 +299,32 @@ namespace BabyCheese.Lottie
                 generated = ThorVGNative.AnimationGenerateSlot(animation, slotData);
             if (generated == 0)
             {
+                if (appliedSlotId != 0)
+                    ThorVGNative.AnimationApplySlot(animation, appliedSlotId);
                 failure = "ThorVG rejected the generated typed binding slot data.";
                 return false;
             }
+
             ThorVGResult applied = ThorVGNative.AnimationApplySlot(animation, generated);
             if (applied != ThorVGResult.Success)
             {
-                ThorVGNative.AnimationDeleteSlot(animation, generated);
+                ThorVGResult reset = ThorVGNative.AnimationApplySlot(animation, 0);
+                if (reset == ThorVGResult.Success &&
+                    ThorVGNative.AnimationDeleteSlot(animation, generated) == ThorVGResult.Success)
+                {
+                    retainedSlotId = 0;
+                }
+                else
+                {
+                    retainedSlotId = generated;
+                }
+                if (appliedSlotId != 0)
+                    ThorVGNative.AnimationApplySlot(animation, appliedSlotId);
                 failure = $"ThorVG binding application failed with {applied} ({(int)applied}).";
                 return false;
             }
 
+            retainedSlotId = appliedSlotId;
             appliedSlotId = generated;
             displayedFrame = -1f;
             failure = string.Empty;
@@ -296,11 +378,18 @@ namespace BabyCheese.Lottie
             }
             if (animation != IntPtr.Zero)
             {
-                if (appliedSlotId != 0)
+                if (appliedSlotId != 0 || retainedSlotId != 0)
                 {
-                    ThorVGNative.AnimationApplySlot(animation, 0);
-                    ThorVGNative.AnimationDeleteSlot(animation, appliedSlotId);
+                    ThorVGResult reset = ThorVGNative.AnimationApplySlot(animation, 0);
+                    if (reset == ThorVGResult.Success)
+                    {
+                        if (retainedSlotId != 0)
+                            ThorVGNative.AnimationDeleteSlot(animation, retainedSlotId);
+                        if (appliedSlotId != 0)
+                            ThorVGNative.AnimationDeleteSlot(animation, appliedSlotId);
+                    }
                     appliedSlotId = 0;
+                    retainedSlotId = 0;
                 }
                 ThorVGNative.AnimationDestroy(animation);
                 animation = IntPtr.Zero;
@@ -312,6 +401,8 @@ namespace BabyCheese.Lottie
                 ThorVGNative.EngineTerm();
                 engineInitialized = false;
             }
+            runtimeText?.Dispose();
+            runtimeText = null;
 
             DestroyUnityObject(quad);
             DestroyUnityObject(texture);
@@ -323,6 +414,7 @@ namespace BabyCheese.Lottie
             durationSeconds = 0f;
             displayedFrame = -1f;
             appliedSlotId = 0;
+            retainedSlotId = 0;
         }
 
         private static Mesh CreateQuad(LottieAsset asset)

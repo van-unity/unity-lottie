@@ -27,6 +27,15 @@ readonly THORVG_COMMIT="1eef89b3ae16e7a00ccc7d8fadb493cc27f56d26"
 readonly THORVG_REPOSITORY="https://github.com/thorvg/thorvg.git"
 readonly THORVG_SOURCE="$SOURCES_ROOT/thorvg"
 readonly THORVG_STATIC_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-static-weak-allocators.patch"
+readonly THORVG_UNICODE_TEXT_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-lottie-unicode-text.patch"
+readonly THORVG_MERGE_PATHS_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-lottie-merge-paths.patch"
+
+readonly CLIPPER2_VERSION="2.0.1"
+readonly CLIPPER2_REF="Clipper2_2.0.1"
+readonly CLIPPER2_COMMIT="21ebba05db8894f0c7217ad35ea518080f324946"
+readonly CLIPPER2_REPOSITORY="https://github.com/AngusJohnson/Clipper2.git"
+readonly CLIPPER2_LICENSE="Boost-1.0"
+readonly CLIPPER2_SOURCE="$BUILD_SCRIPTS_ROOT/clipper2~"
 
 readonly HARFBUZZ_VERSION="14.2.1"
 readonly HARFBUZZ_REF="14.2.1"
@@ -39,6 +48,7 @@ readonly FREETYPE_REF="VER-2-14-3"
 readonly FREETYPE_COMMIT="0a0221a1347e2f1e07c395263540026e9a0aa7c7"
 readonly FREETYPE_REPOSITORY="https://gitlab.freedesktop.org/freetype/freetype.git"
 readonly FREETYPE_SOURCE="$SOURCES_ROOT/freetype"
+readonly FREETYPE_WEBGL_PREFIX_PATCH="$BUILD_SCRIPTS_ROOT/freetype-webgl-symbol-prefix.patch"
 
 readonly SHEENBIDI_VERSION="3.0.0"
 readonly SHEENBIDI_REF="v3.0.0"
@@ -181,42 +191,190 @@ assert_pinned_source() {
   [[ -z "$status" ]] || die "$name source contains local changes. Preserve them elsewhere, then restore the pinned clean tree."
 }
 
+verify_clipper2_source() {
+  local shasum_bin=""
+  local source_file_count=""
+
+  [[ -f "$CLIPPER2_SOURCE/SHA256SUMS" ]] ||
+    die "Clipper2 checksum manifest is missing: $CLIPPER2_SOURCE/SHA256SUMS"
+  [[ -f "$CLIPPER2_SOURCE/LICENSE" ]] || die "Clipper2 Boost license is missing"
+  grep -qF 'constexpr auto CLIPPER2_VERSION = "2.0.1";' \
+    "$CLIPPER2_SOURCE/include/clipper2/clipper.version.h" ||
+    die "Clipper2 version header does not identify $CLIPPER2_VERSION"
+  source_file_count="$(find "$CLIPPER2_SOURCE/include" "$CLIPPER2_SOURCE/src" -type f | wc -l | tr -d '[:space:]')"
+  [[ "$source_file_count" == 10 ]] ||
+    die "Clipper2 retained source set has $source_file_count files, expected 10"
+  shasum_bin="$(resolve_executable CLIPPER2_SHASUM shasum 'Install Perl shasum or set CLIPPER2_SHASUM.')"
+  (
+    cd -- "$CLIPPER2_SOURCE"
+    "$shasum_bin" -a 256 -c SHA256SUMS >/dev/null
+  ) || die "Clipper2 $CLIPPER2_VERSION retained-source checksum verification failed"
+}
+
 assert_all_sources() {
   resolve_git_tool
+  verify_clipper2_source
   assert_pinned_source "ThorVG" "$THORVG_SOURCE" "$THORVG_COMMIT"
   assert_pinned_source "HarfBuzz" "$HARFBUZZ_SOURCE" "$HARFBUZZ_COMMIT"
   assert_pinned_source "FreeType" "$FREETYPE_SOURCE" "$FREETYPE_COMMIT"
   assert_pinned_source "SheenBidi" "$SHEENBIDI_SOURCE" "$SHEENBIDI_COMMIT"
 }
 
-prepare_static_thorvg_source() {
+extract_pinned_thorvg_source() {
   local destination="$1"
   local archive="$destination.tar"
-  local weak_allocator_count=""
 
   case "$destination/" in
     "$BUILD_ROOT/"*) ;;
     *) die "Refusing to prepare a patched source outside $BUILD_ROOT: $destination" ;;
   esac
-  [[ -f "$THORVG_STATIC_PATCH" ]] || die "ThorVG static-link patch is missing: $THORVG_STATIC_PATCH"
 
-  mkdir -p -- "$destination"
+  reset_build_directory "$destination"
   "$GIT_BIN" -C "$THORVG_SOURCE" archive \
     --format=tar \
     --output="$archive" \
     "$THORVG_COMMIT"
   tar -xf "$archive" -C "$destination"
   rm -f -- "$archive"
+}
+
+apply_thorvg_patch() {
+  local destination="$1"
+  local patch="$2"
+
+  [[ -f "$patch" ]] || die "ThorVG patch is missing: $patch"
   (
     cd -- "$destination"
-    GIT_CEILING_DIRECTORIES="$BUILD_ROOT" "$GIT_BIN" apply --check --verbose "$THORVG_STATIC_PATCH"
-    GIT_CEILING_DIRECTORIES="$BUILD_ROOT" "$GIT_BIN" apply --verbose "$THORVG_STATIC_PATCH"
+    GIT_CEILING_DIRECTORIES="$BUILD_ROOT" "$GIT_BIN" apply --check --verbose "$patch"
+    GIT_CEILING_DIRECTORIES="$BUILD_ROOT" "$GIT_BIN" apply --verbose "$patch"
   )
+}
+
+install_clipper2_into_thorvg() {
+  local destination="$1"
+  local target="$destination/src/loaders/lottie/thirdparty/clipper2"
+
+  verify_clipper2_source
+  mkdir -p -- "$target/include/clipper2" "$target/src"
+  cp -R "$CLIPPER2_SOURCE/include/clipper2/." "$target/include/clipper2/"
+  install -m 644 "$CLIPPER2_SOURCE/src/clipper.engine.cpp" "$target/src/clipper.engine.cpp"
+  install -m 644 "$CLIPPER2_SOURCE/LICENSE" "$target/LICENSE"
+  diff -qr "$CLIPPER2_SOURCE/include/clipper2" "$target/include/clipper2" >/dev/null ||
+    die "Prepared ThorVG Clipper2 headers differ from the pinned retained source"
+  cmp -s "$CLIPPER2_SOURCE/src/clipper.engine.cpp" "$target/src/clipper.engine.cpp" ||
+    die "Prepared ThorVG Clipper2 engine differs from the pinned retained source"
+  cmp -s "$CLIPPER2_SOURCE/LICENSE" "$target/LICENSE" ||
+    die "Prepared ThorVG Clipper2 license differs from the pinned retained source"
+}
+
+verify_thorvg_unicode_text_patch() {
+  local destination="$1"
+  local builder="$destination/src/loaders/lottie/tvgLottieBuilder.cpp"
+  local header="$destination/src/loaders/lottie/tvgLottieBuilder.h"
+
+  grep -qF 'nChars(countChars(p))' "$header" ||
+    die "ThorVG Unicode text patch did not replace byte-counted selector length"
+  grep -qF 'ctx.p += _utf8CharSize(ctx.p);' "$builder" ||
+    die "ThorVG Unicode text patch did not install codepoint advancement"
+  grep -qF '++ctx.idx;' "$builder" ||
+    die "ThorVG Unicode text patch did not install codepoint selector indices"
+  grep -qF '_utf8Continuation(static_cast<uint8_t>(p[3]))' "$builder" ||
+    die "ThorVG Unicode text patch did not validate truncated UTF-8 sequences"
+}
+
+verify_thorvg_merge_paths_patch() {
+  local destination="$1"
+  local builder="$destination/src/loaders/lottie/tvgLottieBuilder.cpp"
+  local model="$destination/src/loaders/lottie/tvgLottieModel.cpp"
+  local parser="$destination/src/loaders/lottie/tvgLottieParser.cpp"
+  local meson="$destination/src/loaders/lottie/meson.build"
+
+  grep -qF 'return parseMergePath();' "$parser" ||
+    die "ThorVG merge-path patch did not install mm parsing"
+  grep -qF '_absorbMergePaths(children);' "$model" ||
+    die "ThorVG merge-path patch did not install operand ownership"
+  grep -qF 'MERGE_PATH_MAX_DEPTH = 12' "$builder" ||
+    die "ThorVG merge-path patch did not install bounded adaptive cubic flattening"
+  grep -qF 'Clipper2Lib::Clipper64 clipper;' "$builder" ||
+    die "ThorVG merge-path patch did not install Clipper2 Boolean operations"
+  grep -qF '_applyMergeModifiers(path, ctx->mergeModifiers, processedPath)' "$builder" ||
+    die "ThorVG merge-path patch did not apply ordered modifiers before Boolean operations"
+  grep -qF 'updateMergePathContents(group, group->children, LottieMergePath::Mode::Merge' "$builder" ||
+    die "ThorVG merge-path patch did not preserve nested group modifier scopes"
+  grep -qF 'ctx->mergeModifiers.push({RenderMergeModifier::Type::Repeater, {}, r});' "$builder" ||
+    die "ThorVG merge-path patch did not capture repeaters as merge operands"
+  grep -qF 'auto transformed = (repeater.transform * transform) * inverseTransform;' "$builder" ||
+    die "ThorVG merge-path patch did not preserve transformed repeater coordinates"
+  grep -qF 'RenderMergeModifier::Type::Trim,' "$builder" ||
+    die "ThorVG merge-path patch did not capture trim paths as merge operands"
+  grep -qF 'thirdparty/clipper2/src/clipper.engine.cpp' "$meson" ||
+    die "ThorVG merge-path patch did not compile the pinned Clipper2 engine"
+}
+
+prepare_thorvg_source() {
+  local destination="$1"
+
+  extract_pinned_thorvg_source "$destination"
+  install_clipper2_into_thorvg "$destination"
+  apply_thorvg_patch "$destination" "$THORVG_UNICODE_TEXT_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_MERGE_PATHS_PATCH"
+  verify_thorvg_unicode_text_patch "$destination"
+  verify_thorvg_merge_paths_patch "$destination"
+  THORVG_BUILD_SOURCE="$destination"
+  log "Prepared ThorVG source with Unicode text and Clipper2-backed Lottie merge paths"
+}
+
+prepare_static_thorvg_source() {
+  local destination="$1"
+  local weak_allocator_count=""
+
+  extract_pinned_thorvg_source "$destination"
+  install_clipper2_into_thorvg "$destination"
+  apply_thorvg_patch "$destination" "$THORVG_UNICODE_TEXT_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_MERGE_PATHS_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_STATIC_PATCH"
+  verify_thorvg_unicode_text_patch "$destination"
+  verify_thorvg_merge_paths_patch "$destination"
   weak_allocator_count="$(grep -cF '__attribute__((weak))' "$destination/src/renderer/tvgInitializer.cpp" || true)"
   [[ "$weak_allocator_count" == 4 ]] || die "ThorVG static-link allocator patch verification failed"
 
   THORVG_BUILD_SOURCE="$destination"
   log "Prepared ThorVG static-link source with weak replaceable allocators"
+}
+
+prepare_prefixed_freetype_source() {
+  local destination="$1"
+  local archive="$destination.tar"
+  local calculation_source="$destination/src/base/ftcalc.c"
+
+  case "$destination/" in
+    "$BUILD_ROOT/"*) ;;
+    *) die "Refusing to prepare a patched source outside $BUILD_ROOT: $destination" ;;
+  esac
+  [[ -f "$FREETYPE_WEBGL_PREFIX_PATCH" ]] ||
+    die "FreeType WebGL symbol-prefix patch is missing: $FREETYPE_WEBGL_PREFIX_PATCH"
+
+  reset_build_directory "$destination"
+  "$GIT_BIN" -C "$FREETYPE_SOURCE" archive \
+    --format=tar \
+    --output="$archive" \
+    "$FREETYPE_COMMIT"
+  tar -xf "$archive" -C "$destination"
+  rm -f -- "$archive"
+  (
+    cd -- "$destination"
+    GIT_CEILING_DIRECTORIES="$BUILD_ROOT" "$GIT_BIN" apply \
+      --check \
+      --verbose \
+      "$FREETYPE_WEBGL_PREFIX_PATCH"
+    GIT_CEILING_DIRECTORIES="$BUILD_ROOT" "$GIT_BIN" apply \
+      --verbose \
+      "$FREETYPE_WEBGL_PREFIX_PATCH"
+  )
+  grep -qF 'bc_lottie_text_private_FT_MulFix' "$calculation_source" ||
+    die "FreeType WebGL symbol-prefix patch verification failed"
+  FREETYPE_BUILD_SOURCE="$destination"
+  log "Prepared FreeType source with WebGL text symbol isolation"
 }
 
 fetch_repository() {
@@ -256,10 +414,11 @@ build_freetype() {
   local prefix="$2"
   local cross_file="$3"
   local library_type="$4"
+  local source="${FREETYPE_BUILD_SOURCE:-$FREETYPE_SOURCE}"
 
   reset_build_directory "$build_directory"
   log "Configuring FreeType $FREETYPE_VERSION ($library_type)"
-  "$MESON_BIN" setup "$build_directory" "$FREETYPE_SOURCE" \
+  "$MESON_BIN" setup "$build_directory" "$source" \
     --cross-file "$cross_file" \
     --prefix "$prefix" \
     --libdir lib \
@@ -369,6 +528,7 @@ build_thorvg() {
     --buildtype release \
     --strip \
     --wrap-mode nodownload \
+    -Dcpp_std=c++17 \
     -Db_ndebug=true \
     -Ddefault_library="$library_type" \
     -Dbindings=capi \

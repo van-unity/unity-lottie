@@ -154,7 +154,7 @@ namespace BabyCheese.Lottie
         internal readonly int JsonPointerLength;
         internal readonly int IdOffset;
         internal readonly int IdLength;
-        internal readonly int Reserved;
+        internal readonly RenderPath RenderPath;
 
         internal LottiePropertyIrCompositionRecord(
             int sourceAssetIndex,
@@ -164,7 +164,7 @@ namespace BabyCheese.Lottie
             int jsonPointerLength,
             int idOffset,
             int idLength,
-            int reserved)
+            RenderPath renderPath)
         {
             SourceAssetIndex = sourceAssetIndex;
             FirstLayer = firstLayer;
@@ -173,7 +173,7 @@ namespace BabyCheese.Lottie
             JsonPointerLength = jsonPointerLength;
             IdOffset = idOffset;
             IdLength = idLength;
-            Reserved = reserved;
+            RenderPath = renderPath;
         }
     }
 
@@ -192,6 +192,20 @@ namespace BabyCheese.Lottie
         internal readonly int NameOffset;
         internal readonly int NameLength;
         internal readonly int Reserved;
+        internal readonly float InFrame;
+        internal readonly float OutFrame;
+        internal readonly float StartFrame;
+        internal readonly float Stretch;
+        internal readonly int BlendMode;
+        internal readonly int TrackMatteType;
+        internal readonly int TrackMatteProviderType;
+        internal readonly int ParentLayerIndex;
+        internal readonly int MatteProviderLayerIndex;
+        internal readonly int MatteConsumerLayerIndex;
+        internal readonly int ReferencedCompositionIndex;
+        internal readonly RenderPath RenderPath;
+        internal readonly int ReferencedAssetIdOffset;
+        internal readonly int ReferencedAssetIdLength;
 
         internal LottiePropertyIrLayerRecord(
             int compositionIndex,
@@ -205,7 +219,21 @@ namespace BabyCheese.Lottie
             int jsonPointerLength,
             int nameOffset,
             int nameLength,
-            int reserved)
+            int reserved,
+            float inFrame,
+            float outFrame,
+            float startFrame,
+            float stretch,
+            int blendMode,
+            int trackMatteType,
+            int trackMatteProviderType,
+            int parentLayerIndex,
+            int matteProviderLayerIndex,
+            int matteConsumerLayerIndex,
+            int referencedCompositionIndex,
+            RenderPath renderPath,
+            int referencedAssetIdOffset,
+            int referencedAssetIdLength)
         {
             CompositionIndex = compositionIndex;
             SourceArrayIndex = sourceArrayIndex;
@@ -219,6 +247,20 @@ namespace BabyCheese.Lottie
             NameOffset = nameOffset;
             NameLength = nameLength;
             Reserved = reserved;
+            InFrame = inFrame;
+            OutFrame = outFrame;
+            StartFrame = startFrame;
+            Stretch = stretch;
+            BlendMode = blendMode;
+            TrackMatteType = trackMatteType;
+            TrackMatteProviderType = trackMatteProviderType;
+            ParentLayerIndex = parentLayerIndex;
+            MatteProviderLayerIndex = matteProviderLayerIndex;
+            MatteConsumerLayerIndex = matteConsumerLayerIndex;
+            ReferencedCompositionIndex = referencedCompositionIndex;
+            RenderPath = renderPath;
+            ReferencedAssetIdOffset = referencedAssetIdOffset;
+            ReferencedAssetIdLength = referencedAssetIdLength;
         }
     }
 
@@ -321,10 +363,10 @@ namespace BabyCheese.Lottie
     {
         // The little-endian byte sequence is "LPIR".
         internal const uint Magic = 0x5249504cu;
-        internal const int CurrentVersion = 2;
+        internal const int CurrentVersion = 3;
         internal const int HeaderSize = 128;
         internal const int CompositionRecordStride = 32;
-        internal const int LayerRecordStride = 48;
+        internal const int LayerRecordStride = 104;
         internal const int PropertyRecordStride = 72;
         internal const int TimeDeltaStride = 2;
         internal const int KeyframeFlagsStride = 1;
@@ -405,7 +447,7 @@ namespace BabyCheese.Lottie
                 candidate.HandleStride != HandleStride ||
                 candidate.SpatialTangentStride != SpatialTangentStride)
             {
-                error = "Lottie property IR record strides do not match version 1.";
+                error = $"Lottie property IR record strides do not match version {CurrentVersion}.";
                 return false;
             }
             if (candidate.Reserved0 != 0 || candidate.Reserved1 != 0)
@@ -632,10 +674,99 @@ namespace BabyCheese.Lottie
                 error = $"Candidate Lottie property IR is invalid: {error}";
                 return false;
             }
-            if (baselineHeader.PropertyCount != candidateHeader.PropertyCount)
+            if (baselineHeader.CompositionCount != candidateHeader.CompositionCount ||
+                baselineHeader.LayerCount != candidateHeader.LayerCount ||
+                baselineHeader.PropertyCount != candidateHeader.PropertyCount)
             {
-                error = "Lottie property IR schemas have different property counts.";
+                error = "Lottie property IR schemas have different composition, layer, or property counts.";
                 return false;
+            }
+
+            for (var compositionIndex = 0;
+                 compositionIndex < baselineHeader.CompositionCount;
+                 compositionIndex++)
+            {
+                LottiePropertyIrCompositionRecord baselineComposition = ReadComposition(
+                    baseline,
+                    baselineHeader.CompositionTableOffset +
+                    compositionIndex * baselineHeader.CompositionRecordStride);
+                LottiePropertyIrCompositionRecord candidateComposition = ReadComposition(
+                    candidate,
+                    candidateHeader.CompositionTableOffset +
+                    compositionIndex * candidateHeader.CompositionRecordStride);
+                if (baselineComposition.SourceAssetIndex != candidateComposition.SourceAssetIndex ||
+                    baselineComposition.FirstLayer != candidateComposition.FirstLayer ||
+                    baselineComposition.LayerCount != candidateComposition.LayerCount ||
+                    baselineComposition.RenderPath != candidateComposition.RenderPath ||
+                    !StringBytesEqual(
+                        baseline,
+                        baselineComposition.JsonPointerOffset,
+                        baselineComposition.JsonPointerLength,
+                        candidate,
+                        candidateComposition.JsonPointerOffset,
+                        candidateComposition.JsonPointerLength) ||
+                    !StringBytesEqual(
+                        baseline,
+                        baselineComposition.IdOffset,
+                        baselineComposition.IdLength,
+                        candidate,
+                        candidateComposition.IdOffset,
+                        candidateComposition.IdLength))
+                {
+                    error = $"Lottie property IR schema differs at composition {compositionIndex}.";
+                    return false;
+                }
+            }
+
+            for (var layerIndex = 0;
+                 layerIndex < baselineHeader.LayerCount;
+                 layerIndex++)
+            {
+                LottiePropertyIrLayerRecord baselineLayer = ReadLayer(
+                    baseline,
+                    baselineHeader.LayerTableOffset +
+                    layerIndex * baselineHeader.LayerRecordStride);
+                LottiePropertyIrLayerRecord candidateLayer = ReadLayer(
+                    candidate,
+                    candidateHeader.LayerTableOffset +
+                    layerIndex * candidateHeader.LayerRecordStride);
+                if (baselineLayer.CompositionIndex != candidateLayer.CompositionIndex ||
+                    baselineLayer.SourceArrayIndex != candidateLayer.SourceArrayIndex ||
+                    baselineLayer.LayerId != candidateLayer.LayerId ||
+                    baselineLayer.ParentLayerId != candidateLayer.ParentLayerId ||
+                    baselineLayer.LayerType != candidateLayer.LayerType ||
+                    baselineLayer.FirstProperty != candidateLayer.FirstProperty ||
+                    baselineLayer.PropertyCount != candidateLayer.PropertyCount ||
+                    SingleToUInt32(baselineLayer.InFrame) != SingleToUInt32(candidateLayer.InFrame) ||
+                    SingleToUInt32(baselineLayer.OutFrame) != SingleToUInt32(candidateLayer.OutFrame) ||
+                    SingleToUInt32(baselineLayer.StartFrame) != SingleToUInt32(candidateLayer.StartFrame) ||
+                    SingleToUInt32(baselineLayer.Stretch) != SingleToUInt32(candidateLayer.Stretch) ||
+                    baselineLayer.BlendMode != candidateLayer.BlendMode ||
+                    baselineLayer.TrackMatteType != candidateLayer.TrackMatteType ||
+                    baselineLayer.TrackMatteProviderType != candidateLayer.TrackMatteProviderType ||
+                    baselineLayer.ParentLayerIndex != candidateLayer.ParentLayerIndex ||
+                    baselineLayer.MatteProviderLayerIndex != candidateLayer.MatteProviderLayerIndex ||
+                    baselineLayer.MatteConsumerLayerIndex != candidateLayer.MatteConsumerLayerIndex ||
+                    baselineLayer.ReferencedCompositionIndex != candidateLayer.ReferencedCompositionIndex ||
+                    baselineLayer.RenderPath != candidateLayer.RenderPath ||
+                    !StringBytesEqual(
+                        baseline,
+                        baselineLayer.JsonPointerOffset,
+                        baselineLayer.JsonPointerLength,
+                        candidate,
+                        candidateLayer.JsonPointerOffset,
+                        candidateLayer.JsonPointerLength) ||
+                    !StringBytesEqual(
+                        baseline,
+                        baselineLayer.ReferencedAssetIdOffset,
+                        baselineLayer.ReferencedAssetIdLength,
+                        candidate,
+                        candidateLayer.ReferencedAssetIdOffset,
+                        candidateLayer.ReferencedAssetIdLength))
+                {
+                    error = $"Lottie property IR schema differs at layer {layerIndex}.";
+                    return false;
+                }
             }
 
             for (var propertyIndex = 0;
@@ -670,6 +801,19 @@ namespace BabyCheese.Lottie
             return true;
         }
 
+        private static bool StringBytesEqual(
+            ReadOnlySpan<byte> baseline,
+            int baselineOffset,
+            int baselineLength,
+            ReadOnlySpan<byte> candidate,
+            int candidateOffset,
+            int candidateLength)
+        {
+            return baselineLength == candidateLength &&
+                   baseline.Slice(baselineOffset, baselineLength).SequenceEqual(
+                       candidate.Slice(candidateOffset, candidateLength));
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static uint SingleToUInt32(float value)
         {
@@ -691,9 +835,9 @@ namespace BabyCheese.Lottie
                 int offset = header.CompositionTableOffset +
                              compositionIndex * CompositionRecordStride;
                 LottiePropertyIrCompositionRecord composition = ReadComposition(bytes, offset);
-                if (composition.Reserved != 0)
+                if (composition.RenderPath is not (RenderPath.Mesh or RenderPath.Native))
                 {
-                    error = $"Lottie property IR composition {compositionIndex} has a non-zero reserved field.";
+                    error = $"Lottie property IR composition {compositionIndex} has an invalid render path.";
                     return false;
                 }
                 if (composition.FirstLayer != expectedLayer || composition.LayerCount < 0 ||
@@ -771,6 +915,7 @@ namespace BabyCheese.Lottie
                 ReadOnlySpan<byte> compositionPointer = bytes.Slice(
                     composition.JsonPointerOffset,
                     composition.JsonPointerLength);
+                RenderPath expectedRenderPath = RenderPath.Mesh;
                 for (var sourceLayerIndex = 0;
                      sourceLayerIndex < composition.LayerCount;
                      sourceLayerIndex++)
@@ -784,9 +929,26 @@ namespace BabyCheese.Lottie
                         layer.SourceArrayIndex != sourceLayerIndex ||
                         layer.LayerId < -1 ||
                         layer.ParentLayerId < -1 ||
-                        layer.LayerType < -1)
+                        layer.LayerType < -1 ||
+                        layer.BlendMode < 0 ||
+                        layer.TrackMatteType < 0 ||
+                        layer.TrackMatteProviderType < 0 ||
+                        layer.ParentLayerIndex < -1 ||
+                        layer.MatteProviderLayerIndex < -1 ||
+                        layer.MatteConsumerLayerIndex < -1 ||
+                        layer.ReferencedCompositionIndex < -1 ||
+                        layer.RenderPath is not (RenderPath.Mesh or RenderPath.Native))
                     {
                         error = $"Lottie property IR layer {layerIndex} has invalid owner metadata.";
+                        return false;
+                    }
+                    if (float.IsNaN(layer.InFrame) || float.IsInfinity(layer.InFrame) ||
+                        float.IsNaN(layer.OutFrame) || float.IsInfinity(layer.OutFrame) ||
+                        float.IsNaN(layer.StartFrame) || float.IsInfinity(layer.StartFrame) ||
+                        float.IsNaN(layer.Stretch) || float.IsInfinity(layer.Stretch) ||
+                        layer.Stretch == 0f || layer.OutFrame < layer.InFrame)
+                    {
+                        error = $"Lottie property IR layer {layerIndex} has invalid timing metadata.";
                         return false;
                     }
                     if (layer.FirstProperty != expectedProperty || layer.PropertyCount < 0 ||
@@ -810,6 +972,14 @@ namespace BabyCheese.Lottie
                             layer.NameLength,
                             $"layer {layerIndex} name",
                             true,
+                            out error) ||
+                        !ValidateUtf8String(
+                            bytes,
+                            header,
+                            layer.ReferencedAssetIdOffset,
+                            layer.ReferencedAssetIdLength,
+                            $"layer {layerIndex} referenced asset id",
+                            true,
                             out error))
                     {
                         return false;
@@ -826,7 +996,67 @@ namespace BabyCheese.Lottie
                         return false;
                     }
 
+                    int expectedParentLayerIndex = FindFirstLayerWithId(
+                        bytes,
+                        header,
+                        composition,
+                        layer.ParentLayerId);
+                    if (layer.ParentLayerIndex != expectedParentLayerIndex ||
+                        layer.ParentLayerIndex == layerIndex)
+                    {
+                        error = $"Lottie property IR layer {layerIndex} has invalid parent linkage.";
+                        return false;
+                    }
+
+                    int expectedReferencedCompositionIndex = layer.LayerType == 0
+                        ? FindCompositionWithId(
+                            bytes,
+                            header,
+                            layer.ReferencedAssetIdOffset,
+                            layer.ReferencedAssetIdLength)
+                        : -1;
+                    if (layer.ReferencedCompositionIndex != expectedReferencedCompositionIndex)
+                    {
+                        error = $"Lottie property IR layer {layerIndex} has invalid precomposition linkage.";
+                        return false;
+                    }
+
+                    int expectedMatteProviderLayerIndex = -1;
+                    if (sourceLayerIndex > 0)
+                    {
+                        LottiePropertyIrLayerRecord previousLayer = ReadLayer(
+                            bytes,
+                            header.LayerTableOffset + (layerIndex - 1) * LayerRecordStride);
+                        if (layer.TrackMatteType != 0 || previousLayer.TrackMatteProviderType != 0)
+                            expectedMatteProviderLayerIndex = layerIndex - 1;
+                    }
+
+                    int expectedMatteConsumerLayerIndex = -1;
+                    if (sourceLayerIndex + 1 < composition.LayerCount)
+                    {
+                        LottiePropertyIrLayerRecord nextLayer = ReadLayer(
+                            bytes,
+                            header.LayerTableOffset + (layerIndex + 1) * LayerRecordStride);
+                        if (layer.TrackMatteProviderType != 0 || nextLayer.TrackMatteType != 0)
+                            expectedMatteConsumerLayerIndex = layerIndex + 1;
+                    }
+
+                    if (layer.MatteProviderLayerIndex != expectedMatteProviderLayerIndex ||
+                        layer.MatteConsumerLayerIndex != expectedMatteConsumerLayerIndex)
+                    {
+                        error = $"Lottie property IR layer {layerIndex} has invalid track-matte linkage.";
+                        return false;
+                    }
+
+                    if (layer.RenderPath == RenderPath.Native)
+                        expectedRenderPath = RenderPath.Native;
+
                     expectedProperty += layer.PropertyCount;
+                }
+                if (composition.RenderPath != expectedRenderPath)
+                {
+                    error = $"Lottie property IR composition {compositionIndex} has an inconsistent render path.";
+                    return false;
                 }
             }
             if (expectedProperty != header.PropertyCount)
@@ -913,6 +1143,52 @@ namespace BabyCheese.Lottie
 
             error = string.Empty;
             return true;
+        }
+
+        private static int FindFirstLayerWithId(
+            ReadOnlySpan<byte> bytes,
+            in LottiePropertyIrHeader header,
+            in LottiePropertyIrCompositionRecord composition,
+            int layerId)
+        {
+            if (layerId < 0)
+                return -1;
+            int end = composition.FirstLayer + composition.LayerCount;
+            for (int layerIndex = composition.FirstLayer; layerIndex < end; layerIndex++)
+            {
+                LottiePropertyIrLayerRecord candidate = ReadLayer(
+                    bytes,
+                    header.LayerTableOffset + layerIndex * LayerRecordStride);
+                if (candidate.LayerId == layerId)
+                    return layerIndex;
+            }
+            return -1;
+        }
+
+        private static int FindCompositionWithId(
+            ReadOnlySpan<byte> bytes,
+            in LottiePropertyIrHeader header,
+            int idOffset,
+            int idLength)
+        {
+            if (idLength == 0)
+                return -1;
+            ReadOnlySpan<byte> id = bytes.Slice(idOffset, idLength);
+            for (var compositionIndex = 1;
+                 compositionIndex < header.CompositionCount;
+                 compositionIndex++)
+            {
+                LottiePropertyIrCompositionRecord composition = ReadComposition(
+                    bytes,
+                    header.CompositionTableOffset +
+                    compositionIndex * CompositionRecordStride);
+                if (composition.IdLength == idLength &&
+                    bytes.Slice(composition.IdOffset, composition.IdLength).SequenceEqual(id))
+                {
+                    return compositionIndex;
+                }
+            }
+            return -1;
         }
 
         private static bool ValidateProperty(
@@ -1366,7 +1642,7 @@ namespace BabyCheese.Lottie
                 ReadInt32(bytes, offset + 16),
                 ReadInt32(bytes, offset + 20),
                 ReadInt32(bytes, offset + 24),
-                ReadInt32(bytes, offset + 28));
+                (RenderPath)ReadInt32(bytes, offset + 28));
         }
 
         private static LottiePropertyIrCompositionRecord ReadComposition(
@@ -1381,7 +1657,7 @@ namespace BabyCheese.Lottie
                 ReadInt32(bytes, offset + 16),
                 ReadInt32(bytes, offset + 20),
                 ReadInt32(bytes, offset + 24),
-                ReadInt32(bytes, offset + 28));
+                (RenderPath)ReadInt32(bytes, offset + 28));
         }
 
         private static LottiePropertyIrLayerRecord ReadLayer(ReadOnlySpan<byte> bytes, int offset)
@@ -1398,7 +1674,21 @@ namespace BabyCheese.Lottie
                 ReadInt32(bytes, offset + 32),
                 ReadInt32(bytes, offset + 36),
                 ReadInt32(bytes, offset + 40),
-                ReadInt32(bytes, offset + 44));
+                ReadInt32(bytes, offset + 44),
+                ReadSingle(bytes, offset + 48),
+                ReadSingle(bytes, offset + 52),
+                ReadSingle(bytes, offset + 56),
+                ReadSingle(bytes, offset + 60),
+                ReadInt32(bytes, offset + 64),
+                ReadInt32(bytes, offset + 68),
+                ReadInt32(bytes, offset + 72),
+                ReadInt32(bytes, offset + 76),
+                ReadInt32(bytes, offset + 80),
+                ReadInt32(bytes, offset + 84),
+                ReadInt32(bytes, offset + 88),
+                (RenderPath)ReadInt32(bytes, offset + 92),
+                ReadInt32(bytes, offset + 96),
+                ReadInt32(bytes, offset + 100));
         }
 
         private static LottiePropertyIrLayerRecord ReadLayer(NativeArray<byte> bytes, int offset)
@@ -1415,7 +1705,21 @@ namespace BabyCheese.Lottie
                 ReadInt32(bytes, offset + 32),
                 ReadInt32(bytes, offset + 36),
                 ReadInt32(bytes, offset + 40),
-                ReadInt32(bytes, offset + 44));
+                ReadInt32(bytes, offset + 44),
+                ReadSingle(bytes, offset + 48),
+                ReadSingle(bytes, offset + 52),
+                ReadSingle(bytes, offset + 56),
+                ReadSingle(bytes, offset + 60),
+                ReadInt32(bytes, offset + 64),
+                ReadInt32(bytes, offset + 68),
+                ReadInt32(bytes, offset + 72),
+                ReadInt32(bytes, offset + 76),
+                ReadInt32(bytes, offset + 80),
+                ReadInt32(bytes, offset + 84),
+                ReadInt32(bytes, offset + 88),
+                (RenderPath)ReadInt32(bytes, offset + 92),
+                ReadInt32(bytes, offset + 96),
+                ReadInt32(bytes, offset + 100));
         }
 
         private static LottiePropertyIrPropertyRecord ReadProperty(

@@ -159,6 +159,483 @@ namespace BabyCheese.Lottie.Editor
                 AnalyzeLayerRoutes(root));
         }
 
+        internal static LottieCapabilityResult RouteIntegerFrameBakedAnimation(
+            JObject root,
+            in LottieCapabilityResult capability,
+            bool managedMorphEncoded,
+            out string diagnostic)
+        {
+            if (root == null)
+                throw new ArgumentNullException(nameof(root));
+
+            const LottieFeature feature = LottieFeature.IntegerFrameBakedAnimation;
+            if (managedMorphEncoded)
+            {
+                diagnostic = string.Empty;
+                if ((capability.Features & feature) == 0)
+                    return capability;
+                return RewriteIntegerFrameFeature(capability, false, null);
+            }
+
+            ReadOnlySpan<LottieLayerRoute> sourceRoutes = capability.LayerRoutes;
+            if (sourceRoutes.Length == 0)
+            {
+                diagnostic = string.Empty;
+                return capability;
+            }
+
+            var affectedRoutes = new bool[sourceRoutes.Length];
+            var animatedPaths = new List<string>();
+            var routeOffset = 0;
+            JArray rootLayers = root["layers"] as JArray;
+            AnalyzeSubframeComposition(
+                rootLayers,
+                "$/layers",
+                true,
+                ref routeOffset,
+                affectedRoutes,
+                animatedPaths);
+
+            if (root["assets"] is JArray assets)
+            {
+                for (var assetIndex = 0; assetIndex < assets.Count; assetIndex++)
+                {
+                    if (assets[assetIndex] is not JObject asset ||
+                        asset["layers"] is not JArray layers)
+                    {
+                        continue;
+                    }
+                    AnalyzeSubframeComposition(
+                        layers,
+                        $"$/assets/{assetIndex}/layers",
+                        false,
+                        ref routeOffset,
+                        affectedRoutes,
+                        animatedPaths);
+                }
+            }
+
+            if (routeOffset != sourceRoutes.Length)
+            {
+                throw new InvalidOperationException(
+                    "Lottie subframe routing did not align with the analyzed layer routes.");
+            }
+
+            var hasAffectedRoute = false;
+            for (var index = 0; index < affectedRoutes.Length; index++)
+                hasAffectedRoute |= affectedRoutes[index];
+            if (!hasAffectedRoute)
+            {
+                diagnostic = string.Empty;
+                return capability;
+            }
+
+            diagnostic =
+                "Managed fallback uses integer-frame baked sampling for animated Lottie " +
+                "properties not continuously driven by managed runtime IR, including " +
+                string.Join(", ", animatedPaths) + ".";
+            return RewriteIntegerFrameFeature(capability, true, affectedRoutes);
+        }
+
+        private static LottieCapabilityResult RewriteIntegerFrameFeature(
+            in LottieCapabilityResult capability,
+            bool add,
+            bool[] affectedRoutes)
+        {
+            const LottieFeature feature = LottieFeature.IntegerFrameBakedAnimation;
+            LottieFeature features = add
+                ? capability.Features | feature
+                : capability.Features & ~feature;
+            ReadOnlySpan<LottieLayerRoute> sourceRoutes = capability.LayerRoutes;
+            var routes = new LottieLayerRoute[sourceRoutes.Length];
+            for (var index = 0; index < routes.Length; index++)
+            {
+                LottieLayerRoute source = sourceRoutes[index];
+                bool rewrite = add
+                    ? affectedRoutes != null && affectedRoutes[index]
+                    : (source.Features & feature) != 0;
+                LottieFeature routeFeatures = rewrite
+                    ? add
+                        ? source.Features | feature
+                        : source.Features & ~feature
+                    : source.Features;
+                routes[index] = new LottieLayerRoute(
+                    source.CompositionSlot,
+                    source.SourceArraySlot,
+                    source.LayerName,
+                    source.LayerIndex,
+                    routeFeatures == LottieFeature.None ? RenderPath.Mesh : RenderPath.Native,
+                    routeFeatures);
+            }
+            return new LottieCapabilityResult(
+                features == LottieFeature.None ? RenderPath.Mesh : RenderPath.Native,
+                features,
+                BuildSummary(features),
+                routes);
+        }
+
+        private static void AnalyzeSubframeComposition(
+            JArray layers,
+            string pointer,
+            bool isRoot,
+            ref int routeOffset,
+            bool[] affectedRoutes,
+            List<string> animatedPaths)
+        {
+            if (layers == null)
+                return;
+            bool canUseLayerDriver = isRoot && layers.Count <= 16;
+            for (var layerIndex = 0; layerIndex < layers.Count; layerIndex++)
+            {
+                int routeIndex = routeOffset++;
+                if (layers[layerIndex] is not JObject layer)
+                    continue;
+                string layerPointer = $"{pointer}/{layerIndex}";
+                bool affected = AnalyzeLayerSubframeAnimation(
+                    layer,
+                    layerPointer,
+                    canUseLayerDriver,
+                    animatedPaths);
+                if (affected)
+                    affectedRoutes[routeIndex] = true;
+            }
+        }
+
+        private static bool AnalyzeLayerSubframeAnimation(
+            JObject layer,
+            string pointer,
+            bool canUseLayerDriver,
+            List<string> animatedPaths)
+        {
+            var affected = false;
+            int? layerType = layer.Value<int?>("ty");
+            if (layerType is 3 or 4 && layer["ks"] is JObject transform)
+            {
+                affected |= AnalyzeLayerTransformAnimation(
+                    transform,
+                    pointer + "/ks",
+                    canUseLayerDriver,
+                    animatedPaths);
+            }
+
+            if (layerType != 4 || layer["shapes"] is not JArray shapes)
+                return affected;
+
+            var visiblePaintCount = 0;
+            var solidColorPropertyCount = 0;
+            CountPaints(
+                shapes,
+                true,
+                ref visiblePaintCount,
+                ref solidColorPropertyCount);
+            bool canDriveSolidColor = canUseLayerDriver &&
+                                      visiblePaintCount == 1 &&
+                                      solidColorPropertyCount == 1;
+            affected |= AnalyzeShapeAnimation(
+                shapes,
+                pointer + "/shapes",
+                true,
+                canDriveSolidColor,
+                animatedPaths);
+            return affected;
+        }
+
+        private static bool AnalyzeLayerTransformAnimation(
+            JObject transform,
+            string pointer,
+            bool canUseLayerDriver,
+            List<string> animatedPaths)
+        {
+            var affected = false;
+            string[] fields = { "a", "s", "r", "rz", "sk", "sa", "o" };
+            for (var index = 0; index < fields.Length; index++)
+            {
+                string field = fields[index];
+                if (IsAnimatedProperty(transform[field]) && !canUseLayerDriver)
+                {
+                    AddAnimatedPath(animatedPaths, pointer + "/" + field +
+                        " (managed layer driver limit is 16 root layers)");
+                    affected = true;
+                }
+            }
+
+            if (transform["p"] is JObject position && position.Value<bool?>("s") == true)
+            {
+                string[] separatedFields = { "x", "y" };
+                for (var index = 0; index < separatedFields.Length; index++)
+                {
+                    string field = separatedFields[index];
+                    if (IsAnimatedProperty(position[field]) && !canUseLayerDriver)
+                    {
+                        AddAnimatedPath(animatedPaths, pointer + "/p/" + field +
+                            " (managed layer driver limit is 16 root layers)");
+                        affected = true;
+                    }
+                }
+                if (IsAnimatedProperty(position["z"]))
+                {
+                    AddAnimatedPath(animatedPaths, pointer + "/p/z");
+                    affected = true;
+                }
+            }
+            else if (IsAnimatedProperty(transform["p"]) && !canUseLayerDriver)
+            {
+                AddAnimatedPath(animatedPaths, pointer +
+                    "/p (managed layer driver limit is 16 root layers)");
+                affected = true;
+            }
+
+            string[] unsupportedFields = { "rx", "ry", "or" };
+            for (var index = 0; index < unsupportedFields.Length; index++)
+            {
+                string field = unsupportedFields[index];
+                if (!IsAnimatedProperty(transform[field]))
+                    continue;
+                AddAnimatedPath(animatedPaths, pointer + "/" + field);
+                affected = true;
+            }
+            return affected;
+        }
+
+        private static bool AnalyzeShapeAnimation(
+            JArray shapes,
+            string pointer,
+            bool inheritedVisible,
+            bool canDriveSolidColor,
+            List<string> animatedPaths)
+        {
+            var affected = false;
+            for (var shapeIndex = 0; shapeIndex < shapes.Count; shapeIndex++)
+            {
+                if (shapes[shapeIndex] is not JObject shape)
+                    continue;
+                bool visible = inheritedVisible && shape.Value<bool?>("hd") != true;
+                if (!visible)
+                    continue;
+                string shapePointer = $"{pointer}/{shapeIndex}";
+                string type = shape.Value<string>("ty");
+                switch (type)
+                {
+                    case "gr":
+                        if (shape["it"] is JArray children)
+                        {
+                            affected |= AnalyzeShapeAnimation(
+                                children,
+                                shapePointer + "/it",
+                                visible,
+                                canDriveSolidColor,
+                                animatedPaths);
+                        }
+                        break;
+                    case "sh":
+                        affected |= AddIfAnimated(shape["ks"], shapePointer + "/ks", animatedPaths);
+                        break;
+                    case "rc":
+                        affected |= AddAnimatedFields(
+                            shape,
+                            shapePointer,
+                            animatedPaths,
+                            "p", "s", "r");
+                        break;
+                    case "el":
+                        affected |= AddAnimatedFields(
+                            shape,
+                            shapePointer,
+                            animatedPaths,
+                            "p", "s");
+                        break;
+                    case "sr":
+                        affected |= AddAnimatedFields(
+                            shape,
+                            shapePointer,
+                            animatedPaths,
+                            "p", "pt", "r", "or", "os", "ir", "is");
+                        break;
+                    case "tr":
+                        affected |= AddAnimatedFields(
+                            shape,
+                            shapePointer,
+                            animatedPaths,
+                            "a", "p", "s", "r", "o", "sk", "sa");
+                        break;
+                    case "fl":
+                    case "st":
+                        if (!canDriveSolidColor)
+                        {
+                            affected |= AddIfAnimated(
+                                shape["c"],
+                                shapePointer + "/c",
+                                animatedPaths);
+                        }
+                        affected |= AddIfAnimated(
+                            shape["o"],
+                            shapePointer + "/o",
+                            animatedPaths);
+                        if (type == "st")
+                        {
+                            affected |= AddAnimatedFields(
+                                shape,
+                                shapePointer,
+                                animatedPaths,
+                                "w", "ml2");
+                            affected |= AddAnimatedDashes(
+                                shape["d"] as JArray,
+                                shapePointer + "/d",
+                                animatedPaths);
+                        }
+                        break;
+                    case "gf":
+                    case "gs":
+                        if (shape["g"] is JObject gradient)
+                        {
+                            affected |= AddIfAnimated(
+                                gradient["k"],
+                                shapePointer + "/g/k",
+                                animatedPaths);
+                        }
+                        affected |= AddAnimatedFields(
+                            shape,
+                            shapePointer,
+                            animatedPaths,
+                            "s", "e", "o", "h", "a");
+                        if (type == "gs")
+                        {
+                            affected |= AddAnimatedFields(
+                                shape,
+                                shapePointer,
+                                animatedPaths,
+                                "w", "ml2");
+                            affected |= AddAnimatedDashes(
+                                shape["d"] as JArray,
+                                shapePointer + "/d",
+                                animatedPaths);
+                        }
+                        break;
+                    case "tm":
+                        affected |= AddAnimatedFields(
+                            shape,
+                            shapePointer,
+                            animatedPaths,
+                            "s", "e", "o");
+                        break;
+                }
+            }
+            return affected;
+        }
+
+        private static void CountPaints(
+            JArray shapes,
+            bool inheritedVisible,
+            ref int visiblePaintCount,
+            ref int solidColorPropertyCount)
+        {
+            foreach (JToken token in shapes)
+            {
+                if (token is not JObject shape)
+                    continue;
+                bool visible = inheritedVisible && shape.Value<bool?>("hd") != true;
+                string type = shape.Value<string>("ty");
+                if (type == "gr" && shape["it"] is JArray children)
+                {
+                    CountPaints(
+                        children,
+                        visible,
+                        ref visiblePaintCount,
+                        ref solidColorPropertyCount);
+                    continue;
+                }
+                if (type is "fl" or "st")
+                {
+                    if (shape["c"] is JObject color && color["k"] != null)
+                        solidColorPropertyCount++;
+                    if (visible)
+                        visiblePaintCount++;
+                }
+                else if (visible && type is "gf" or "gs")
+                {
+                    visiblePaintCount++;
+                }
+            }
+        }
+
+        private static bool AddAnimatedFields(
+            JObject owner,
+            string pointer,
+            List<string> animatedPaths,
+            params string[] fields)
+        {
+            var affected = false;
+            for (var index = 0; index < fields.Length; index++)
+            {
+                string field = fields[index];
+                affected |= AddIfAnimated(
+                    owner[field],
+                    pointer + "/" + field,
+                    animatedPaths);
+            }
+            return affected;
+        }
+
+        private static bool AddAnimatedDashes(
+            JArray dashes,
+            string pointer,
+            List<string> animatedPaths)
+        {
+            if (dashes == null)
+                return false;
+            var affected = false;
+            for (var index = 0; index < dashes.Count; index++)
+            {
+                if (dashes[index] is JObject dash)
+                {
+                    affected |= AddIfAnimated(
+                        dash["v"],
+                        $"{pointer}/{index}/v",
+                        animatedPaths);
+                }
+            }
+            return affected;
+        }
+
+        private static bool AddIfAnimated(
+            JToken property,
+            string pointer,
+            List<string> animatedPaths)
+        {
+            if (!IsAnimatedProperty(property))
+                return false;
+            AddAnimatedPath(animatedPaths, pointer);
+            return true;
+        }
+
+        private static void AddAnimatedPath(List<string> animatedPaths, string pointer)
+        {
+            const int maximumDiagnosticPaths = 12;
+            if (animatedPaths.Count < maximumDiagnosticPaths &&
+                !animatedPaths.Contains(pointer))
+            {
+                animatedPaths.Add(pointer);
+            }
+        }
+
+        private static bool IsAnimatedProperty(JToken token)
+        {
+            if (token is not JObject property)
+                return false;
+            if (property.Value<int?>("a") == 1)
+                return true;
+            if (property["k"] is JArray { Count: > 0 } values &&
+                values[0] is JObject keyframe &&
+                (keyframe["t"] != null || keyframe["s"] != null || keyframe["e"] != null))
+            {
+                return true;
+            }
+            return property.Value<bool?>("s") == true &&
+                   (IsAnimatedProperty(property["x"]) ||
+                    IsAnimatedProperty(property["y"]) ||
+                    IsAnimatedProperty(property["z"]));
+        }
+
         private static LottieLayerRoute[] AnalyzeLayerRoutes(JToken root)
         {
             if (root is not JObject rootObject)
@@ -626,7 +1103,7 @@ namespace BabyCheese.Lottie.Editor
                         break;
                     case "sh":
                         if (HasTopologyChangingPath(item, out bool malformedPath))
-                            features |= LottieFeature.TopologyChangingPaths;
+                            features |= LottieFeature.IntegerFrameBakedAnimation;
                         if (malformedPath)
                             features |= LottieFeature.MalformedShapePayloads;
                         break;
@@ -1094,7 +1571,12 @@ namespace BabyCheese.Lottie.Editor
                 ref hasPrevious);
             AppendFeature(summary, features, LottieFeature.AnimatedMiterLimits, "animated miter limits", ref hasPrevious);
             AppendFeature(summary, features, LottieFeature.UnsafePaintOrder, "unsupported paint ordering", ref hasPrevious);
-            AppendFeature(summary, features, LottieFeature.TopologyChangingPaths, "topology-changing paths", ref hasPrevious);
+            AppendFeature(
+                summary,
+                features,
+                LottieFeature.IntegerFrameBakedAnimation,
+                "animation requiring integer-frame baked sampling",
+                ref hasPrevious);
             AppendFeature(summary, features, LottieFeature.MalformedShapePayloads, "malformed shape payloads", ref hasPrevious);
             AppendFeature(summary, features, LottieFeature.InvalidStrokeStyles, "invalid stroke caps/joins", ref hasPrevious);
             summary.Append('.');

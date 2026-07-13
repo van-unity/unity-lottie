@@ -6,6 +6,8 @@ repository at commit `5426108a62988d24f55f1999b44e844791eb8ccf`:
 
 - `examples/rectangle.json`
 - `examples/rectangleAnimated.json`
+- `examples/bm_complex.json`
+- `examples/bodymovin.json`
 - `examples/shape.json`
 - `examples/precomp.json`
 - `examples/image.json`

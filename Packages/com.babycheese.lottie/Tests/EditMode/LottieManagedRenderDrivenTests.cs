@@ -2,8 +2,10 @@ using System;
 using System.IO;
 using System.Text;
 using NUnit.Framework;
+using Unity.Collections;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.TestTools;
 
 namespace BabyCheese.Lottie.Tests
@@ -14,6 +16,8 @@ namespace BabyCheese.Lottie.Tests
         private const string MorphGeometryPath = "Assets/__BabyCheeseRenderDrivenMorph.json";
         private const string PathMorphPath = "Assets/__BabyCheeseRenderDrivenPathMorph.json";
         private const string GradientPath = "Assets/__BabyCheeseRenderDrivenGradient.json";
+        private const string GradientEndpointPath = "Assets/__BabyCheeseRenderDrivenGradientEndpoint.json";
+        private const string StaticGradientPath = "Assets/__BabyCheeseRenderDrivenStaticGradient.json";
         private const string UnsupportedParentPath = "Assets/__BabyCheeseRenderDrivenParent.json";
         private const string TimedLayerPath = "Assets/__BabyCheeseRenderDrivenTimed.json";
         private const string PartialParentPath = "Assets/__BabyCheeseRenderDrivenPartialParent.json";
@@ -29,6 +33,10 @@ namespace BabyCheese.Lottie.Tests
                 AssetDatabase.DeleteAsset(PathMorphPath);
             if (File.Exists(GradientPath))
                 AssetDatabase.DeleteAsset(GradientPath);
+            if (File.Exists(GradientEndpointPath))
+                AssetDatabase.DeleteAsset(GradientEndpointPath);
+            if (File.Exists(StaticGradientPath))
+                AssetDatabase.DeleteAsset(StaticGradientPath);
             if (File.Exists(UnsupportedParentPath))
                 AssetDatabase.DeleteAsset(UnsupportedParentPath);
             if (File.Exists(TimedLayerPath))
@@ -62,6 +70,7 @@ namespace BabyCheese.Lottie.Tests
                 Assert.That(row0.z, Is.EqualTo(0.05f).Within(0.001f));
                 Assert.That(style.w, Is.EqualTo(0.75f).Within(0.001f));
                 Assert.That(properties.GetFloat("_LottieFrame"), Is.Zero);
+                AssertSharedMeshContainsOnlyBaseFrame(asset, renderer.MeshFilter.sharedMesh);
 
                 LottieBinding binding = asset.Bindings[0];
                 Assert.That(renderer.TrySetBinding(binding.Id, Color.blue), Is.True);
@@ -96,6 +105,119 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void RejectedManagedBindingMutationsRestoreRequestedAndAppliedState()
+        {
+            LottieAsset imported = Import(StaticGeometryPath, false);
+            Assert.That(imported.IsValid, Is.True, imported.ImportDiagnostic);
+            Assert.That(imported.Bindings.Length, Is.EqualTo(1));
+            LottieBinding supported = imported.Bindings[0];
+            var unsupportedNumeric = new LottieBinding(
+                "unsupported-number",
+                "$/missing/numeric",
+                "missing_numeric",
+                -1,
+                LottieBindingValueKind.Vector4,
+                Vector4.zero,
+                false,
+                string.Empty,
+                "test");
+            var unsupportedBoolean = new LottieBinding(
+                "unsupported-boolean",
+                "$/missing/boolean",
+                "missing_boolean",
+                -1,
+                LottieBindingValueKind.Boolean,
+                Vector4.zero,
+                false,
+                string.Empty,
+                "test");
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            asset.name = "Transactional managed bindings";
+            asset.SetImportedData(
+                imported.AnimationId,
+                imported.AnimationName,
+                imported.SourceVersion,
+                imported.Width,
+                imported.Height,
+                imported.FrameRate,
+                imported.InFrame,
+                imported.OutFrame,
+                RenderPath.Mesh,
+                imported.NativeFeatures,
+                imported.FeatureReport,
+                imported.ImportDiagnostic,
+                imported.BakedIr.ToArray(),
+                imported.SourceJsonUtf8.ToArray(),
+                imported.Markers.ToArray(),
+                imported.LayerRoutes.ToArray(),
+                imported.InitialThemeId,
+                imported.Themes.ToArray(),
+                new[] { supported, unsupportedNumeric, unsupportedBoolean },
+                imported.PropertyIr.ToArray(),
+                imported.TextPlan);
+            Assert.That(asset.IsValid, Is.True);
+
+            var gameObject = new GameObject("Transactional managed binding probe");
+            gameObject.SetActive(false);
+            try
+            {
+                var renderer = gameObject.AddComponent<LottieRenderer>();
+                renderer.BackendPreference = LottieBackendPreference.Managed;
+                renderer.Asset = asset;
+                Assert.That(renderer.TrySetBinding(supported.Id, Color.blue), Is.True);
+                Assert.That(
+                    renderer.TrySetBinding(unsupportedNumeric.Id, Vector4.one),
+                    Is.True,
+                    "Inactive renderers defer backend validation until preparation.");
+                string deferredState = renderer.BuildNativeBindingSlotJson();
+
+                LogAssert.Expect(
+                    LogType.Warning,
+                    $"Lottie asset '{asset.name}' has a binding outside its encoded managed static or " +
+                    "topology-stable morph channels. Select the native backend for arbitrary property or text " +
+                    "bindings; unencoded managed channels remain at their deterministic fallback.");
+                gameObject.SetActive(true);
+
+                ulong colorId = LottieAsset.ComputePropertyId(supported.PropertyPath.AsSpan());
+                Assert.That(renderer.TryGetEvaluatedProperty(colorId, out Vector4 evaluated), Is.True);
+                Assert.That(evaluated.z, Is.EqualTo(1f).Within(0.0001f));
+
+                Assert.That(renderer.ResetBinding(supported.Id), Is.False);
+                Assert.That(renderer.BuildNativeBindingSlotJson(), Is.EqualTo(deferredState));
+                Assert.That(renderer.TryGetEvaluatedProperty(colorId, out evaluated), Is.True);
+                Assert.That(evaluated.z, Is.EqualTo(1f).Within(0.0001f));
+
+                Assert.That(renderer.TrySetBinding(supported.Id, Color.green), Is.False);
+                Assert.That(renderer.BuildNativeBindingSlotJson(), Is.EqualTo(deferredState));
+                Assert.That(renderer.TryGetEvaluatedProperty(colorId, out evaluated), Is.True);
+                Assert.That(evaluated.y, Is.Zero.Within(0.0001f));
+                Assert.That(evaluated.z, Is.EqualTo(1f).Within(0.0001f));
+
+                renderer.ResetBindings();
+                Assert.That(renderer.BuildNativeBindingSlotJson(), Is.Empty);
+                Assert.That(renderer.TryGetEvaluatedProperty(colorId, out evaluated), Is.True);
+                Assert.That(evaluated.x, Is.EqualTo(1f).Within(0.0001f));
+                Assert.That(evaluated.z, Is.Zero.Within(0.0001f));
+
+                Assert.That(renderer.TrySetBinding(supported.Id, Color.blue), Is.True);
+                string acceptedState = renderer.BuildNativeBindingSlotJson();
+                Assert.That(
+                    renderer.TrySetBinding(unsupportedNumeric.Id, Vector4.one),
+                    Is.False);
+                Assert.That(renderer.BuildNativeBindingSlotJson(), Is.EqualTo(acceptedState));
+                Assert.That(renderer.TrySetBinding(unsupportedBoolean.Id, true), Is.False);
+                Assert.That(renderer.BuildNativeBindingSlotJson(), Is.EqualTo(acceptedState));
+                Assert.That(renderer.TryGetEvaluatedProperty(colorId, out evaluated), Is.True);
+                Assert.That(evaluated.z, Is.EqualTo(1f).Within(0.0001f));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(gameObject);
+                UnityEngine.Object.DestroyImmediate(asset);
+            }
+        }
+
+        [Test]
         public void GeometryAffectingAnimationRetainsBakedFrameSelection()
         {
             LottieAsset asset = Import(MorphGeometryPath, true);
@@ -112,6 +234,7 @@ namespace BabyCheese.Lottie.Tests
                 renderer.MeshRenderer.GetPropertyBlock(properties);
                 Assert.That(properties.GetVector("_LottieLayerRow0_0").w, Is.Zero);
                 Assert.That(properties.GetFloat("_LottieFrame"), Is.EqualTo(1f));
+                AssertSharedMeshContainsAllFrames(asset, renderer.MeshFilter.sharedMesh);
             }
             finally
             {
@@ -120,15 +243,140 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
-        public void ConstantCountPathMorphRetainsBakedFrameSelection()
+        public void ConstantCountPathMorphUsesRuntimeTessellation()
         {
-            AssertBakedFrameFallback(PathMorphPath, PathMorphJson(), 0);
+            LottieAsset asset = ImportRaw(PathMorphPath, PathMorphJson());
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            StringAssert.Contains("runtime tessellation encoded", asset.ImportDiagnostic.ToLowerInvariant());
+            LottieGeometryArena arena = asset.AcquireGeometryArena();
+            try
+            {
+                Assert.That(arena.HasMorphIr, Is.True);
+                Assert.That(arena.MorphHeader.IsPathAnimated, Is.True);
+                Assert.That(arena.MorphHeader.ControlPointCount, Is.EqualTo(4));
+            }
+            finally
+            {
+                asset.ReleaseGeometryArena(arena);
+            }
+
+            var gameObject = new GameObject("Runtime tessellated managed Lottie");
+            try
+            {
+                var renderer = gameObject.AddComponent<LottieRenderer>();
+                renderer.BackendPreference = LottieBackendPreference.Managed;
+                renderer.Asset = asset;
+                renderer.SeekFrame(10.5f);
+
+                var properties = new MaterialPropertyBlock();
+                renderer.MeshRenderer.GetPropertyBlock(properties);
+                Assert.That(properties.GetFloat("_LottieUseFrameSelection"), Is.Zero);
+                Assert.That(properties.GetFloat("_LottieFrame"), Is.Zero);
+                Assert.That(
+                    renderer.MeshFilter.sharedMesh.GetSubMesh(0).vertexCount,
+                    Is.GreaterThan(0));
+                Assert.That(renderer.MeshFilter.sharedMesh.GetIndexCount(0), Is.GreaterThan(0));
+                StringAssert.Contains("Runtime Managed Morph", renderer.MeshFilter.sharedMesh.name);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(gameObject);
+            }
         }
 
         [Test]
         public void AnimatedGradientPayloadRetainsBakedFrameSelection()
         {
             AssertBakedFrameFallback(GradientPath, AnimatedGradientJson(), 0);
+        }
+
+        [Test]
+        public void TinyAnimatedGradientEndpointRetainsBakedFrameSelection()
+        {
+            AssertBakedFrameFallback(
+                GradientEndpointPath,
+                AnimatedGradientEndpointJson(),
+                0);
+        }
+
+        [Test]
+        public void StaticGradientSharesResourcesPreservesOverrideColorsAndDisposesAfterLastLease()
+        {
+            LottieAsset asset = ImportRaw(StaticGradientPath, StaticGradientJson());
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            var objects = new GameObject[25];
+            var renderers = new LottieRenderer[25];
+            try
+            {
+                for (var index = 0; index < renderers.Length; index++)
+                {
+                    objects[index] = new GameObject($"Static gradient instance {index}");
+                    renderers[index] = objects[index].AddComponent<LottieRenderer>();
+                    renderers[index].BackendPreference = LottieBackendPreference.Managed;
+                    renderers[index].Asset = asset;
+                }
+
+                Mesh sharedMesh = renderers[0].MeshFilter.sharedMesh;
+                Material sharedMaterial = renderers[0].MeshRenderer.sharedMaterial;
+                Texture sharedAtlas = sharedMaterial.GetTexture("_LottieGradientAtlas");
+                Assert.That(sharedMesh, Is.Not.Null);
+                Assert.That(sharedAtlas, Is.Not.Null);
+                Assert.That(sharedMaterial.enableInstancing, Is.True);
+                AssertSharedMeshRetainsBakedGradientColors(sharedMesh);
+                AssertSharedMeshContainsOnlyBaseFrame(asset, sharedMesh);
+                for (var index = 1; index < renderers.Length; index++)
+                {
+                    Assert.That(renderers[index].MeshFilter.sharedMesh, Is.SameAs(sharedMesh));
+                    Assert.That(renderers[index].MeshRenderer.sharedMaterial, Is.SameAs(sharedMaterial));
+                    Assert.That(
+                        renderers[index].MeshRenderer.sharedMaterial.GetTexture("_LottieGradientAtlas"),
+                        Is.SameAs(sharedAtlas));
+                }
+
+                var properties = new MaterialPropertyBlock();
+                renderers[0].MeshRenderer.GetPropertyBlock(properties);
+                Assert.That(
+                    properties.GetVector("_LottieLayerRow0_0").w,
+                    Is.GreaterThan(0.5f),
+                    "A frame-invariant gradient did not pass the all-frame shader-driving proof.");
+
+                for (var index = 0; index < renderers.Length; index++)
+                    renderers[index].SeekFrame(10.25f);
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (var iteration = 0; iteration < 8; iteration++)
+                {
+                    float frame = 10f + (iteration & 1) * 0.75f;
+                    for (var index = 0; index < renderers.Length; index++)
+                        renderers[index].SeekFrame(frame);
+                }
+                Assert.That(
+                    GC.GetAllocatedBytesForCurrentThread() - before,
+                    Is.Zero,
+                    "Twenty-five shared gradient instances allocated during steady frame evaluation.");
+
+                for (var index = 0; index < objects.Length - 1; index++)
+                {
+                    UnityEngine.Object.DestroyImmediate(objects[index]);
+                    objects[index] = null;
+                }
+                Assert.That(sharedMesh == null, Is.False, "The shared mesh died before the final lease.");
+                Assert.That(sharedMaterial == null, Is.False, "The gradient material died before the final lease.");
+                Assert.That(sharedAtlas == null, Is.False, "The gradient atlas died before the final lease.");
+
+                UnityEngine.Object.DestroyImmediate(objects[objects.Length - 1]);
+                objects[objects.Length - 1] = null;
+                Assert.That(sharedMesh == null, Is.True, "The shared mesh survived its final lease.");
+                Assert.That(sharedMaterial == null, Is.True, "The gradient material survived its final lease.");
+                Assert.That(sharedAtlas == null, Is.True, "The gradient atlas survived its final lease.");
+            }
+            finally
+            {
+                for (var index = 0; index < objects.Length; index++)
+                {
+                    if (objects[index] != null)
+                        UnityEngine.Object.DestroyImmediate(objects[index]);
+                }
+            }
         }
 
         [Test]
@@ -162,9 +410,9 @@ namespace BabyCheese.Lottie.Tests
 
                 LogAssert.Expect(
                     LogType.Warning,
-                    $"Lottie asset '{asset.name}' has a binding that cannot drive its managed static-geometry " +
-                    "transform, opacity, or single-solid-color channels. Select the native backend for arbitrary " +
-                    "property or text bindings; unsupported managed channels remain at their deterministic fallback.");
+                    $"Lottie asset '{asset.name}' has a binding outside its encoded managed static or " +
+                    "topology-stable morph channels. Select the native backend for arbitrary property or text " +
+                    "bindings; unencoded managed channels remain at their deterministic fallback.");
                 Assert.That(
                     renderer.TrySetBinding(asset.Bindings[0].Id, new Vector2(5f, 0f)),
                     Is.False);
@@ -191,10 +439,83 @@ namespace BabyCheese.Lottie.Tests
                 renderer.MeshRenderer.GetPropertyBlock(properties);
                 Assert.That(properties.GetVector($"_LottieLayerRow0_{owner}").w, Is.Zero);
                 Assert.That(properties.GetFloat("_LottieFrame"), Is.EqualTo(1f));
+                AssertSharedMeshContainsAllFrames(asset, renderer.MeshFilter.sharedMesh);
             }
             finally
             {
                 UnityEngine.Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        private static void AssertSharedMeshRetainsBakedGradientColors(Mesh mesh)
+        {
+            using Mesh.MeshDataArray dataArray = Mesh.AcquireReadOnlyMeshData(mesh);
+            Mesh.MeshData data = dataArray[0];
+            int stream = data.GetVertexAttributeStream(VertexAttribute.Color);
+            int offset = data.GetVertexAttributeOffset(VertexAttribute.Color);
+            int stride = data.GetVertexBufferStride(stream);
+            NativeArray<byte> vertices = data.GetVertexData<byte>(stream);
+            var foundNonWhite = false;
+            for (var vertexIndex = 0; vertexIndex < data.vertexCount; vertexIndex++)
+            {
+                int color = vertexIndex * stride + offset;
+                if (vertices[color] == byte.MaxValue &&
+                    vertices[color + 1] == byte.MaxValue &&
+                    vertices[color + 2] == byte.MaxValue)
+                {
+                    continue;
+                }
+                foundNonWhite = true;
+                break;
+            }
+            Assert.That(
+                foundNonWhite,
+                Is.True,
+                "The shared mesh discarded its CPU-sampled colors, so a non-gradient material override would render white.");
+        }
+
+        private static void AssertSharedMeshContainsOnlyBaseFrame(LottieAsset asset, Mesh mesh)
+        {
+            LottieGeometryArena arena = asset.AcquireGeometryArena();
+            try
+            {
+                LottieBakedIrFrame frame = LottieBakedIr.ReadFrame(
+                    arena.Bytes,
+                    arena.Header,
+                    0);
+                Assert.That(mesh.vertexCount, Is.EqualTo(frame.VertexCount));
+                Assert.That(mesh.GetIndexCount(0), Is.EqualTo((uint)frame.IndexCount));
+            }
+            finally
+            {
+                asset.ReleaseGeometryArena(arena);
+            }
+        }
+
+        private static void AssertSharedMeshContainsAllFrames(LottieAsset asset, Mesh mesh)
+        {
+            LottieGeometryArena arena = asset.AcquireGeometryArena();
+            try
+            {
+                var vertexCount = 0;
+                var indexCount = 0;
+                for (var frameIndex = 0;
+                     frameIndex < arena.Header.FrameCount;
+                     frameIndex++)
+                {
+                    LottieBakedIrFrame frame = LottieBakedIr.ReadFrame(
+                        arena.Bytes,
+                        arena.Header,
+                        frameIndex);
+                    vertexCount += frame.VertexCount;
+                    indexCount += frame.IndexCount;
+                }
+                Assert.That(mesh.vertexCount, Is.EqualTo(vertexCount));
+                Assert.That(mesh.GetIndexCount(0), Is.EqualTo((uint)indexCount));
+            }
+            finally
+            {
+                asset.ReleaseGeometryArena(arena);
             }
         }
 
@@ -262,6 +583,33 @@ namespace BabyCheese.Lottie.Tests
                    "{\"t\":10,\"s\":[0,1,0,0,1,0,0,1]," +
                    "\"e\":[0,0,0,1,1,0,1,0]}," +
                    "{\"t\":11,\"s\":[0,0,0,1,1,0,1,0]}]}}}]}]}";
+        }
+
+        private static string AnimatedGradientEndpointJson()
+        {
+            return ShapePrefix() +
+                   "\"shapes\":[{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[16,16]}," +
+                   "\"s\":{\"a\":0,\"k\":[16,16]},\"r\":{\"a\":0,\"k\":0}}," +
+                   "{\"ty\":\"gf\",\"o\":{\"a\":0,\"k\":100},\"r\":1,\"t\":1," +
+                   "\"s\":{\"a\":0,\"k\":[8,16]},\"e\":{\"a\":1,\"k\":[" +
+                   "{\"t\":10,\"s\":[24,16],\"e\":[24.0001,16]}," +
+                   "{\"t\":11,\"s\":[24.0001,16]}]}," +
+                   "\"g\":{\"p\":2,\"k\":{\"a\":0,\"k\":[" +
+                   "0,1,0,0,1,0,0,1]}}}]}]}";
+        }
+
+        private static string StaticGradientJson()
+        {
+            return ShapePrefix() +
+                   "\"shapes\":[{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[16,16]}," +
+                   "\"s\":{\"a\":0,\"k\":[24,20]},\"r\":{\"a\":0,\"k\":0}}," +
+                   "{\"ty\":\"gf\",\"o\":{\"a\":0,\"k\":100},\"r\":1,\"t\":1," +
+                   "\"s\":{\"a\":0,\"k\":[4,16]},\"e\":{\"a\":0,\"k\":[28,16]}," +
+                   "\"g\":{\"p\":3,\"k\":{\"a\":0,\"k\":[" +
+                   "0,0.12549,0.25098,0.37647," +
+                   "0.5,0.50196,0.37647,0.25098," +
+                   "1,0.87843,0.75294,0.62745," +
+                   "0,0.25,1,0.875]}}}]}]}";
         }
 
         private static string UnsupportedParentJson()

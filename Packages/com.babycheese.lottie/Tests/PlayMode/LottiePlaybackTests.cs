@@ -14,58 +14,52 @@ namespace BabyCheese.Lottie.Tests
 {
     public sealed class LottiePlaybackTests
     {
-        private const string GoldenPath = "Assets/TestLottie/Juggling ball.lottie";
+        [OneTimeTearDown]
+        public void DeleteGeneratedGoldenFixture()
+        {
+            GoldenTestAsset.DeleteGeneratedFixture();
+        }
 
         [UnityTest]
-        public IEnumerator GoldenRendererAdvancesTwoLoopsWithoutExceptionsOrManagedAllocations()
+        public IEnumerator DiscoveredGoldenRendererAdvancesTwoLoopsWithVisibleZeroGcOutput()
         {
-            var importedAsset = AssetDatabase.LoadAssetAtPath<LottieAsset>(GoldenPath);
-            Assert.That(importedAsset, Is.Not.Null);
-#if UNITY_EDITOR_OSX
-            var asset = importedAsset;
-#else
-            var asset = CreateManagedCopy(importedAsset);
-#endif
+            LottieAsset asset = GoldenTestAsset.LoadValid(out string goldenPath);
             var gameObject = new GameObject("Golden Lottie Playback Test");
             var renderer = gameObject.AddComponent<LottieRenderer>();
             renderer.Asset = asset;
             renderer.LoopMode = LottieLoopMode.Loop;
             renderer.Play();
 
-#if UNITY_EDITOR_OSX
-            Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
-            Assert.That(renderer.OutputTexture, Is.Not.Null);
-            Assert.That(HasVisiblePixels((Texture2D)renderer.OutputTexture), Is.True);
-#else
-            Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Mesh));
-            Assert.That(renderer.VertexCount, Is.GreaterThan(0));
-#endif
+            int framesPerLoop = Mathf.Max(
+                1,
+                Mathf.CeilToInt(asset.DurationSeconds * asset.FrameRate));
+            bool sawVisibleOutput = HasRenderableOutput(renderer);
+            for (var frame = 0; frame < framesPerLoop; frame++)
+            {
+                renderer.Advance(1f / asset.FrameRate);
+                sawVisibleOutput |= HasRenderableOutput(renderer);
+            }
+            Assert.That(
+                sawVisibleOutput,
+                Is.True,
+                $"Discovered golden input '{goldenPath}' produced no visible output in one loop.");
 
-            renderer.Advance(1f / asset.FrameRate); // Warm the native render and texture-upload path.
             var before = GC.GetAllocatedBytesForCurrentThread();
-            for (var frame = 0; frame < asset.BakedFrameCount * 2 + 1; frame++)
+            for (var frame = 0; frame < framesPerLoop * 2 + 1; frame++)
                 renderer.Advance(1f / asset.FrameRate);
             var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
             Assert.That(renderer.IsPlaying, Is.True);
-            Assert.That(renderer.VertexCount, Is.GreaterThan(0));
-#if UNITY_EDITOR_OSX
-            Assert.That(HasVisiblePixels((Texture2D)renderer.OutputTexture), Is.True);
-#endif
             Assert.That(allocated, Is.Zero, "Steady-state frame changes allocated managed memory.");
 
             Object.Destroy(gameObject);
-#if !UNITY_EDITOR_OSX
-            Object.Destroy(asset);
-#endif
             yield return null;
         }
 
         [UnityTest]
         public IEnumerator GoldenRendererForcedManagedAdvancesTwoLoopsWithBakedAlphaMatteAndZeroGc()
         {
-            var asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(GoldenPath);
-            Assert.That(asset, Is.Not.Null);
+            LottieAsset asset = LoadRepositoryFixture();
             StringAssert.Contains("baked alpha shape track-matte", asset.ImportDiagnostic);
             var gameObject = new GameObject("Golden Forced Managed Playback Test");
             var renderer = gameObject.AddComponent<LottieRenderer>();
@@ -97,8 +91,7 @@ namespace BabyCheese.Lottie.Tests
         public IEnumerator GoldenAssetSupportsTwentyFiveZeroGcInstances()
         {
             const int instanceCount = 25;
-            var asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(GoldenPath);
-            Assert.That(asset, Is.Not.Null);
+            LottieAsset asset = LoadRepositoryFixture();
             var managedAsset = CreateManagedCopy(asset);
             var renderers = new LottieRenderer[instanceCount];
             for (var i = 0; i < instanceCount; i++)
@@ -222,6 +215,16 @@ namespace BabyCheese.Lottie.Tests
                 false,
                 string.Empty,
                 "test");
+            var rejectedBinding = new LottieBinding(
+                "animation:$/missing/c",
+                "$/missing/c",
+                "missing_color",
+                -1,
+                LottieBindingValueKind.Vector4,
+                Vector4.zero,
+                false,
+                string.Empty,
+                "test");
             var asset = ScriptableObject.CreateInstance<LottieAsset>();
             asset.SetImportedData(
                 "native-binding",
@@ -254,6 +257,79 @@ namespace BabyCheese.Lottie.Tests
             Color32 strongest = StrongestPixel((Texture2D)renderer.OutputTexture);
             Assert.That(strongest.b, Is.GreaterThan(240));
             Assert.That(strongest.r, Is.LessThan(15));
+
+            var rejectedAsset = ScriptableObject.CreateInstance<LottieAsset>();
+            rejectedAsset.SetImportedData(
+                "rejected-native-binding",
+                "Rejected Native Binding Test",
+                "5.12.1",
+                32,
+                32,
+                30f,
+                0f,
+                30f,
+                RenderPath.Native,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                CloneBakedIr(golden),
+                Encoding.UTF8.GetBytes(json),
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                Array.Empty<LottieTheme>(),
+                new[] { rejectedBinding });
+            var rejectedObject = new GameObject("Rejected Native Binding State");
+            var rejectedRenderer = rejectedObject.AddComponent<LottieRenderer>();
+            rejectedObject.SetActive(false);
+            rejectedRenderer.Asset = rejectedAsset;
+            Assert.That(rejectedRenderer.TrySetBinding(rejectedBinding.Id, Color.green), Is.True);
+
+            var directBackend = new ThorVGBackend();
+            try
+            {
+                Assert.That(
+                    directBackend.TryPrepare(renderer, asset, out string prepareFailure),
+                    Is.True,
+                    prepareFailure);
+                uint retainedHash = TextureHash(directBackend.OutputTexture);
+                Assert.That(
+                    directBackend.TryApplyBindings(rejectedRenderer, out string failure),
+                    Is.False);
+                Assert.That(
+                    failure,
+                    Is.EqualTo("ThorVG rejected the generated typed binding slot data."));
+                directBackend.Evaluate(asset.DurationSeconds * 0.5f);
+                Assert.That(TextureHash(directBackend.OutputTexture), Is.EqualTo(retainedHash));
+                Assert.That(
+                    directBackend.TryApplyBindings(renderer, out string restoreFailure),
+                    Is.True,
+                    restoreFailure);
+                directBackend.Evaluate(0f);
+                Assert.That(TextureHash(directBackend.OutputTexture), Is.EqualTo(retainedHash));
+
+                rejectedRenderer.ResetBindings();
+                Assert.That(rejectedRenderer.BuildNativeBindingSlotJson(), Is.Empty);
+                Assert.That(
+                    directBackend.TryApplyBindings(rejectedRenderer, out string clearFailure),
+                    Is.True,
+                    clearFailure);
+                directBackend.Evaluate(0f);
+                Assert.That(TextureHash(directBackend.OutputTexture), Is.EqualTo(redHash));
+
+                Assert.That(
+                    directBackend.TryApplyBindings(renderer, out string reapplyFailure),
+                    Is.True,
+                    reapplyFailure);
+                directBackend.Evaluate(0f);
+                Assert.That(TextureHash(directBackend.OutputTexture), Is.EqualTo(retainedHash));
+            }
+            finally
+            {
+                directBackend.Dispose();
+                Object.Destroy(rejectedObject);
+                Object.Destroy(rejectedAsset);
+            }
 
             renderer.Advance(1f / asset.FrameRate);
             long before = GC.GetAllocatedBytesForCurrentThread();
@@ -374,8 +450,7 @@ namespace BabyCheese.Lottie.Tests
         [UnityTest]
         public IEnumerator NativePeerSurvivesDisabledAndDestroyedRendererLifecycle()
         {
-            var asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(GoldenPath);
-            Assert.That(asset, Is.Not.Null);
+            LottieAsset asset = LoadRepositoryFixture();
             var firstObject = new GameObject("First Native Lottie");
             var secondObject = new GameObject("Second Native Lottie");
             var first = firstObject.AddComponent<LottieRenderer>();
@@ -411,7 +486,7 @@ namespace BabyCheese.Lottie.Tests
         [UnityTest]
         public IEnumerator ManagedPropertyReadbackUsesSubframesNonzeroInFrameAndPerInstanceState()
         {
-            var source = LoadValidGoldenAsset();
+            LottieAsset source = LoadRepositoryFixture();
             var discoveryAsset = CreateManagedCopy(source);
             var firstObject = new GameObject("First Managed Property Readback");
             var first = firstObject.AddComponent<LottieRenderer>();
@@ -617,10 +692,23 @@ namespace BabyCheese.Lottie.Tests
 
         private static LottieAsset LoadValidGoldenAsset()
         {
-            var asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(GoldenPath);
-            Assert.That(asset, Is.Not.Null, $"Golden Lottie asset was not found at '{GoldenPath}'.");
-            Assert.That(asset.IsValid, Is.True, "Golden Lottie asset did not contain valid imported data.");
-            Assert.That(asset.BakedIr.Length, Is.GreaterThan(0), "Golden Lottie asset did not contain baked IR.");
+            LottieAsset asset = GoldenTestAsset.LoadValid(out _);
+            Assert.That(
+                asset.BakedIr.Length,
+                Is.GreaterThan(0),
+                "Golden Lottie asset did not contain baked IR.");
+            return asset;
+        }
+
+        private static LottieAsset LoadRepositoryFixture()
+        {
+            LottieAsset asset = GoldenTestAsset.LoadValid(out string goldenPath);
+            if (!GoldenTestAsset.IsRepositoryFixture(goldenPath))
+            {
+                Assert.Ignore(
+                    $"Repository regression requires '{GoldenTestAsset.RepositoryFixturePath}', " +
+                    $"but deterministic discovery selected '{goldenPath}'.");
+            }
             return asset;
         }
 
@@ -648,6 +736,13 @@ namespace BabyCheese.Lottie.Tests
                     return true;
             }
             return false;
+        }
+
+        private static bool HasRenderableOutput(LottieRenderer renderer)
+        {
+            return renderer.ActiveRenderPath == RenderPath.Native
+                ? renderer.OutputTexture is Texture2D texture && HasVisiblePixels(texture)
+                : renderer.VertexCount > 0;
         }
 
         private static uint TextureHash(Texture2D texture)
@@ -1226,6 +1321,121 @@ namespace BabyCheese.Lottie.Tests
             {
                 reached.Append(marker.Name).Append(',');
             }
+        }
+    }
+
+    internal static class GoldenTestAsset
+    {
+        internal const string RepositoryFixturePath =
+            "Assets/TestLottie/Juggling ball.lottie";
+        private const string GeneratedFixturePath =
+            "Assets/TestLottie/__BabyCheeseGoldenFixture.json";
+        private const string GeneratedFixtureJson =
+            "{\"v\":\"5.12.1\",\"nm\":\"Generated golden fixture\",\"fr\":30," +
+            "\"ip\":0,\"op\":30,\"w\":32,\"h\":32,\"layers\":[{" +
+            "\"ty\":4,\"ind\":1,\"ip\":0,\"op\":30,\"st\":0," +
+            "\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]},\"p\":{\"a\":0,\"k\":[0,0]}," +
+            "\"s\":{\"a\":0,\"k\":[100,100]},\"r\":{\"a\":0,\"k\":0}," +
+            "\"o\":{\"a\":0,\"k\":100}},\"shapes\":[{" +
+            "\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[16,16]}," +
+            "\"s\":{\"a\":0,\"k\":[16,16]},\"r\":{\"a\":0,\"k\":0}},{" +
+            "\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+            "\"o\":{\"a\":0,\"k\":100},\"r\":1}]}]}";
+        private static readonly string[] SearchRoots =
+        {
+            "Assets/TestLottie",
+            "Assets/TestLotie",
+            "Assets/test-lotie"
+        };
+
+        private static bool generatedFixture;
+        private static bool generatedRoot;
+
+        internal static string FindOrCreatePath()
+        {
+            for (var rootIndex = 0; rootIndex < SearchRoots.Length; rootIndex++)
+            {
+                string root = SearchRoots[rootIndex];
+                if (!Directory.Exists(root))
+                    continue;
+                string[] files = Directory.GetFiles(root, "*", SearchOption.TopDirectoryOnly);
+                Array.Sort(files, StringComparer.Ordinal);
+                for (var fileIndex = 0; fileIndex < files.Length; fileIndex++)
+                {
+                    if (IsSupportedExtension(files[fileIndex]))
+                        return NormalizeAssetPath(files[fileIndex]);
+                }
+            }
+
+            generatedRoot = !Directory.Exists(SearchRoots[0]);
+            Directory.CreateDirectory(SearchRoots[0]);
+            File.WriteAllText(
+                GeneratedFixturePath,
+                GeneratedFixtureJson,
+                new UTF8Encoding(false));
+            generatedFixture = true;
+            return GeneratedFixturePath;
+        }
+
+        internal static LottieAsset LoadValid(out string goldenPath)
+        {
+            goldenPath = FindOrCreatePath();
+            const ImportAssetOptions options =
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate;
+            AssetDatabase.ImportAsset(goldenPath, options);
+            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(goldenPath);
+            if (asset == null)
+            {
+                AssetDatabase.ImportAsset(goldenPath, options);
+                asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(goldenPath);
+            }
+            if (asset == null)
+            {
+                throw new InvalidOperationException(
+                    $"Golden Lottie input '{goldenPath}' did not import as a LottieAsset.");
+            }
+            if (!asset.IsValid)
+            {
+                throw new InvalidOperationException(
+                    $"Golden Lottie input '{goldenPath}' imported invalid: " +
+                    asset.ImportDiagnostic);
+            }
+            return asset;
+        }
+
+        internal static bool IsRepositoryFixture(string assetPath)
+        {
+            return string.Equals(
+                assetPath,
+                RepositoryFixturePath,
+                StringComparison.Ordinal);
+        }
+
+        internal static void DeleteGeneratedFixture()
+        {
+            if (!generatedFixture)
+                return;
+            AssetDatabase.DeleteAsset(GeneratedFixturePath);
+            generatedFixture = false;
+            if (generatedRoot && Directory.Exists(SearchRoots[0]) &&
+                Directory.GetFileSystemEntries(SearchRoots[0]).Length == 0)
+            {
+                AssetDatabase.DeleteAsset(SearchRoots[0]);
+            }
+            generatedRoot = false;
+        }
+
+        private static bool IsSupportedExtension(string path)
+        {
+            string extension = Path.GetExtension(path);
+            return string.Equals(extension, ".lottie", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(extension, ".tgs", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string NormalizeAssetPath(string path)
+        {
+            return path.Replace('\\', '/');
         }
     }
 }

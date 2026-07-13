@@ -1,49 +1,62 @@
 # Native integration
 
-Baby Cheese Lottie uses ThorVG as an optional parity-oriented renderer. A
-native-routed asset supplies its original UTF-8 Lottie JSON to ThorVG, which
-rasterizes each requested frame into a persistent RGBA32 buffer. Unity uploads
-that buffer to a `Texture2D` displayed on a world-space quad.
+Baby Cheese Lottie uses ThorVG as its parity-oriented renderer and a separate
+text ABI built from HarfBuzz, FreeType, HarfBuzz Subset, and SheenBidi. A
+native-routed asset supplies import-prepared UTF-8 Lottie JSON to ThorVG, which
+rasterizes requested frames into a persistent RGBA32 buffer displayed on a
+world-space quad.
 
-On dynamically loaded targets, native integration is optional at runtime. If a
-library is missing, built for the wrong architecture, lacks an entry point, or
-cannot load the animation, the renderer disposes the partial native state,
-reports the reason once, and uses the asset's baked managed meshes.
-
-iOS and WebGL are different because their declarations use `__Internal`. A
-missing or stripped static archive/symbol is a player-link failure, so no
-managed runtime fallback can run. The supplied archives must be verified in an
-actual player build for those targets.
+On macOS and Android, integration is dynamically loaded. A missing library,
+wrong architecture, missing entry point, or rejected animation disposes partial
+state, reports one reason, and falls back to baked managed geometry. iOS and
+WebGL use `__Internal`; missing/stripped static symbols fail the player link and
+cannot be recovered at runtime.
 
 ## Pinned sources
 
-| Component | Version/tag | Commit |
-|---|---|---|
-| ThorVG | `v1.0.7` | `1eef89b3ae16e7a00ccc7d8fadb493cc27f56d26` |
-| HarfBuzz | `14.2.1` | `56feae4035bdd48f62ba2b8d8c16232d4d89b3a4` |
-| FreeType | `VER-2-14-3` / 2.14.3 | `0a0221a1347e2f1e07c395263540026e9a0aa7c7` |
+| Component | Version/tag | Commit | License |
+|---|---|---|---|
+| ThorVG | `v1.0.7` | `1eef89b3ae16e7a00ccc7d8fadb493cc27f56d26` | MIT plus retained loader notices |
+| Clipper2 | `Clipper2_2.0.1` | `21ebba05db8894f0c7217ad35ea518080f324946` | Boost-1.0 |
+| HarfBuzz | `14.2.1` | `56feae4035bdd48f62ba2b8d8c16232d4d89b3a4` | MIT-style |
+| FreeType | `VER-2-14-3` / 2.14.3 | `0a0221a1347e2f1e07c395263540026e9a0aa7c7` | FreeType Project License |
+| SheenBidi | `v3.0.0` | `cfe430e7375a7845b679adae9d51dac6deaa8858` | Apache-2.0 |
 
-The pins live in `Plugins/build-scripts/build-common.sh`. `fetch-sources.sh`
-fetches each primary upstream tag, resolves annotated tags to commits, rejects a
-mismatch, and refuses to replace local source changes. Sources are placed in
-Unity-ignored `Plugins/sources~`; intermediates go to `Plugins/build~`.
+The Git pins live in `Plugins/build-scripts/build-common.sh`. Clipper2's exact
+ten-file retained source set and hashes live under
+`Plugins/build-scripts/clipper2~`. `fetch-sources.sh` resolves annotated tags,
+rejects a different commit, and never discards a dirty checkout. Every platform
+build reasserts source commits and retained Clipper2 hashes.
 
-This run used Meson 1.11.2, Ninja 1.13.2, and patchelf 0.19.1. Rebuild scripts
-also use the compiler, SDK, NDK, and Emscripten toolchains belonging to the
-selected Unity/Xcode installation.
-
-ThorVG is configured with its CPU engine, C API, partial rendering, file input,
-and Lottie/SVG/PNG/JPEG/WebP loaders. `extra` is empty, so the bundled
-JerryScript expression engine and OpenMP integration are not compiled. WebGL
-also disables ThorVG and HarfBuzz threading.
-
-HarfBuzz is built with FreeType and subsetting enabled. FreeType, HarfBuzz, and
-`harfbuzz-subset` are packaged beside ThorVG, but the current C# runtime calls
-only ThorVG. ThorVG is not linked to HarfBuzz or FreeType, and the package does
-not yet shape or render Lottie text through those libraries.
-
-Licenses and source-file provenance are in
+Fetched sources stay in Unity-ignored `Plugins/sources~`; intermediates stay in
+`Plugins/build~`. Full notices and copied license bodies are in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Tracked source preparation
+
+ThorVG is built from a disposable archive of the exact pin with these tracked
+patches:
+
+- `thorvg-lottie-unicode-text.patch` makes Lottie text traversal count and
+  advance validated Unicode scalars rather than UTF-8 bytes;
+- `thorvg-lottie-merge-paths.patch` adds Lottie `mm` ownership/parsing and
+  Clipper2 Boolean modes 1–5, with ordered subtract semantics, fill rules,
+  transforms, adaptive cubic flattening, one-operand behavior, Trim/Repeater
+  modifiers, transformed repeaters, and nested modifier scope;
+- `thorvg-static-weak-allocators.patch` makes four global C++ allocation
+  operators weak for iOS/WebGL final links; and
+- `freetype-webgl-symbol-prefix.patch`, plus a generated exact symbol map,
+  isolates the WebGL text aggregate from Unity's own FreeType symbols.
+
+The preparation functions apply with `git apply --check`, assert signature
+lines from each patch, and compare installed Clipper2 files byte-for-byte.
+Static-only allocator changes never touch dynamic macOS/Android builds. The
+clean pinned source trees remain unchanged.
+
+ThorVG uses the CPU engine, C API, partial rendering, file input, and Lottie,
+SVG, PNG, JPEG, and WebP loaders. Its `extra` array is empty: JerryScript and
+OpenMP do not ship. Expressions are baked by the editor instead. WebGL disables
+native threading; correctness never depends on worker threads.
 
 ## Rebuild
 
@@ -57,197 +70,171 @@ Run from the repository root:
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-ios.sh
 ```
 
-Prerequisites are Git, Meson, Ninja, and pkg-config. Android normalization also
-requires patchelf. macOS/iOS require Xcode command-line tools; iOS requires full
+Prerequisites are Git, Meson, Ninja, pkg-config, and Perl `shasum` (or a
+compatible `CLIPPER2_SHASUM`). Android normalization uses patchelf. macOS/iOS
+use Xcode command-line tools, and iOS XCFramework creation requires full
 `xcodebuild`. Install Android and WebGL Build Support for the project's exact
-Unity editor version.
+Unity version.
 
-By default the scripts read `ProjectSettings/ProjectVersion.txt` and look under
-`/Applications/Unity/Hub/Editor/<version>`. Set `UNITY_ROOT` to the Unity version
-directory when it is installed elsewhere. Other supported overrides are listed
-in `Plugins/build-scripts/README.md`.
+By default, scripts read `ProjectSettings/ProjectVersion.txt` and resolve
+`/Applications/Unity/Hub/Editor/<version>`. Set `UNITY_ROOT` when Unity lives
+elsewhere. Other executable and SDK overrides are documented in
+`Plugins/build-scripts/README.md`.
 
-Platform defaults:
+Defaults:
 
 - `MACOSX_DEPLOYMENT_TARGET=12.0`;
-- `ANDROID_API=23`, using Unity's bundled NDK unless `ANDROID_NDK_ROOT` is set;
-- Unity's bundled WebGL Emscripten, overridable with `UNITY_EMSCRIPTEN_ROOT` and
-  `EM_CONFIG`; and
+- `ANDROID_API=23` with Unity's bundled NDK;
+- Unity's bundled WebGL Emscripten and `.emscripten` configuration; and
 - `IOS_DEPLOYMENT_TARGET=13.0`.
 
-Each platform build starts from a fresh subdirectory under `Plugins/build~` and
-asserts that every fetched source is at its exact pinned commit.
-
-The iOS and WebGL scripts prepare a separate ThorVG source copy from the pinned
-checkout and apply the tracked
-`Plugins/build-scripts/thorvg-static-weak-allocators.patch`. The patch marks
-ThorVG's scalar/array global `new` and `delete` definitions as weak so the final
-Unity static link may select the platform allocator without duplicate operator
-definitions. Preparation verifies that all four weak annotations are present.
-The clean pinned source under `Plugins/sources~` is never patched. Dynamic
-macOS and Android builds do not use this static-link patch.
+Each script resets only its own checked build directory, configures every
+dependency from source, performs its platform-specific normalization and
+smokes, and installs its outputs. The broader ABI/export/importer audit reported
+below was run separately after all scripts completed.
 
 ## Artifacts and Unity import settings
 
-All plugin importers disable `Any Platform` and enable only their intended
-target. None of the dynamic libraries is marked preloaded.
+All plugin importers disable `Any Platform` and enable only the intended
+target. Dynamic libraries are not preloaded.
 
-| Target | Artifacts | Import settings |
+| Target | Checked-in output | Import/link contract |
 |---|---|---|
-| macOS editor/player | `Plugins/macOS/libthorvg.dylib`, `libfreetype.dylib`, `libharfbuzz.dylib`, `libharfbuzz-subset.dylib` | Editor OS X + OS X Universal, Any CPU; arm64/x86_64 universal; ad-hoc signed |
-| Android | the same four library stems as `.so` under each of `Plugins/Android/arm64-v8a`, `armeabi-v7a`, and `x86_64` | Android only; matching ARM64, ARMv7, or x86_64 CPU; `Is16KbAligned: true` |
-| WebGL | `Plugins/WebGL/libthorvg.a` | WebGL only; linked Emscripten wasm32 static archive |
-| WebGL text dependencies | `Plugins/WebGL/libfreetype.a`, `libharfbuzz.a`, `libharfbuzz-subset.a` | Shipped for reproducible provenance; automatic linking disabled because Unity 6 already exports those symbols from its text module |
-| iOS | `Plugins/iOS/BabyCheeseLottieNative.xcframework` | iOS only; linked, not embedded; aggregate static archive |
+| macOS | `libthorvg.dylib`, `libbabycheese-lottie-text.dylib`, `libfreetype.dylib`, `libharfbuzz.dylib`, `libharfbuzz-subset.dylib`, `libsheenbidi.dylib` | Editor OS X + OS X universal player; arm64/x86_64; `@loader_path` dependencies; ad-hoc signed |
+| Android | The same six logical libraries as `.so` in `arm64-v8a`, `armeabi-v7a`, and `x86_64` | Android-only matching CPU; stripped; normalized SONAME/NEEDED; every LOAD segment at least 16 KiB aligned; `Is16KbAligned: true` |
+| WebGL | Six wasm32 `.a` archives | ThorVG and text aggregates enabled; four standalone dependency archives disabled; the enabled text aggregate prefixes its private FreeType symbols |
+| iOS | `BabyCheeseLottieNative.xcframework` | One aggregate per device/simulator slice containing all six components; linked into UnityFramework and never embedded |
 
 The iOS XCFramework contains arm64 device and arm64/x86_64 simulator slices.
-Its aggregate archive contains ThorVG, HarfBuzz, HarfBuzz Subset, and FreeType,
-so Unity links one framework rather than resolving four static archives.
-Unity's importer marks this static XCFramework as linked but not embedded. The
-post-build hook in `Editor/LottieIOSPostprocess.cs` also removes the framework
-reference from the application target's Embed Frameworks phase while retaining
-the UnityFramework link. This prevents Xcode from trying to copy a static
-archive into the app bundle.
+The importer sets `AddToEmbeddedBinaries: false`.
+`Editor/LottieIOSPostprocess.cs` removes the static archive reference from the
+Unity main application target while preserving its UnityFramework target link.
+Static archives are not dynamic frameworks and must not be copied into the app
+bundle.
 
-The current WebGL ThorVG build has no HarfBuzz or FreeType references. Linking
-the standalone dependency archives as well would duplicate Unity 6's built-in
-text symbols, so their WebGL importers remain disabled until package-owned text
-interop is implemented with isolated symbol names.
+## Interop ABI
 
-Android binaries are stripped, use unversioned SONAMEs/NEEDED entries, and are
-linked with a 16 KiB maximum/common page size. The corresponding importer metas
-declare 16 KiB alignment.
+All authored declarations use `[LibraryImport]`; no hand-authored runtime
+declaration uses `[DllImport]`. On Unity profiles without the BCL generator, the
+package compatibility generator emits the blittable `DllImport` implementation
+behind those declarations. The runtime carries no marshalled callbacks or
+instance delegates. macOS/Android library names are `thorvg` and
+`babycheese-lottie-text`; iOS and WebGL player declarations use `__Internal`.
+Editor code never selects `__Internal`.
 
-Checked-in static artifact SHA-256 values for this run are:
+The managed code currently consumes 20 strong ThorVG C exports:
 
-| Artifact | SHA-256 |
-|---|---|
-| WebGL `libthorvg.a` | `a9620d64f3210c0ac3707d9848cccfa56c66b1709b66e625b00454961c955768` |
-| iOS device aggregate archive | `ad0b1be8b27a2fc71198504d154ac33a9162e53f94f86f384057265d669b4855` |
-| iOS simulator aggregate archive | `90fa37c1ffa2d1f36234f61135c32946f9644672d27cd33e90cece555fdf0a34` |
+- engine init/term;
+- software canvas create/target/add/update/draw/sync/destroy;
+- animation create/frame/picture/frame-count/duration/destroy;
+- picture data load/size; and
+- ThorVG Lottie slot generate/apply/delete for runtime bindings.
 
-No Windows or Linux native binaries are currently shipped. On those editor or
-player platforms, native-routed assets take the managed fallback and log why.
+The text aggregate exposes nine strong functions:
 
-## Interop and static linking
+- font create/destroy/coverage/shape/outline/subset; and
+- bidi runs, script runs, and bidi mirrors.
 
-All authored ThorVG declarations use source-generated `[LibraryImport]`. The
-dynamic library name is `thorvg` on macOS and Android. iOS and WebGL player
-builds use `__Internal`, because their static archives are linked into the
-player. Editor code never uses `__Internal`.
+The text ABI copies font data into owned native state. HarfBuzz shapes UTF-16
+runs; FreeType supplies glyph coverage/outlines/metrics; SheenBidi supplies
+bidi ordering/mirroring; HarfBuzz Subset creates import-time static subsets.
+Calls on a font are serialized because one FreeType face is not thread-safe.
+Every handle and native/Unity allocation has deterministic disposal.
 
-The public ThorVG C ABI is called directly; there is no custom C/C++ shim. The
-current integration uses:
-
-- `tvg_engine_init` / `tvg_engine_term`;
-- software canvas creation, target assignment, update, draw, sync, and destroy;
-- animation create, frame, duration, frame-count, picture, and destroy calls;
-  and
-- in-memory `lottie+json` picture loading and picture sizing.
-
-ThorVG is initialized with zero worker threads. In ThorVG 1.0.7, nonzero worker
-threads can defer parsing; synchronous preparation needs the complete parse so
-that failure and metadata queries are deterministic.
-
-The software target uses ThorVG's ABGR8888 straight-alpha enum, whose little-
-endian byte order matches Unity RGBA32 upload. The quad UVs are vertically
-flipped to account for the buffer orientation. The native target is capped by
-the device texture limit and a 4,194,304-pixel safety budget; oversized
-compositions are downscaled with a warning.
-
-A native-path material must expose `_MainTex` and `_UseTexture`, sample the
-straight-alpha sRGB texture, multiply linear RGB by alpha in the fragment
-shader, and use `Blend One OneMinusSrcAlpha`. A material that only declares the
-properties but uses straight-alpha blending will composite incorrectly.
-
-`ThorVGBackend.Dispose` releases the canvas, animation, persistent
-`NativeArray`, engine, quad, and texture. `LottieNativeLifecycle` also releases
-active renderer resources before assembly reload and editor quit.
-
-## Unity 6 LibraryImport compatibility generator
-
-Unity 6000.3's standard runtime reference profile does not expose the BCL
-`LibraryImportAttribute` or its generator. The package therefore ships
-`Runtime/Analyzers/BabyCheese.Lottie.LibraryImportGenerator.dll`, labeled only
-as a `RoslynAnalyzer`. It supplies the compatibility attribute and generates
-the blittable interop implementation at compile time. When a future target
-already exposes the real BCL attribute, the compatibility generator emits
-nothing.
-
-Rebuild and run its compiler smoke tests with:
+The package's Unity 6 compatibility generator supplies `LibraryImportAttribute`
+and blittable implementations only when the target profile lacks the BCL
+shape. Rebuild and run its seven compiler smokes with:
 
 ```sh
 ./Packages/com.babycheese.lottie/Tools~/LibraryImportGenerator/build.sh
 ```
 
-Important caveats:
+The generator deliberately targets Unity Roslyn 4.3.x and requires local .NET
+Standard 2.0 and Roslyn reference assemblies. It never restores network
+packages during its build. See `Tools~/LibraryImportGenerator/README.md`.
 
-- the build deliberately accepts Unity Roslyn 4.3.x only;
-- it requires a complete local .NET Standard 2.0 reference contract and local
-  Roslyn 4.3.1 netstandard reference assemblies;
-- it does not restore packages or download those references; set
-  `NETSTANDARD20_REF`, `CODE_ANALYSIS_NETSTANDARD_REF`,
-  `CODE_ANALYSIS_CSHARP_NETSTANDARD_REF`, or `NUGET_PACKAGES` when automatic
-  local-cache discovery cannot find them; and
-- the smoke suite validates supported blittable declarations, pointer/unsafe
-  output, rejected non-blittable signatures, metadata layout rejection,
-  downstream consumers, and coexistence with a real or inaccessible BCL-shaped
-  attribute. It does not call a native library.
+## Raster target and lifetime
 
-The analyzer is copied into the runtime package only after every smoke test
-passes. See `Tools~/LibraryImportGenerator/README.md` for the exact reference
-contract and diagnostic coverage.
+ThorVG is initialized with zero workers so preparation and metadata queries are
+synchronous. The software target uses ThorVG's ABGR8888 straight-alpha enum;
+on little-endian targets its bytes match Unity RGBA32. Quad UVs account for
+buffer orientation. Native render size is capped by both the device texture
+limit and a 4,194,304-pixel safety budget, downscaling with a warning.
 
-## Runtime fallback diagnostics
+The shader converts the straight-alpha texture to premultiplied output and uses
+`Blend One OneMinusSrcAlpha`. `ThorVGBackend.Dispose` releases slot state,
+canvas, animation, persistent `NativeArray`, engine, texture, and quad.
+`LottieNativeLifecycle` releases active renderer state before editor assembly
+reload and quit.
 
-Native preparation converts expected loader failures into actionable reasons:
+## Final artifact audit and hashes
 
-- `DllNotFoundException`: the plugin could not be loaded;
-- `EntryPointNotFoundException`: the binary and C ABI are incompatible;
-- `BadImageFormatException`: the CPU or OS format is wrong; and
-- `InvalidOperationException`: ThorVG rejected a lifecycle, source, target, or
-  material operation.
+The final 2026-07-14 build completed all four official scripts. Audits found:
 
-The renderer logs one warning and then uses baked frames. If no mesh-able baked
-frame exists, it logs an error instead of presenting an empty native route as a
-working render.
+- 18 Android ELFs with the expected class/machine, normalized SONAME/NEEDED,
+  minimum `p_align` of `0x4000`, correct metas, and 20 ThorVG + 9 text exports
+  in every ABI;
+- six non-empty WebGL wasm32 archives, strong 20 + 9 APIs, weak replaceable
+  allocators, isolated FreeType symbols, and no ThorVG text dependency;
+- valid iOS plist/slices, non-empty device/simulator architecture archives,
+  strong 20 + 9 APIs in device arm64/simulator arm64/simulator x86_64, and only
+  weak-external allocator definitions; and
+- universal arm64/x86_64 macOS libraries with valid loader paths, signatures,
+  and Unicode/merge/text-selector smokes.
 
-When debugging a native load:
+| Artifact | SHA-256 |
+|---|---|
+| merge-path patch | `cca7a16cd1cb88c89de87586a8b7374f7c27dcb7cb01b2adb288890b89a48ff1` |
+| macOS `libthorvg.dylib` | `0576ae7d9ae5e1a427bcf2bf5a98af9b6e9d4e22c13a303c1450255ed81cbff3` |
+| Android arm64 text / ThorVG | `a51ec37a095722a40af9dd521d60891e73496c82e1b7725c701a4e187d2b6dd5` / `f3853ee8dfc38a4a46c1a3e85e167fabc8dcb71000c4f314ad1127ae39bd88ba` |
+| Android armv7 text / ThorVG | `60bf2b74229b84535a77c1b65d1f273fbefd8fd0bde9f37a3a5edf65d700aa51` / `6a2c2e5125c42df9885d392fe879fa9c21ace15778793ed3c4e28f63f6a303b8` |
+| Android x86_64 text / ThorVG | `faab81967ab3065c70a87b9f9c84021a41b8052171beffa006af3131a75f0a2d` / `e351dc5f2ba70b8472eaf6e54170ef0c8e9a1e2f3c739a78126dc38aad903a04` |
+| WebGL text / ThorVG | `75ca4e9a06a738c16460bb54dc154bc2175e5e027c2802e402114d8ae09533c0` / `ad7cfdac15cf5913758ef999811fb1e5b28baf150a04304e039dddd2804a3778` |
+| iOS device aggregate | `9e533bd98ab0a3296b9c329e4fda2265e16e8072a30bb330b944d11707b40ddb` |
+| iOS simulator aggregate | `ac578f1221ad3f85fad38e6e76bf688b38aafbd3d03f68b0e2a25882189a7f22` |
+| iOS `Info.plist` | `8a79e754bce52eb7aa1dc9818578d2adf7a53d916bf5ccc04420059b12aed20d` |
 
-1. inspect the imported asset's `FeatureReport`, `ImportDiagnostic`, and
-   `PreferredRenderPath`;
-2. confirm that the platform/CPU-specific plugin importer is enabled and `Any
-   Platform` is disabled;
-3. rebuild from clean pinned sources with the script for that exact target;
-4. on iOS/WebGL, confirm the static archive is included in the player link; and
-5. treat text, images, expressions, and merge paths as known fidelity limits,
-   not loader failures.
+Native smokes report:
 
-## Verified platform integration
+- `ThorVG Unicode selector smoke passed: opaque=2016 red=288`;
+- merge modes 1–5 plus one-operand, subtract-order, group-transform,
+  adaptive-cubic, fill-rule, Trim, Repeater, Repeater-transform,
+  nested-group-modifier, and stroke-boundary cases; and
+- non-bijective glyph clusters for Latin `office`, Arabic, and Devanagari,
+  which supply permanent native evidence for the separately tested managed
+  fail-closed selector contract.
 
-The checked-in integration was exercised with Unity `6000.3.10f1`:
+## Runtime diagnostics
 
-- macOS Mono player build: zero errors and warnings; runtime selected `Native`,
-  produced a 546 x 510 texture, and advanced for two loops;
-- Android ARM64 IL2CPP player build: Unity BuildReport reported zero errors and
-  warnings; the raw log contained one Unity clang `-x c++` option-order warning.
-  The APK contained ThorVG, FreeType, HarfBuzz, and HarfBuzz Subset and passed
-  `zipalign -c -P 16 -v 4`; no Android device runtime was run;
-- WebGL player build: zero errors and two Unity URP template macro-redefinition
-  warnings; browser runtime selected `Native`, produced a 546 x 510 texture,
-  advanced for two loops, and emitted no console errors; and
-- iOS DeviceSDK generation: zero errors and warnings, one Frameworks reference,
-  and no Embed Frameworks reference. A signing-disabled Xcode device build
-  succeeded, linked all 17 used ThorVG C ABI symbols into UnityFramework, and
-  reported no duplicate allocator errors. The Xcode log contained 129 warning
-  lines, including Burst platform-load-command, libtool no-symbol, and
-  Unity-generated deprecation/unused-code warnings. No signed-device runtime
-  was run.
+Native preparation maps expected failures to actionable messages:
 
-The 69/69 EditMode and 21/21 PlayMode suites passed without failures or skips,
-including the two-loop steady-state zero-managed-allocation checks. These
-results verify loading and linking for the tested configurations; they do not
-establish full Lottie visual conformance, Android/iOS device behavior, or the
-unshipped Windows/Linux native integrations. See
-[RUN_REPORT.md](RUN_REPORT.md) for the complete evidence and remaining goal
-gaps.
+- `DllNotFoundException`: plugin or one of its dependencies is absent;
+- `EntryPointNotFoundException`: binary and managed ABI differ;
+- `BadImageFormatException`: CPU/OS format is wrong; and
+- `InvalidOperationException`: lifecycle, source, render target, text plan, or
+  material preparation was rejected.
+
+When debugging:
+
+1. inspect `FeatureReport`, `ImportDiagnostic`, and `PreferredRenderPath`;
+2. verify platform/CPU importer settings and all dynamic dependencies;
+3. rebuild the exact target from clean pins;
+4. for iOS/WebGL, inspect the final player link for all 20 + 9 strong exports;
+5. for text, confirm the asset was imported on a host carrying the text ABI;
+   and
+6. treat a fail-closed feature diagnostic as a capability boundary, not a
+   loader error.
+
+No Windows or Linux native binaries are currently shipped. Those platforms
+import and play the managed mesh-able subset with explicit diagnostics. A
+text-only or otherwise native-only asset can therefore be blank on that
+fallback, but it is never reported as parity output.
+
+## Unity/player verification boundary
+
+A prior Unity `6000.3.10f1` baseline verified macOS Mono, Android ARM64 IL2CPP,
+WebGL browser, and an iOS signing-disabled link. The final artifacts above were
+rebuilt and inspected after the last merge patch; a fresh Unity/player matrix
+could not be launched because the execution environment rejected Unity process
+approval. See [RUN_REPORT.md](RUN_REPORT.md) for exact baseline results and the
+required final commands.

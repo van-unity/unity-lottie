@@ -21,10 +21,13 @@ namespace BabyCheese.Lottie.Editor
                 throw new ArgumentNullException(nameof(root));
 
             List<CompositionPlan> compositions = DiscoverCompositions(root);
+            LottieCapabilityResult capability = LottieCapabilityAnalysis.Analyze(root);
+            ReadOnlySpan<LottieLayerRoute> routes = capability.LayerRoutes;
             var layers = new List<LayerPlan>();
             var properties = new List<PropertyPlan>();
             var keyframes = new List<EncodedKeyframe>();
             var propertyIds = new Dictionary<ulong, string>();
+            var routeIndex = 0;
 
             for (var compositionIndex = 0;
                  compositionIndex < compositions.Count;
@@ -37,6 +40,16 @@ namespace BabyCheese.Lottie.Editor
                      sourceLayerIndex++)
                 {
                     LayerPlan layer = composition.Layers[sourceLayerIndex];
+                    if ((uint)routeIndex >= (uint)routes.Length ||
+                        routes[routeIndex].CompositionSlot != compositionIndex ||
+                        routes[routeIndex].SourceArraySlot != sourceLayerIndex)
+                    {
+                        throw new InvalidOperationException(
+                            "Lottie capability routes do not match the discovered composition tree.");
+                    }
+                    layer.RenderPath = routes[routeIndex++].RenderPath;
+                    if (layer.RenderPath == RenderPath.Native)
+                        composition.RenderPath = RenderPath.Native;
                     layer.CompositionIndex = compositionIndex;
                     layer.FirstProperty = properties.Count;
                     layer.Properties.Sort(PropertyPlanUtf8Comparer.Instance);
@@ -69,6 +82,12 @@ namespace BabyCheese.Lottie.Editor
                     layers.Add(layer);
                 }
             }
+            if (routeIndex != routes.Length)
+            {
+                throw new InvalidOperationException(
+                    "Lottie capability routes do not cover the discovered composition tree.");
+            }
+            ResolveLayerLinks(compositions);
 
             var strings = new StringTable();
             for (var compositionIndex = 0;
@@ -84,6 +103,7 @@ namespace BabyCheese.Lottie.Editor
                 LayerPlan layer = layers[layerIndex];
                 layer.JsonPointerString = strings.Add(layer.JsonPointer);
                 layer.NameString = strings.Add(layer.Name);
+                layer.ReferencedAssetIdString = strings.Add(layer.ReferencedAssetId);
             }
             for (var propertyIndex = 0; propertyIndex < properties.Count; propertyIndex++)
             {
@@ -167,6 +187,7 @@ namespace BabyCheese.Lottie.Editor
                     offset + 20,
                     (int)stringDataOffset,
                     composition.IdString);
+                WriteInt32(bytes, offset + 28, (int)composition.RenderPath);
             }
 
             for (var layerIndex = 0; layerIndex < layers.Count; layerIndex++)
@@ -191,6 +212,23 @@ namespace BabyCheese.Lottie.Editor
                     offset + 36,
                     (int)stringDataOffset,
                     layer.NameString);
+                WriteSingle(bytes, offset + 48, layer.InFrame);
+                WriteSingle(bytes, offset + 52, layer.OutFrame);
+                WriteSingle(bytes, offset + 56, layer.StartFrame);
+                WriteSingle(bytes, offset + 60, layer.Stretch);
+                WriteInt32(bytes, offset + 64, layer.BlendMode);
+                WriteInt32(bytes, offset + 68, layer.TrackMatteType);
+                WriteInt32(bytes, offset + 72, layer.TrackMatteProviderType);
+                WriteInt32(bytes, offset + 76, layer.ParentLayerIndex);
+                WriteInt32(bytes, offset + 80, layer.MatteProviderLayerIndex);
+                WriteInt32(bytes, offset + 84, layer.MatteConsumerLayerIndex);
+                WriteInt32(bytes, offset + 88, layer.ReferencedCompositionIndex);
+                WriteInt32(bytes, offset + 92, (int)layer.RenderPath);
+                WriteStringReference(
+                    bytes,
+                    offset + 96,
+                    (int)stringDataOffset,
+                    layer.ReferencedAssetIdString);
             }
 
             for (var propertyIndex = 0; propertyIndex < properties.Count; propertyIndex++)
@@ -347,8 +385,21 @@ namespace BabyCheese.Lottie.Editor
                 pointer,
                 source["nm"]?.Type == JTokenType.String
                     ? source["nm"].Value<string>() ?? string.Empty
-                    : string.Empty);
+                    : string.Empty,
+                ReadOptionalLayerNumber(source, "ip", float.MinValue, pointer),
+                ReadOptionalLayerNumber(source, "op", float.MaxValue, pointer),
+                ReadOptionalLayerNumber(source, "st", 0f, pointer),
+                ReadLayerStretch(source, pointer),
+                ReadOptionalLayerInt(source, "bm", 0, pointer),
+                ReadOptionalLayerInt(source, "tt", 0, pointer),
+                ReadOptionalLayerInt(source, "td", 0, pointer),
+                ReadOptionalLayerString(source, "refId", pointer));
 
+            if (layer.OutFrame < layer.InFrame)
+            {
+                throw new FormatException(
+                    $"Lottie layer '{DisplayPointer(pointer)}' has an out point before its in point.");
+            }
             if (source["ks"] is JObject transform)
                 DiscoverTransform(
                     transform,
@@ -382,6 +433,77 @@ namespace BabyCheese.Lottie.Editor
                 0f,
                 layer.Properties);
             return layer;
+        }
+
+        private static void ResolveLayerLinks(List<CompositionPlan> compositions)
+        {
+            var compositionsById = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (var compositionIndex = 1;
+                 compositionIndex < compositions.Count;
+                 compositionIndex++)
+            {
+                string id = compositions[compositionIndex].Id;
+                if (!string.IsNullOrEmpty(id) && !compositionsById.ContainsKey(id))
+                    compositionsById.Add(id, compositionIndex);
+            }
+
+            for (var compositionIndex = 0;
+                 compositionIndex < compositions.Count;
+                 compositionIndex++)
+            {
+                CompositionPlan composition = compositions[compositionIndex];
+                var firstLayerById = new Dictionary<int, int>();
+                for (var sourceLayerIndex = 0;
+                     sourceLayerIndex < composition.Layers.Count;
+                     sourceLayerIndex++)
+                {
+                    LayerPlan layer = composition.Layers[sourceLayerIndex];
+                    int layerIndex = composition.FirstLayer + sourceLayerIndex;
+                    if (layer.LayerId >= 0 && !firstLayerById.ContainsKey(layer.LayerId))
+                        firstLayerById.Add(layer.LayerId, layerIndex);
+                }
+
+                for (var sourceLayerIndex = 0;
+                     sourceLayerIndex < composition.Layers.Count;
+                     sourceLayerIndex++)
+                {
+                    LayerPlan layer = composition.Layers[sourceLayerIndex];
+                    int layerIndex = composition.FirstLayer + sourceLayerIndex;
+                    if (layer.ParentLayerId >= 0 &&
+                        firstLayerById.TryGetValue(layer.ParentLayerId, out int parentLayerIndex))
+                    {
+                        if (parentLayerIndex == layerIndex)
+                        {
+                            throw new FormatException(
+                                $"Lottie layer '{DisplayPointer(layer.JsonPointer)}' cannot parent itself.");
+                        }
+                        layer.ParentLayerIndex = parentLayerIndex;
+                    }
+
+                    if (layer.LayerType == 0 &&
+                        !string.IsNullOrEmpty(layer.ReferencedAssetId) &&
+                        compositionsById.TryGetValue(
+                            layer.ReferencedAssetId,
+                            out int referencedCompositionIndex))
+                    {
+                        layer.ReferencedCompositionIndex = referencedCompositionIndex;
+                    }
+
+                    if (sourceLayerIndex > 0)
+                    {
+                        LayerPlan previousLayer = composition.Layers[sourceLayerIndex - 1];
+                        if (layer.TrackMatteType != 0 || previousLayer.TrackMatteProviderType != 0)
+                            layer.MatteProviderLayerIndex = layerIndex - 1;
+                    }
+
+                    if (sourceLayerIndex + 1 < composition.Layers.Count)
+                    {
+                        LayerPlan nextLayer = composition.Layers[sourceLayerIndex + 1];
+                        if (layer.TrackMatteProviderType != 0 || nextLayer.TrackMatteType != 0)
+                            layer.MatteConsumerLayerIndex = layerIndex + 1;
+                    }
+                }
+            }
         }
 
         private static void DiscoverTransform(
@@ -1289,6 +1411,67 @@ namespace BabyCheese.Lottie.Editor
             return TryReadExactInt(owner[fieldName], out int value) ? value : -1;
         }
 
+        private static float ReadOptionalLayerNumber(
+            JObject owner,
+            string fieldName,
+            float defaultValue,
+            string pointer)
+        {
+            JToken token = owner[fieldName];
+            if (token == null || token.Type == JTokenType.Null)
+                return defaultValue;
+            if (!TryReadFiniteNumber(token, out float value))
+            {
+                throw new FormatException(
+                    $"Lottie layer '{DisplayPointer(pointer)}' has an invalid {fieldName} value.");
+            }
+            return value;
+        }
+
+        private static float ReadLayerStretch(JObject owner, string pointer)
+        {
+            float stretch = ReadOptionalLayerNumber(owner, "sr", 1f, pointer);
+            if (stretch == 0f)
+            {
+                throw new FormatException(
+                    $"Lottie layer '{DisplayPointer(pointer)}' has an invalid sr value.");
+            }
+            return stretch;
+        }
+
+        private static int ReadOptionalLayerInt(
+            JObject owner,
+            string fieldName,
+            int defaultValue,
+            string pointer)
+        {
+            JToken token = owner[fieldName];
+            if (token == null || token.Type == JTokenType.Null)
+                return defaultValue;
+            if (!TryReadExactInt(token, out int value) || value < 0)
+            {
+                throw new FormatException(
+                    $"Lottie layer '{DisplayPointer(pointer)}' has an invalid {fieldName} value.");
+            }
+            return value;
+        }
+
+        private static string ReadOptionalLayerString(
+            JObject owner,
+            string fieldName,
+            string pointer)
+        {
+            JToken token = owner[fieldName];
+            if (token == null || token.Type == JTokenType.Null)
+                return string.Empty;
+            if (token.Type != JTokenType.String)
+            {
+                throw new FormatException(
+                    $"Lottie layer '{DisplayPointer(pointer)}' has a non-string {fieldName} value.");
+            }
+            return token.Value<string>() ?? string.Empty;
+        }
+
         private static bool IsSeparatedPosition(JObject position)
         {
             JToken separated = position["s"];
@@ -1521,6 +1704,7 @@ namespace BabyCheese.Lottie.Editor
             internal readonly string Id;
             internal readonly List<LayerPlan> Layers = new List<LayerPlan>();
             internal int FirstLayer;
+            internal RenderPath RenderPath;
             internal StringReference JsonPointerString;
             internal StringReference IdString;
 
@@ -1540,11 +1724,25 @@ namespace BabyCheese.Lottie.Editor
             internal readonly int LayerType;
             internal readonly string JsonPointer;
             internal readonly string Name;
+            internal readonly float InFrame;
+            internal readonly float OutFrame;
+            internal readonly float StartFrame;
+            internal readonly float Stretch;
+            internal readonly int BlendMode;
+            internal readonly int TrackMatteType;
+            internal readonly int TrackMatteProviderType;
+            internal readonly string ReferencedAssetId;
             internal readonly List<PropertyPlan> Properties = new List<PropertyPlan>();
             internal int CompositionIndex;
             internal int FirstProperty;
+            internal int ParentLayerIndex = -1;
+            internal int MatteProviderLayerIndex = -1;
+            internal int MatteConsumerLayerIndex = -1;
+            internal int ReferencedCompositionIndex = -1;
+            internal RenderPath RenderPath;
             internal StringReference JsonPointerString;
             internal StringReference NameString;
+            internal StringReference ReferencedAssetIdString;
 
             internal LayerPlan(
                 int sourceArrayIndex,
@@ -1552,7 +1750,15 @@ namespace BabyCheese.Lottie.Editor
                 int parentLayerId,
                 int layerType,
                 string jsonPointer,
-                string name)
+                string name,
+                float inFrame,
+                float outFrame,
+                float startFrame,
+                float stretch,
+                int blendMode,
+                int trackMatteType,
+                int trackMatteProviderType,
+                string referencedAssetId)
             {
                 SourceArrayIndex = sourceArrayIndex;
                 LayerId = layerId;
@@ -1560,6 +1766,14 @@ namespace BabyCheese.Lottie.Editor
                 LayerType = layerType;
                 JsonPointer = jsonPointer;
                 Name = name;
+                InFrame = inFrame;
+                OutFrame = outFrame;
+                StartFrame = startFrame;
+                Stretch = stretch;
+                BlendMode = blendMode;
+                TrackMatteType = trackMatteType;
+                TrackMatteProviderType = trackMatteProviderType;
+                ReferencedAssetId = referencedAssetId;
             }
         }
 

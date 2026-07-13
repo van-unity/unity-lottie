@@ -14,11 +14,15 @@ namespace BabyCheese.Lottie.Editor
     internal static class LottieSyntheticGlyphWriter
     {
         private const int NormalizedFontSize = 100;
-        private const int MaximumSingleByteTokens = 124;
+        private const uint FirstPrivateUse = 0xE000u;
+        private const uint LastBmpPrivateUse = 0xF8FFu;
+        private const uint FirstSupplementaryPrivateUse = 0xF0000u;
+        private const uint LastSupplementaryPrivateUse = 0x10FFFDu;
 
         internal static bool TryRewrite(
             LayerSource layer,
             IReadOnlyList<BakedDocument> documents,
+            ReadOnlySpan<LottieTextAnimatorPlan> animators,
             JArray fontList,
             JArray globalCharacters,
             out string diagnostic)
@@ -37,6 +41,7 @@ namespace BabyCheese.Lottie.Editor
             var tokenKeys = new Dictionary<string, GlyphKey>(StringComparer.Ordinal);
             var pendingGlyphs = new List<JObject>();
             var rewrittenText = new string[documents.Count];
+            uint nextToken = FirstPrivateUse;
             for (var documentIndex = 0; documentIndex < documents.Count; documentIndex++)
             {
                 BakedDocument document = documents[documentIndex];
@@ -47,12 +52,26 @@ namespace BabyCheese.Lottie.Editor
                         $"Document frame {document.Source.Frame} has no shaped glyph runs.";
                     return false;
                 }
+                var selectorRuns = new LottieShapedRun[document.Runs.Length];
+                for (var runIndex = 0; runIndex < document.Runs.Length; runIndex++)
+                    selectorRuns[runIndex] = document.Runs[runIndex].Run;
+                if (!LottieTextLayout.TryValidateSyntheticSelectorSemantics(
+                        document.Source.Text,
+                        selectorRuns,
+                        animators,
+                        out diagnostic))
+                {
+                    diagnostic =
+                        $"Document frame {document.Source.Frame}: {diagnostic}";
+                    return false;
+                }
                 if (!TryBuildDocumentText(
                         document,
                         syntheticFamily,
                         tokens,
                         tokenKeys,
                         pendingGlyphs,
+                        ref nextToken,
                         out rewrittenText[documentIndex],
                         out diagnostic))
                 {
@@ -86,6 +105,7 @@ namespace BabyCheese.Lottie.Editor
             Dictionary<GlyphKey, string> tokens,
             Dictionary<string, GlyphKey> tokenKeys,
             List<JObject> pendingGlyphs,
+            ref uint nextToken,
             out string text,
             out string diagnostic)
         {
@@ -129,17 +149,27 @@ namespace BabyCheese.Lottie.Editor
                             pixelSize,
                             glyph.XAdvance * normalization,
                             glyph.XOffset * normalization,
-                            glyph.YOffset * normalization);
+                            glyph.YOffset * normalization,
+                            codepoint == 0x20u);
                         if (!tokens.TryGetValue(key, out string token))
                         {
-                            token = SelectToken(codepoint, key, tokenKeys);
+                            if (codepoint == 0x20u &&
+                                tokenKeys.TryGetValue(" ", out GlyphKey existingSpace) &&
+                                !existingSpace.Equals(key))
+                            {
+                                diagnostic =
+                                    "The layer shapes literal spaces with incompatible font or " +
+                                    "metric instances. ThorVG character/word selectors require one " +
+                                    "stable literal-space glyph per synthetic layer.";
+                                text = string.Empty;
+                                return false;
+                            }
+                            token = SelectToken(codepoint, tokenKeys, ref nextToken);
                             if (token == null)
                             {
                                 diagnostic =
-                                    $"The layer needs more than {MaximumSingleByteTokens} unique " +
-                                    "shaped glyph instances. ThorVG counts UTF-8 bytes for range " +
-                                    "selectors, so a multi-byte synthetic token would corrupt " +
-                                    "per-character animator semantics.";
+                                    "The layer exceeds the Unicode private-use token space for " +
+                                    "unique shaped glyph instances.";
                                 text = string.Empty;
                                 return false;
                             }
@@ -171,20 +201,16 @@ namespace BabyCheese.Lottie.Editor
 
         private static string SelectToken(
             uint sourceCodepoint,
-            in GlyphKey key,
-            Dictionary<string, GlyphKey> used)
+            Dictionary<string, GlyphKey> used,
+            ref uint nextToken)
         {
             if (sourceCodepoint == 0x20u)
+                return " ";
+            while (nextToken <= LastSupplementaryPrivateUse)
             {
-                const string space = " ";
-                if (!used.TryGetValue(space, out GlyphKey existing) || existing.Equals(key))
-                    return space;
-            }
-            for (var value = 1; value <= 127; value++)
-            {
-                if (value == 3 || value == 13 || value == 32)
-                    continue;
-                string candidate = new string((char)value, 1);
+                if (nextToken > LastBmpPrivateUse && nextToken < FirstSupplementaryPrivateUse)
+                    nextToken = FirstSupplementaryPrivateUse;
+                string candidate = char.ConvertFromUtf32(checked((int)nextToken++));
                 if (!used.ContainsKey(candidate))
                     return candidate;
             }
@@ -201,6 +227,17 @@ namespace BabyCheese.Lottie.Editor
             out string diagnostic)
         {
             json = null;
+            float normalization = (float)NormalizedFontSize / pixelSize;
+            if (!TryValidateFiniteShapedMetrics(
+                    glyph.XAdvance,
+                    glyph.XOffset,
+                    glyph.YOffset,
+                    normalization,
+                    out diagnostic))
+            {
+                diagnostic = $"Font '{font.Id}' glyph {glyph.GlyphId}: {diagnostic}";
+                return false;
+            }
             if (!font.Native.TryGetOutline(
                     glyph.GlyphId,
                     pixelSize,
@@ -215,7 +252,7 @@ namespace BabyCheese.Lottie.Editor
                     commands,
                     glyph.XOffset,
                     glyph.YOffset,
-                    (float)NormalizedFontSize / pixelSize,
+                    normalization,
                     out JArray paths,
                     out diagnostic))
             {
@@ -237,13 +274,31 @@ namespace BabyCheese.Lottie.Editor
                 ["ch"] = token,
                 ["size"] = NormalizedFontSize,
                 ["style"] = "Regular",
-                ["w"] = Math.Abs(glyph.XAdvance * NormalizedFontSize / pixelSize),
+                ["w"] = Math.Abs(glyph.XAdvance * normalization),
                 ["fFamily"] = family,
                 ["data"] = new JObject
                 {
                     ["shapes"] = shapes
                 }
             };
+            return true;
+        }
+
+        internal static bool TryValidateFiniteShapedMetrics(
+            float xAdvance,
+            float xOffset,
+            float yOffset,
+            float scale,
+            out string diagnostic)
+        {
+            if (!IsFinite(xAdvance) || !IsFinite(xOffset) || !IsFinite(yOffset) ||
+                !IsFinite(scale) || !IsFinite(xAdvance * scale) ||
+                !IsFinite(xOffset * scale) || !IsFinite(yOffset * scale))
+            {
+                diagnostic = "HarfBuzz produced a non-finite glyph advance or offset.";
+                return false;
+            }
+            diagnostic = string.Empty;
             return true;
         }
 
@@ -257,79 +312,88 @@ namespace BabyCheese.Lottie.Editor
         {
             paths = new JArray();
             diagnostic = string.Empty;
-            Contour contour = null;
-            for (var index = 0; index < commands.Length; index++)
+            try
             {
-                LottieGlyphOutlineCommand command = commands[index];
-                switch (command.Verb)
+                Contour contour = null;
+                for (var index = 0; index < commands.Length; index++)
                 {
-                    case LottieOutlineVerb.MoveTo:
-                        if (contour != null && contour.Vertices.Count != 0)
+                    LottieGlyphOutlineCommand command = commands[index];
+                    switch (command.Verb)
+                    {
+                        case LottieOutlineVerb.MoveTo:
+                            if (contour != null && contour.Vertices.Count != 0)
+                                AddContour(paths, contour);
+                            contour = new Contour(Transform(
+                                command.X1,
+                                command.Y1,
+                                xOffset,
+                                yOffset,
+                                scale));
+                            break;
+                        case LottieOutlineVerb.LineTo:
+                            if (contour == null)
+                            {
+                                diagnostic = "An outline line appears before its move command.";
+                                paths = new JArray();
+                                return false;
+                            }
+                            contour.AddLine(Transform(
+                                command.X1,
+                                command.Y1,
+                                xOffset,
+                                yOffset,
+                                scale));
+                            break;
+                        case LottieOutlineVerb.QuadraticTo:
+                            if (contour == null)
+                            {
+                                diagnostic = "An outline quadratic curve appears before its move command.";
+                                paths = new JArray();
+                                return false;
+                            }
+                            contour.AddQuadratic(
+                                Transform(command.X1, command.Y1, xOffset, yOffset, scale),
+                                Transform(command.X2, command.Y2, xOffset, yOffset, scale));
+                            break;
+                        case LottieOutlineVerb.CubicTo:
+                            if (contour == null)
+                            {
+                                diagnostic = "An outline cubic curve appears before its move command.";
+                                paths = new JArray();
+                                return false;
+                            }
+                            contour.AddCubic(
+                                Transform(command.X1, command.Y1, xOffset, yOffset, scale),
+                                Transform(command.X2, command.Y2, xOffset, yOffset, scale),
+                                Transform(command.X3, command.Y3, xOffset, yOffset, scale));
+                            break;
+                        case LottieOutlineVerb.Close:
+                            if (contour == null)
+                            {
+                                diagnostic = "An outline close appears before its move command.";
+                                paths = new JArray();
+                                return false;
+                            }
+                            contour.Closed = true;
                             AddContour(paths, contour);
-                        contour = new Contour(Transform(
-                            command.X1,
-                            command.Y1,
-                            xOffset,
-                            yOffset,
-                            scale));
-                        break;
-                    case LottieOutlineVerb.LineTo:
-                        if (contour == null)
-                        {
-                            diagnostic = "An outline line appears before its move command.";
+                            contour = null;
+                            break;
+                        default:
+                            diagnostic = $"Unsupported outline verb {(byte)command.Verb}.";
                             paths = new JArray();
                             return false;
-                        }
-                        contour.AddLine(Transform(
-                            command.X1,
-                            command.Y1,
-                            xOffset,
-                            yOffset,
-                            scale));
-                        break;
-                    case LottieOutlineVerb.QuadraticTo:
-                        if (contour == null)
-                        {
-                            diagnostic = "An outline quadratic curve appears before its move command.";
-                            paths = new JArray();
-                            return false;
-                        }
-                        contour.AddQuadratic(
-                            Transform(command.X1, command.Y1, xOffset, yOffset, scale),
-                            Transform(command.X2, command.Y2, xOffset, yOffset, scale));
-                        break;
-                    case LottieOutlineVerb.CubicTo:
-                        if (contour == null)
-                        {
-                            diagnostic = "An outline cubic curve appears before its move command.";
-                            paths = new JArray();
-                            return false;
-                        }
-                        contour.AddCubic(
-                            Transform(command.X1, command.Y1, xOffset, yOffset, scale),
-                            Transform(command.X2, command.Y2, xOffset, yOffset, scale),
-                            Transform(command.X3, command.Y3, xOffset, yOffset, scale));
-                        break;
-                    case LottieOutlineVerb.Close:
-                        if (contour == null)
-                        {
-                            diagnostic = "An outline close appears before its move command.";
-                            paths = new JArray();
-                            return false;
-                        }
-                        contour.Closed = true;
-                        AddContour(paths, contour);
-                        contour = null;
-                        break;
-                    default:
-                        diagnostic = $"Unsupported outline verb {(byte)command.Verb}.";
-                        paths = new JArray();
-                        return false;
+                    }
                 }
+                if (contour != null && contour.Vertices.Count != 0)
+                    AddContour(paths, contour);
+                return true;
             }
-            if (contour != null && contour.Vertices.Count != 0)
-                AddContour(paths, contour);
-            return true;
+            catch (InvalidOperationException exception)
+            {
+                paths = new JArray();
+                diagnostic = exception.Message;
+                return false;
+            }
         }
 
         private static Vector2 Transform(
@@ -339,9 +403,45 @@ namespace BabyCheese.Lottie.Editor
             float yOffset,
             float scale)
         {
-            return new Vector2(
+            if (!TryTransformFiniteOutlineCoordinate(
+                    x,
+                    y,
+                    xOffset,
+                    yOffset,
+                    scale,
+                    out Vector2 transformed,
+                    out string diagnostic))
+                throw new InvalidOperationException(diagnostic);
+            return transformed;
+        }
+
+        internal static bool TryTransformFiniteOutlineCoordinate(
+            float x,
+            float y,
+            float xOffset,
+            float yOffset,
+            float scale,
+            out Vector2 transformed,
+            out string diagnostic)
+        {
+            transformed = new Vector2(
                 (x + xOffset) * scale,
                 -(y + yOffset) * scale);
+            if (!IsFinite(x) || !IsFinite(y) || !IsFinite(xOffset) ||
+                !IsFinite(yOffset) || !IsFinite(scale) ||
+                !IsFinite(transformed.x) || !IsFinite(transformed.y))
+            {
+                transformed = Vector2.zero;
+                diagnostic = "FreeType produced a non-finite glyph coordinate.";
+                return false;
+            }
+            diagnostic = string.Empty;
+            return true;
+        }
+
+        private static bool IsFinite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
         }
 
         private static void AddContour(JArray paths, Contour contour)
@@ -449,6 +549,7 @@ namespace BabyCheese.Lottie.Editor
             private readonly float advance;
             private readonly float xOffset;
             private readonly float yOffset;
+            private readonly bool selectorSpace;
 
             internal GlyphKey(
                 ResolvedFont font,
@@ -456,7 +557,8 @@ namespace BabyCheese.Lottie.Editor
                 int pixelSize,
                 float advance,
                 float xOffset,
-                float yOffset)
+                float yOffset,
+                bool selectorSpace)
             {
                 this.font = font;
                 this.glyphId = glyphId;
@@ -464,6 +566,7 @@ namespace BabyCheese.Lottie.Editor
                 this.advance = advance;
                 this.xOffset = xOffset;
                 this.yOffset = yOffset;
+                this.selectorSpace = selectorSpace;
             }
 
             public bool Equals(GlyphKey other)
@@ -473,7 +576,8 @@ namespace BabyCheese.Lottie.Editor
                        pixelSize == other.pixelSize &&
                        advance.Equals(other.advance) &&
                        xOffset.Equals(other.xOffset) &&
-                       yOffset.Equals(other.yOffset);
+                       yOffset.Equals(other.yOffset) &&
+                       selectorSpace == other.selectorSpace;
             }
 
             public override bool Equals(object obj)
@@ -491,6 +595,7 @@ namespace BabyCheese.Lottie.Editor
                     hash = hash * 397 ^ advance.GetHashCode();
                     hash = hash * 397 ^ xOffset.GetHashCode();
                     hash = hash * 397 ^ yOffset.GetHashCode();
+                    hash = hash * 397 ^ selectorSpace.GetHashCode();
                     return hash;
                 }
             }

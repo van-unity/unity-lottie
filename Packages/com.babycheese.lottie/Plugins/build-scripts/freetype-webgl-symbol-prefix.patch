@@ -1,0 +1,15 @@
+diff --git a/src/base/ftcalc.c b/src/base/ftcalc.c
+index 18af55148..e49d65380 100644
+--- a/src/base/ftcalc.c
++++ b/src/base/ftcalc.c
+@@ -41,6 +41,10 @@
+ #  undef FT_MulFix
+ #endif
+ 
++#ifdef BABYCHEESE_LOTTIE_FREETYPE_PREFIX
++#  define FT_MulFix  bc_lottie_text_private_FT_MulFix
++#endif
++
+ 
+   /**************************************************************************
+    *

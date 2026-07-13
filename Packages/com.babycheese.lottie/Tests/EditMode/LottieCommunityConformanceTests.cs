@@ -12,6 +12,8 @@ namespace BabyCheese.Lottie.Tests
     {
         private const string FixtureRoot =
             "Packages/com.babycheese.lottie/Tests/Fixtures/Community";
+        private const string AirbnbFixtureRoot =
+            "Packages/com.babycheese.lottie/Tests/Fixtures/AirbnbSnapshots";
 
         [TestCase(
             "rectangle.json",
@@ -22,6 +24,12 @@ namespace BabyCheese.Lottie.Tests
         [TestCase(
             "shape.json",
             "14289e5c0c3b0dca4e28141f27b93c4056272c6d3bc9e86959ded78d854c5964")]
+        [TestCase(
+            "bm_complex.json",
+            "3f894c64cd2e0a752403627cc0f1d4d8c599dd63edd844e12fb994c43a9dc699")]
+        [TestCase(
+            "bodymovin.json",
+            "be23357f779669769d051e312f1cb52a440d194d2a31ff437a4f07a9caefeb34")]
         [TestCase(
             "precomp.json",
             "49a24c870ba3c135396a1f1acd71c3c96381de9c39d0b90c67ae9251ef582f31")]
@@ -48,9 +56,109 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(actualSha256, Is.EqualTo(expectedSha256));
         }
 
+        [TestCase(
+            "Masks.json",
+            "4f8ee63ffdcfdfcaf8d9e87ec9f25a950bf8237ec1fa740177ad51341c373862")]
+        [TestCase(
+            "TrackMattes.json",
+            "750881ce1ff1ab151064f270c008853361b24b600ac07a4a3365425575d13aaf")]
+        [TestCase(
+            "LayerBlend_1.json",
+            "7b5787571b2fb1fb707733edc018e746f7b4842a122f2f5e3b3928168b7bfcea")]
+        [TestCase(
+            "LayerBlend_2.json",
+            "1801cea6091a3af4bffdb5aac2982c5c7fdf0ba3f6340972ece5a1e604c70f04")]
+        [TestCase(
+            "Repeater.json",
+            "6c86f9b0e174a7d64cccfab839c36ace8581bc81da4d391b8266fa3a5b748b00")]
+        [TestCase(
+            "Text.json",
+            "907e91f769239e1589fa2326e9bd395a80fda2b3d0c406827f20dd3cf4757d76")]
+        [TestCase(
+            "StaticShadow.json",
+            "8cd2bc69a286dd47d1715e6a2edf34962d941b956f3acf63c4b6c4bde8f16f97")]
+        [TestCase(
+            "FillBlur.json",
+            "f0d1b342c9c15bba2dec3e3da9017899567797a461c3f02d05aee551ebb72a27")]
+        [TestCase(
+            "LICENSE",
+            "c5accbbd8546e94c34aed24afe689a617627d18eed5a6c48277e48db57c23851")]
+        public void AirbnbSnapshotsRemainByteForBytePinnedToTheOfficialCommit(
+            string relativePath,
+            string expectedSha256)
+        {
+            byte[] bytes = File.ReadAllBytes(Path.Combine(AirbnbFixtureRoot, relativePath));
+
+            using var sha256 = SHA256.Create();
+            string actualSha256 = BitConverter.ToString(sha256.ComputeHash(bytes))
+                .Replace("-", string.Empty)
+                .ToLowerInvariant();
+
+            Assert.That(actualSha256, Is.EqualTo(expectedSha256));
+        }
+
+        [TestCase("Masks.json")]
+        [TestCase("TrackMattes.json")]
+        [TestCase("LayerBlend_1.json")]
+        [TestCase("LayerBlend_2.json")]
+        [TestCase("Repeater.json")]
+        [TestCase("Text.json")]
+        [TestCase("StaticShadow.json")]
+        [TestCase("FillBlur.json")]
+        public void AirbnbSnapshotsDecodeDeterministically(string fixtureName)
+        {
+            byte[] bytes = File.ReadAllBytes(Path.Combine(AirbnbFixtureRoot, fixtureName));
+
+            LottieContainerContent first = LottieContainer.Read(".json", bytes);
+            LottieContainerContent second = LottieContainer.Read("json", bytes);
+
+            Assert.That(first.Animations.Count, Is.EqualTo(1));
+            Assert.That(second.Animations.Count, Is.EqualTo(1));
+            CollectionAssert.AreEqual(bytes, first.Animations[0].JsonUtf8);
+            CollectionAssert.AreEqual(
+                first.Animations[0].JsonUtf8,
+                second.Animations[0].JsonUtf8);
+        }
+
+        [TestCase("Masks.json", LottieFeature.Masks)]
+        [TestCase("TrackMattes.json", LottieFeature.TrackMattes)]
+        [TestCase("LayerBlend_1.json", LottieFeature.BlendModes)]
+        [TestCase("LayerBlend_2.json", LottieFeature.BlendModes)]
+        [TestCase("Repeater.json", LottieFeature.Repeaters)]
+        [TestCase("Text.json", LottieFeature.Text)]
+        [TestCase("StaticShadow.json", LottieFeature.Effects)]
+        [TestCase("FillBlur.json", LottieFeature.Effects)]
+        public void AirbnbSnapshotsRouteEveryParityCategoryToNative(
+            string fixtureName,
+            LottieFeature expectedFeature)
+        {
+            byte[] bytes = File.ReadAllBytes(Path.Combine(AirbnbFixtureRoot, fixtureName));
+
+            LottieCapabilityResult result = LottieCapabilityAnalysis.AnalyzeJson(bytes);
+
+            Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(result.Features & expectedFeature, Is.EqualTo(expectedFeature));
+            bool foundRoute = false;
+            ReadOnlySpan<LottieLayerRoute> routes = result.LayerRoutes;
+            for (var index = 0; index < routes.Length; index++)
+            {
+                if ((routes[index].Features & expectedFeature) != expectedFeature ||
+                    routes[index].RenderPath != RenderPath.Native)
+                {
+                    continue;
+                }
+                foundRoute = true;
+                break;
+            }
+            Assert.That(foundRoute, Is.True,
+                $"No layer route retained {expectedFeature} for '{fixtureName}'.");
+        }
+
         [TestCase("rectangle.json")]
         [TestCase("rectangleAnimated.json")]
         [TestCase("shape.json")]
+        [TestCase("bm_complex.json")]
+        [TestCase("bodymovin.json")]
         [TestCase("precomp.json")]
         [TestCase("image.json")]
         public void JsonContainerDecodeIsDeterministicAndPreservesOfficialBytes(

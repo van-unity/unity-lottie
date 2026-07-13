@@ -43,6 +43,7 @@ readonly OUTPUT_ROOT="$PLUGINS_ROOT/Android"
 [[ -x "$LLVM_AR" && -x "$LLVM_STRIP" ]] || die "Unity NDK LLVM archive/strip tools are incomplete under $NDK_TOOLCHAIN"
 
 reset_build_directory "$PLATFORM_BUILD_ROOT"
+prepare_thorvg_source "$PLATFORM_BUILD_ROOT/thorvg-source"
 mkdir -p -- "$OUTPUT_ROOT"
 
 rewrite_needed_family() {

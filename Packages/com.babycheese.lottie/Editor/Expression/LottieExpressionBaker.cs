@@ -267,15 +267,12 @@ namespace BabyCheese.Lottie.Editor
         private const long MaximumEvaluationMemory = 16L * 1024L * 1024L;
         private const int CanonicalDecimalPlaces = 7;
 
-        // This checkpoint intentionally exposes a custom deterministic import form,
-        // wiggle(seed[, amplitude]). It is a coherent seeded approximation, not a claim
-        // of numeric parity with After Effects' wiggle(freq, amp, ...) implementation.
         private const string EvaluationPrelude = @"
 'use strict';
 var value = JSON.parse(__valueJson);
 var __links = JSON.parse(__linksJson);
-var __loopInValue = JSON.parse(__loopInJson);
-var __loopOutValue = JSON.parse(__loopOutJson);
+var __loopValues = JSON.parse(__loopValuesJson);
+var __wiggleSeedOffset = 0;
 function link(key) {
     var id = typeof key === 'number'
         ? 'i:' + String(Math.trunc(key))
@@ -284,42 +281,79 @@ function link(key) {
         throw new Error('Expression link was not resolved by the baker.');
     return __links[id];
 }
-function loopIn(mode) { return __loopInValue; }
-function loopOut(mode) { return __loopOutValue; }
+function __loopValue(direction, mode, keyframes) {
+    mode = mode === undefined ? 'cycle' : String(mode).toLowerCase();
+    keyframes = keyframes === undefined ? 0 : Math.trunc(keyframes);
+    var key = direction + '|' + mode + '|' + String(keyframes);
+    if (!Object.prototype.hasOwnProperty.call(__loopValues, key))
+        throw new Error('Loop arguments were not resolved by the baker.');
+    return __loopValues[key];
+}
+function loopIn(mode, keyframes) { return __loopValue('in', mode, keyframes); }
+function loopOut(mode, keyframes) { return __loopValue('out', mode, keyframes); }
+function seedRandom(offset, timeless) {
+    if (typeof offset !== 'number' || !Number.isFinite(offset))
+        throw new TypeError('seedRandom offset must be a finite number.');
+    if (timeless !== undefined && typeof timeless !== 'boolean')
+        throw new TypeError('seedRandom timeless must be a boolean.');
+    __wiggleSeedOffset = offset;
+}
 function __mix32(value) {
     value = Math.imul(value ^ (value >>> 16), 0x45d9f3b);
     value = Math.imul(value ^ (value >>> 16), 0x45d9f3b);
     return (value ^ (value >>> 16)) >>> 0;
 }
-function __latticeNoise(seed, channel, lattice) {
-    var mixed = (__noiseBase ^ (seed | 0) ^ Math.imul(channel + 1, 0x9e3779b1) ^
+function __latticeNoise(channel, octave, lattice) {
+    var seed = Math.floor(__wiggleSeedOffset * 65536.0);
+    var mixed = (__noiseBase ^ Math.imul(seed | 0, 0x27d4eb2d) ^
+        Math.imul(channel + 1, 0x9e3779b1) ^ Math.imul(octave + 1, 0x165667b1) ^
         Math.imul(lattice | 0, 0x85ebca6b)) | 0;
     return __mix32(mixed) / 2147483647.5 - 1.0;
 }
-function __smoothNoise(seed, channel) {
-    var position = frame / 6.0;
+function __smoothNoise(channel, octave, position) {
     var left = Math.floor(position);
     var amount = position - left;
-    amount = amount * amount * (3.0 - 2.0 * amount);
-    var a = __latticeNoise(seed, channel, left);
-    var b = __latticeNoise(seed, channel, left + 1);
+    amount = amount * amount * amount * (amount * (amount * 6.0 - 15.0) + 10.0);
+    var a = __latticeNoise(channel, octave, left);
+    var b = __latticeNoise(channel, octave, left + 1);
     return a + (b - a) * amount;
 }
-function wiggle(seed, amplitude) {
-    if (typeof seed !== 'number' || !Number.isFinite(seed))
-        throw new TypeError('wiggle seed must be a finite number.');
-    if (amplitude === undefined)
-        amplitude = 1.0;
+function __wiggleAmount(channel, frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) {
+    var amount = 0.0;
+    for (var octave = 0; octave < octaves; octave++) {
+        amount += __smoothNoise(channel, octave, sampleTime * frequency) * amplitude;
+        frequency *= 2.0;
+        amplitude *= amplitudeMultiplier;
+    }
+    return amount;
+}
+function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) {
+    if (typeof frequency !== 'number' || !Number.isFinite(frequency) || frequency < 0.0)
+        throw new TypeError('wiggle frequency must be a finite non-negative number.');
     if (typeof amplitude !== 'number' || !Number.isFinite(amplitude))
         throw new TypeError('wiggle amplitude must be a finite number.');
+    if (octaves === undefined)
+        octaves = 1;
+    if (typeof octaves !== 'number' || !Number.isFinite(octaves) ||
+        Math.trunc(octaves) !== octaves || octaves < 1 || octaves > 8)
+        throw new TypeError('wiggle octaves must be an integer from 1 through 8.');
+    if (amplitudeMultiplier === undefined)
+        amplitudeMultiplier = 0.5;
+    if (typeof amplitudeMultiplier !== 'number' || !Number.isFinite(amplitudeMultiplier))
+        throw new TypeError('wiggle amplitude multiplier must be a finite number.');
+    if (sampleTime === undefined)
+        sampleTime = time;
+    if (typeof sampleTime !== 'number' || !Number.isFinite(sampleTime))
+        throw new TypeError('wiggle sample time must be a finite number.');
     if (typeof value === 'number')
-        return value + __smoothNoise(seed, 0) * amplitude;
+        return value + __wiggleAmount(0, frequency, amplitude, octaves, amplitudeMultiplier, sampleTime);
     if (Array.isArray(value)) {
         var result = new Array(value.length);
         for (var i = 0; i < value.length; i++) {
             if (typeof value[i] !== 'number')
                 throw new TypeError('wiggle only supports numeric values.');
-            result[i] = value[i] + __smoothNoise(seed, i) * amplitude;
+            result[i] = value[i] + __wiggleAmount(
+                i, frequency, amplitude, octaves, amplitudeMultiplier, sampleTime);
         }
         return result;
     }
@@ -332,7 +366,7 @@ function wiggle(seed, amplitude) {
 
         private static readonly HashSet<string> AllowedGlobals = new HashSet<string>(StringComparer.Ordinal)
         {
-            "time", "frame", "value", "Math", "wiggle", "loopIn", "loopOut", "link",
+            "time", "frame", "value", "Math", "wiggle", "seedRandom", "loopIn", "loopOut", "link",
             "undefined"
         };
 
@@ -345,7 +379,7 @@ function wiggle(seed, amplitude) {
 
         private static readonly HashSet<string> UnsupportedGlobals = new HashSet<string>(StringComparer.Ordinal)
         {
-            "Date", "performance", "Intl", "Temporal", "random", "seedRandom", "eval",
+            "Date", "performance", "Intl", "Temporal", "random", "eval",
             "Function", "Promise", "fetch", "XMLHttpRequest", "WebAssembly", "Atomics",
             "SharedArrayBuffer", "require", "console"
         };
@@ -547,6 +581,33 @@ function wiggle(seed, amplitude) {
                 declaredNames.Add(identifier.Name);
             }
 
+            if (!TryRewriteAePropertyReferences(
+                    record,
+                    script,
+                    declaredNames,
+                    out string evaluationExpression))
+            {
+                return;
+            }
+            record.EvaluationExpression = evaluationExpression;
+            if (!string.Equals(evaluationExpression, record.Expression, StringComparison.Ordinal))
+            {
+                try
+                {
+                    script = new Parser().ParseScript(evaluationExpression, record.Path, true);
+                }
+                catch (ParseErrorException exception)
+                {
+                    Bind(
+                        record,
+                        LottieExpressionDiagnosticCode.UnsupportedSyntax,
+                        $"Resolved expression syntax error at line {exception.LineNumber.ToString(CultureInfo.InvariantCulture)}, " +
+                        $"column {exception.Column.ToString(CultureInfo.InvariantCulture)}: {exception.Description}",
+                        null);
+                    return;
+                }
+            }
+
             ValidateNode(record, script, null, declaredNames);
             if (record.State == ExpressionState.Pending &&
                 !TryReadNumericToken(fallback, out _, out _))
@@ -563,7 +624,7 @@ function wiggle(seed, amplitude) {
             try
             {
                 record.PreparedExpression = Engine.PrepareScript(
-                    record.Expression,
+                    record.EvaluationExpression,
                     record.Path,
                     true);
             }
@@ -575,6 +636,404 @@ function wiggle(seed, amplitude) {
                     $"Expression preparation failed: {SingleLine(exception.Message)}",
                     null);
             }
+        }
+
+        private bool TryRewriteAePropertyReferences(
+            ExpressionRecord record,
+            Script script,
+            HashSet<string> declaredNames,
+            out string rewritten)
+        {
+            rewritten = record.Expression;
+            var candidates = new List<(int Start, int End, string Path)>();
+            foreach (Node node in script.DescendantNodesAndSelf())
+            {
+                if (node is not MemberExpression member)
+                    continue;
+                if (TryResolveAeLayerProperty(
+                        record,
+                        member,
+                        declaredNames,
+                        out PropertyNode target,
+                        out bool recognized,
+                        out string error))
+                {
+                    candidates.Add((member.Start, member.End, target.Path));
+                    continue;
+                }
+                if (!recognized)
+                    continue;
+
+                Bind(
+                    record,
+                    LottieExpressionDiagnosticCode.InvalidLink,
+                    error,
+                    null);
+                return false;
+            }
+
+            if (candidates.Count == 0)
+                return true;
+
+            candidates.Sort((left, right) =>
+            {
+                int start = left.Start.CompareTo(right.Start);
+                return start != 0 ? start : right.End.CompareTo(left.End);
+            });
+            var selected = new List<(int Start, int End, string Path)>();
+            for (var index = 0; index < candidates.Count; index++)
+            {
+                var candidate = candidates[index];
+                var contained = false;
+                for (var selectedIndex = 0; selectedIndex < selected.Count; selectedIndex++)
+                {
+                    var existing = selected[selectedIndex];
+                    if (candidate.Start >= existing.Start && candidate.End <= existing.End)
+                    {
+                        contained = true;
+                        break;
+                    }
+                }
+                if (!contained)
+                    selected.Add(candidate);
+            }
+
+            selected.Sort((left, right) => right.Start.CompareTo(left.Start));
+            for (var index = 0; index < selected.Count; index++)
+            {
+                var replacement = selected[index];
+                string link = "link(" + JsonConvert.ToString(replacement.Path) + ")";
+                rewritten = rewritten.Remove(
+                        replacement.Start,
+                        replacement.End - replacement.Start)
+                    .Insert(replacement.Start, link);
+            }
+            return true;
+        }
+
+        private bool TryResolveAeLayerProperty(
+            ExpressionRecord record,
+            MemberExpression member,
+            HashSet<string> declaredNames,
+            out PropertyNode target,
+            out bool recognized,
+            out string error)
+        {
+            target = null;
+            recognized = false;
+            error = string.Empty;
+            if (member.Computed || member.Property is not Identifier propertyIdentifier)
+                return false;
+
+            MemberExpression propertyMember = member;
+            string propertyName = propertyIdentifier.Name;
+            if (propertyName == "value" && member.Object is MemberExpression valueMember &&
+                !valueMember.Computed && valueMember.Property is Identifier valueProperty)
+            {
+                propertyMember = valueMember;
+                propertyName = valueProperty.Name;
+            }
+
+            Expression layerExpression;
+            if (propertyMember.Object is MemberExpression transformMember &&
+                !transformMember.Computed &&
+                transformMember.Property is Identifier { Name: "transform" })
+            {
+                layerExpression = transformMember.Object;
+            }
+            else if (propertyMember.Object is Identifier { Name: "transform" })
+            {
+                layerExpression = null;
+            }
+            else
+            {
+                return false;
+            }
+
+            if (IsShadowedLayerExpression(layerExpression, declaredNames))
+                return false;
+
+            if (!TryMapTransformProperty(propertyName, out string field, out bool separatedDimension))
+                return false;
+            recognized = true;
+
+            if (!TryGetContainingLayer(
+                    record.Path,
+                    out string compositionPath,
+                    out string currentLayerPath,
+                    out JArray layers,
+                    out JObject currentLayer))
+            {
+                error = $"Expression property '{record.Path}' is not contained in a Lottie layer.";
+                return false;
+            }
+            if (!TryResolveLayerExpression(
+                    layerExpression,
+                    compositionPath,
+                    currentLayerPath,
+                    layers,
+                    currentLayer,
+                    out string layerPath,
+                    out JObject layer,
+                    out error))
+            {
+                return false;
+            }
+
+            if (layer["ks"] is not JObject transform)
+            {
+                error = $"Layer '{ReadLayerName(layer)}' has no transform object.";
+                return false;
+            }
+            if (field == "r" && transform[field] == null && transform["rz"] != null)
+                field = "rz";
+
+            string propertyPath;
+            JToken propertyToken;
+            if (separatedDimension)
+            {
+                if (transform["p"] is not JObject position || position.Value<bool?>("s") != true)
+                {
+                    error = $"Layer '{ReadLayerName(layer)}' does not use separated position dimensions.";
+                    return false;
+                }
+                propertyToken = position[field];
+                propertyPath = layerPath + "/ks/p/" + field;
+            }
+            else
+            {
+                propertyToken = transform[field];
+                propertyPath = layerPath + "/ks/" + field;
+                if (field == "p" && propertyToken is JObject position && position.Value<bool?>("s") == true)
+                {
+                    error = $"Layer '{ReadLayerName(layer)}' uses separated position dimensions; " +
+                        "reference xPosition, yPosition, or zPosition explicitly.";
+                    return false;
+                }
+            }
+
+            if (propertyToken is not JObject ||
+                !propertiesByPath.TryGetValue(propertyPath, out target))
+            {
+                error = $"Layer '{ReadLayerName(layer)}' has no transform property '{propertyName}'.";
+                return false;
+            }
+            return true;
+        }
+
+        private static bool IsShadowedLayerExpression(
+            Expression layerExpression,
+            HashSet<string> declaredNames)
+        {
+            if (layerExpression == null)
+                return declaredNames.Contains("transform");
+            if (layerExpression is Identifier identifier)
+                return declaredNames.Contains(identifier.Name);
+            return layerExpression is CallExpression call &&
+                call.Callee is MemberExpression callee &&
+                callee.Object is Identifier callTarget &&
+                declaredNames.Contains(callTarget.Name);
+        }
+
+        private bool TryGetContainingLayer(
+            string propertyPath,
+            out string compositionPath,
+            out string layerPath,
+            out JArray layers,
+            out JObject layer)
+        {
+            compositionPath = string.Empty;
+            layerPath = string.Empty;
+            layers = null;
+            layer = null;
+            int layersMarker = propertyPath.LastIndexOf("/layers/", StringComparison.Ordinal);
+            if (layersMarker < 0)
+                return false;
+            int slotStart = layersMarker + "/layers/".Length;
+            int slotEnd = propertyPath.IndexOf('/', slotStart);
+            if (slotEnd < 0 ||
+                !int.TryParse(
+                    propertyPath.Substring(slotStart, slotEnd - slotStart),
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out int slot))
+            {
+                return false;
+            }
+
+            compositionPath = propertyPath.Substring(0, layersMarker);
+            layerPath = propertyPath.Substring(0, slotEnd);
+            if (!TryResolvePointer(compositionPath, out JToken compositionToken) ||
+                compositionToken is not JObject compositionObject ||
+                compositionObject["layers"] is not JArray compositionLayers ||
+                (uint)slot >= (uint)compositionLayers.Count ||
+                compositionLayers[slot] is not JObject compositionLayer)
+            {
+                return false;
+            }
+            layers = compositionLayers;
+            layer = compositionLayer;
+            return true;
+        }
+
+        private bool TryResolveLayerExpression(
+            Expression expression,
+            string compositionPath,
+            string currentLayerPath,
+            JArray layers,
+            JObject currentLayer,
+            out string layerPath,
+            out JObject layer,
+            out string error)
+        {
+            layerPath = currentLayerPath;
+            layer = currentLayer;
+            error = string.Empty;
+            if (expression == null || expression is Identifier { Name: "thisLayer" })
+                return true;
+
+            if (expression is Identifier { Name: "parent" })
+            {
+                int? parentIndex = currentLayer.Value<int?>("parent");
+                if (!parentIndex.HasValue)
+                {
+                    error = $"Layer '{ReadLayerName(currentLayer)}' has no parent layer.";
+                    return false;
+                }
+                for (var slot = 0; slot < layers.Count; slot++)
+                {
+                    if (layers[slot] is JObject candidate &&
+                        candidate.Value<int?>("ind") == parentIndex.Value)
+                    {
+                        layer = candidate;
+                        layerPath = compositionPath + "/layers/" +
+                            slot.ToString(CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                }
+                error = $"Parent layer index {parentIndex.Value.ToString(CultureInfo.InvariantCulture)} was not found.";
+                return false;
+            }
+
+            if (expression is not CallExpression call || call.Arguments.Count != 1 ||
+                call.Callee is not MemberExpression callee || callee.Computed ||
+                callee.Object is not Identifier { Name: "thisComp" } ||
+                callee.Property is not Identifier { Name: "layer" })
+            {
+                error = "Only thisLayer, parent, transform, and thisComp.layer(<literal>) " +
+                    "transform references can be baked.";
+                return false;
+            }
+
+            var selectedSlot = -1;
+            if (call.Arguments[0] is StringLiteral stringLiteral &&
+                stringLiteral.Value is string layerName)
+            {
+                for (var slot = 0; slot < layers.Count; slot++)
+                {
+                    if (layers[slot] is JObject candidate &&
+                        string.Equals(candidate.Value<string>("nm"), layerName, StringComparison.Ordinal))
+                    {
+                        if (selectedSlot >= 0)
+                        {
+                            error = $"thisComp.layer({JsonConvert.ToString(layerName)}) is ambiguous.";
+                            return false;
+                        }
+                        selectedSlot = slot;
+                    }
+                }
+            }
+            else if (call.Arguments[0] is NumericLiteral numericLiteral &&
+                IsFinite(numericLiteral.Value) &&
+                numericLiteral.Value == Math.Truncate(numericLiteral.Value) &&
+                numericLiteral.Value >= 1d && numericLiteral.Value <= layers.Count)
+            {
+                selectedSlot = (int)numericLiteral.Value - 1;
+            }
+            else
+            {
+                error = "thisComp.layer requires a unique literal layer name or a one-based literal layer slot.";
+                return false;
+            }
+
+            if (selectedSlot < 0 || layers[selectedSlot] is not JObject selectedLayer)
+            {
+                error = "The requested thisComp.layer target was not found.";
+                return false;
+            }
+            layer = selectedLayer;
+            layerPath = compositionPath + "/layers/" +
+                selectedSlot.ToString(CultureInfo.InvariantCulture);
+            return true;
+        }
+
+        private bool TryResolvePointer(string pointer, out JToken token)
+        {
+            token = composition;
+            if (pointer == "$")
+                return true;
+            if (!pointer.StartsWith("$/", StringComparison.Ordinal))
+                return false;
+
+            string[] segments = pointer.Substring(2).Split('/');
+            for (var index = 0; index < segments.Length; index++)
+            {
+                string segment = segments[index].Replace("~1", "/").Replace("~0", "~");
+                if (token is JObject item)
+                {
+                    token = item[segment];
+                }
+                else if (token is JArray array &&
+                    int.TryParse(
+                        segment,
+                        NumberStyles.None,
+                        CultureInfo.InvariantCulture,
+                        out int slot) &&
+                    (uint)slot < (uint)array.Count)
+                {
+                    token = array[slot];
+                }
+                else
+                {
+                    token = null;
+                }
+                if (token == null)
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool TryMapTransformProperty(
+            string propertyName,
+            out string field,
+            out bool separatedDimension)
+        {
+            separatedDimension = false;
+            field = propertyName switch
+            {
+                "anchorPoint" => "a",
+                "position" => "p",
+                "scale" => "s",
+                "rotation" => "r",
+                "opacity" => "o",
+                "skew" => "sk",
+                "skewAxis" => "sa",
+                "xRotation" => "rx",
+                "yRotation" => "ry",
+                "orientation" => "or",
+                "xPosition" => "x",
+                "yPosition" => "y",
+                "zPosition" => "z",
+                _ => string.Empty
+            };
+            separatedDimension = propertyName is "xPosition" or "yPosition" or "zPosition";
+            return field.Length != 0;
+        }
+
+        private static string ReadLayerName(JObject layer)
+        {
+            string name = layer?.Value<string>("nm");
+            return string.IsNullOrEmpty(name) ? "<unnamed>" : name;
         }
 
         private static void ValidateNode(
@@ -733,26 +1192,48 @@ function wiggle(seed, amplitude) {
             switch (callee.Name)
             {
                 case "wiggle":
-                    if (call.Arguments.Count is < 1 or > 2)
+                    if (call.Arguments.Count is < 2 or > 5)
                     {
                         Bind(
                             record,
                             LottieExpressionDiagnosticCode.UnsupportedReference,
-                            "Import-time wiggle uses the explicit deterministic form wiggle(seed[, amplitude]).",
+                            "wiggle requires wiggle(freq, amp[, octaves[, amp_mult[, time]]]).",
+                            null);
+                    }
+                    else if (call.Arguments.Count == 5 &&
+                        call.Arguments[4] is not Identifier { Name: "time" })
+                    {
+                        Bind(
+                            record,
+                            LottieExpressionDiagnosticCode.UnsupportedReference,
+                            "Import baking supports wiggle's optional sample-time argument only when it is the current time; " +
+                            "sampling the source property at another time requires a runtime binding.",
+                            null);
+                    }
+                    return;
+                case "seedRandom":
+                    if (call.Arguments.Count is < 1 or > 2 ||
+                        call.Arguments.Count == 2 && call.Arguments[1] is not BooleanLiteral)
+                    {
+                        Bind(
+                            record,
+                            LottieExpressionDiagnosticCode.UnsupportedReference,
+                            "seedRandom requires a numeric offset and an optional literal boolean timeless argument.",
                             null);
                     }
                     return;
                 case "loopIn":
                 case "loopOut":
-                    if (call.Arguments.Count > 1 ||
-                        call.Arguments.Count == 1 && !IsCycleLiteral(call.Arguments[0]))
+                    if (!TryReadLoopArguments(call, out var mode, out var keyframeCount, out var loopError))
                     {
                         Bind(
                             record,
                             LottieExpressionDiagnosticCode.UnsupportedReference,
-                            $"{callee.Name} supports only cycle mode at this checkpoint.",
+                            $"{callee.Name} {loopError}",
                             null);
+                        return;
                     }
+                    record.LoopCalls.Add((callee.Name == "loopIn", mode, keyframeCount));
                     return;
                 case "link":
                     LinkReference reference = null;
@@ -876,29 +1357,32 @@ function wiggle(seed, amplitude) {
                             sourceFrame);
                         return;
                     }
-                    links[link.MapKey] = linkedValue;
+                    links[link.MapKey] = NormalizeLinkedValue(linkedValue);
                 }
 
-                var sampledLoopIn = TrySampleLoop(
-                    record.Property,
-                    sourceFrame,
-                    true,
-                    out var loopIn,
-                    out var loopInError);
-                var sampledLoopOut = TrySampleLoop(
-                    record.Property,
-                    sourceFrame,
-                    false,
-                    out var loopOut,
-                    out var loopOutError);
-                if (!sampledLoopIn || !sampledLoopOut)
+                var loopValues = new JObject();
+                foreach (var loopCall in record.LoopCalls)
                 {
-                    Bind(
-                        record,
-                        LottieExpressionDiagnosticCode.EvaluationFailure,
-                        loopInError ?? loopOutError,
-                        sourceFrame);
-                    return;
+                    if (!TrySampleLoop(
+                        record.Property,
+                        sourceFrame,
+                        loopCall.LoopIn,
+                        loopCall.Mode,
+                        loopCall.KeyframeCount,
+                        out var loopValue,
+                        out var loopError))
+                    {
+                        Bind(
+                            record,
+                            LottieExpressionDiagnosticCode.EvaluationFailure,
+                            loopError,
+                            sourceFrame);
+                        return;
+                    }
+                    loopValues[LoopMapKey(
+                        loopCall.LoopIn,
+                        loopCall.Mode,
+                        loopCall.KeyframeCount)] = loopValue;
                 }
 
                 JsValue evaluated;
@@ -910,8 +1394,7 @@ function wiggle(seed, amplitude) {
                     engine.SetValue("__noiseBase", unchecked((int)StableHash(metadata.AnimationId + ":" + record.Path)));
                     engine.SetValue("__valueJson", sourceValue.ToString(Formatting.None));
                     engine.SetValue("__linksJson", links.ToString(Formatting.None));
-                    engine.SetValue("__loopInJson", loopIn.ToString(Formatting.None));
-                    engine.SetValue("__loopOutJson", loopOut.ToString(Formatting.None));
+                    engine.SetValue("__loopValuesJson", loopValues.ToString(Formatting.None));
                     var preparedPrelude = PreparedEvaluationPrelude;
                     var preparedExpression = record.PreparedExpression;
                     engine.Execute(in preparedPrelude);
@@ -939,6 +1422,16 @@ function wiggle(seed, amplitude) {
 
             record.Samples = samples;
             record.State = ExpressionState.Baked;
+        }
+
+        private static JToken NormalizeLinkedValue(JToken value)
+        {
+            if (value is JArray array && array.Count == 1 &&
+                array[0]?.Type is JTokenType.Integer or JTokenType.Float)
+            {
+                return array[0].DeepClone();
+            }
+            return value;
         }
 
         private static Engine CreateEngine()
@@ -1013,9 +1506,11 @@ function wiggle(seed, amplitude) {
             }
             else if (value.IsArray())
             {
-                if (value.ToObject() is not object[] objects || objects.Length < 1 || objects.Length > 4)
+                object converted = value.ToObject();
+                if (converted is not object[] objects || objects.Length < 1 || objects.Length > 4)
                 {
-                    error = "Expression output must be a scalar or a 2-4 component numeric vector.";
+                    error = $"Expression output array converted to " +
+                        $"'{converted?.GetType().FullName ?? "null"}' instead of a 2-4 component numeric vector.";
                     return false;
                 }
                 values = new double[objects.Length];
@@ -1030,7 +1525,7 @@ function wiggle(seed, amplitude) {
             }
             else
             {
-                error = "Expression output must be a scalar or a 2-4 component numeric vector.";
+                error = $"Expression output type '{value.Type}' must be a scalar or a 2-4 component numeric vector.";
                 return false;
             }
 
@@ -1142,22 +1637,139 @@ function wiggle(seed, amplitude) {
             JObject property,
             double frame,
             bool loopIn,
+            string mode,
+            int keyframeCount,
             out JToken value,
             out string error)
         {
-            var mappedFrame = frame;
-            if (property?["k"] is JArray keyframes &&
-                keyframes.Count > 1 &&
-                keyframes[0] is JObject first &&
-                keyframes[keyframes.Count - 1] is JObject last &&
-                TryReadFiniteNumber(first["t"], out var firstTime) &&
-                TryReadFiniteNumber(last["t"], out var lastTime) &&
-                lastTime > firstTime)
+            value = null;
+            error = null;
+            if (property?["k"] is not JArray keyframes ||
+                keyframes.Count < 2 ||
+                keyframes[0] is not JObject ||
+                keyframes[keyframes.Count - 1] is not JObject)
             {
-                if (loopIn && frame < firstTime || !loopIn && frame > lastTime)
-                    mappedFrame = firstTime + PositiveModulo(frame - firstTime, lastTime - firstTime);
+                return TrySampleProperty(property, frame, out value, out error);
             }
-            return TrySampleProperty(property, mappedFrame, out value, out error);
+
+            var segmentCount = keyframes.Count - 1;
+            var selectedSegmentCount = keyframeCount <= 0
+                ? segmentCount
+                : Math.Min(keyframeCount, segmentCount);
+            var firstIndex = loopIn ? 0 : keyframes.Count - 1 - selectedSegmentCount;
+            var lastIndex = loopIn ? selectedSegmentCount : keyframes.Count - 1;
+            if (keyframes[firstIndex] is not JObject first ||
+                keyframes[lastIndex] is not JObject last ||
+                !TryReadFiniteNumber(first["t"], out var firstTime) ||
+                !TryReadFiniteNumber(last["t"], out var lastTime))
+            {
+                error = "Loop range contains a malformed keyframe time.";
+                return false;
+            }
+
+            if (loopIn ? frame >= firstTime : frame <= lastTime)
+                return TrySampleProperty(property, frame, out value, out error);
+
+            var duration = lastTime - firstTime;
+            if (duration <= 0d)
+                return TrySampleProperty(property, loopIn ? firstTime : lastTime, out value, out error);
+
+            if (mode == "continue")
+            {
+                const double velocityStep = 0.001d;
+                var endpointFrame = loopIn ? firstTime : lastTime;
+                var adjacentFrame = endpointFrame + (loopIn ? velocityStep : -velocityStep);
+                if (!TrySampleProperty(property, endpointFrame, out var endpoint, out error) ||
+                    !TrySampleProperty(property, adjacentFrame, out var adjacent, out error))
+                {
+                    return false;
+                }
+                var scale = (loopIn ? firstTime - frame : frame - lastTime) / velocityStep;
+                if (!TryAddScaledDifference(endpoint, endpoint, adjacent, scale, out value))
+                {
+                    error = "Loop continue mode requires a stable scalar or numeric vector at the boundary.";
+                    return false;
+                }
+                return true;
+            }
+
+            double mappedFrame;
+            double repeats;
+            if (loopIn)
+            {
+                var distance = firstTime - frame;
+                var remainder = PositiveModulo(distance, duration);
+                var iterations = Math.Floor(distance / duration);
+                mappedFrame = mode == "pingpong" && iterations % 2d == 0d
+                    ? firstTime + remainder
+                    : lastTime - remainder;
+                repeats = iterations + 1d;
+            }
+            else
+            {
+                var distance = frame - firstTime;
+                var remainder = PositiveModulo(distance, duration);
+                var iterations = Math.Floor(distance / duration);
+                mappedFrame = mode == "pingpong" && iterations % 2d != 0d
+                    ? lastTime - remainder
+                    : firstTime + remainder;
+                repeats = iterations;
+            }
+
+            if (!TrySampleProperty(property, mappedFrame, out var sampled, out error))
+                return false;
+            if (mode != "offset")
+            {
+                value = sampled;
+                return true;
+            }
+            if (!TrySampleProperty(property, firstTime, out var firstValue, out error) ||
+                !TrySampleProperty(property, lastTime, out var lastValue, out error))
+            {
+                return false;
+            }
+            var positive = loopIn ? firstValue : lastValue;
+            var negative = loopIn ? lastValue : firstValue;
+            if (!TryAddScaledDifference(sampled, positive, negative, repeats, out value))
+            {
+                error = "Loop offset mode requires a stable scalar or numeric vector across its range.";
+                return false;
+            }
+            return true;
+        }
+
+        private static bool TryAddScaledDifference(
+            JToken basisToken,
+            JToken positiveToken,
+            JToken negativeToken,
+            double scale,
+            out JToken result)
+        {
+            result = null;
+            if (!TryReadNumericToken(basisToken, out var basis, out var scalar) ||
+                !TryReadNumericToken(positiveToken, out var positive, out _) ||
+                !TryReadNumericToken(negativeToken, out var negative, out _) ||
+                basis.Length != positive.Length || basis.Length != negative.Length)
+            {
+                return false;
+            }
+
+            var output = new double[basis.Length];
+            for (var i = 0; i < output.Length; i++)
+            {
+                output[i] = basis[i] + (positive[i] - negative[i]) * scale;
+                if (!IsFinite(output[i]))
+                    return false;
+                output[i] = Canonicalize(output[i]);
+            }
+            result = scalar ? new JValue(output[0]) : NumericArray(output);
+            return true;
+        }
+
+        private static string LoopMapKey(bool loopIn, string mode, int keyframeCount)
+        {
+            return (loopIn ? "in|" : "out|") + mode + "|" +
+                keyframeCount.ToString(CultureInfo.InvariantCulture);
         }
 
         private static bool TryInterpolate(
@@ -1336,10 +1948,56 @@ function wiggle(seed, amplitude) {
             return false;
         }
 
-        private static bool IsCycleLiteral(Expression expression)
+        private static bool TryReadLoopArguments(
+            CallExpression call,
+            out string mode,
+            out int keyframeCount,
+            out string error)
         {
-            return expression is StringLiteral literal &&
-                string.Equals(literal.Value as string, "cycle", StringComparison.Ordinal);
+            mode = "cycle";
+            keyframeCount = 0;
+            error = null;
+            if (call.Arguments.Count > 2)
+            {
+                error = "accepts at most a literal mode and a literal non-negative keyframe count.";
+                return false;
+            }
+            if (call.Arguments.Count > 0)
+            {
+                if (call.Arguments[0] is not StringLiteral modeLiteral ||
+                    modeLiteral.Value is not string modeValue)
+                {
+                    error = "mode must be a literal 'cycle', 'pingpong', 'offset', or 'continue'.";
+                    return false;
+                }
+                mode = modeValue.ToLowerInvariant();
+                if (mode is not "cycle" and not "pingpong" and not "offset" and not "continue")
+                {
+                    error = $"mode '{modeValue}' is unsupported; expected cycle, pingpong, offset, or continue.";
+                    return false;
+                }
+            }
+            if (mode == "continue" && call.Arguments.Count == 2)
+            {
+                error = "continue mode does not accept a keyframe-count argument.";
+                return false;
+            }
+            if (call.Arguments.Count < 2)
+                return true;
+            if (call.Arguments[1] is not NumericLiteral countLiteral)
+            {
+                error = "keyframe count must be a literal non-negative integer.";
+                return false;
+            }
+            var countValue = countLiteral.Value;
+            if (!IsFinite(countValue) || countValue != Math.Truncate(countValue) ||
+                countValue < 0d || countValue > int.MaxValue)
+            {
+                error = "keyframe count must be a literal non-negative integer.";
+                return false;
+            }
+            keyframeCount = (int)countValue;
+            return true;
         }
 
         private static bool IsSmallNonNegativeInteger(Expression expression)
@@ -1535,7 +2193,10 @@ function wiggle(seed, amplitude) {
             internal int ExpressionIndex => PropertyNode.ExpressionIndex;
             internal PropertyNode PropertyNode { get; }
             internal string Expression { get; }
+            internal string EvaluationExpression { get; set; }
             internal List<LinkReference> Links { get; } = new List<LinkReference>();
+            internal HashSet<(bool LoopIn, string Mode, int KeyframeCount)> LoopCalls { get; } =
+                new HashSet<(bool LoopIn, string Mode, int KeyframeCount)>();
             internal ExpressionState State { get; set; }
             internal JToken Fallback { get; set; }
             internal JToken[] Samples { get; set; }
@@ -1548,6 +2209,7 @@ function wiggle(seed, amplitude) {
             {
                 PropertyNode = propertyNode;
                 Expression = expression;
+                EvaluationExpression = expression;
                 State = ExpressionState.Pending;
                 FailureCode = LottieExpressionDiagnosticCode.EvaluationFailure;
                 FailureMessage = string.Empty;

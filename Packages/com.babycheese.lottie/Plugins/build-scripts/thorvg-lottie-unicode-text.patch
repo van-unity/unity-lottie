@@ -1,0 +1,126 @@
+diff --git a/src/loaders/lottie/tvgLottieBuilder.cpp b/src/loaders/lottie/tvgLottieBuilder.cpp
+index 8a53c2e..bf157da 100644
+--- a/src/loaders/lottie/tvgLottieBuilder.cpp
++++ b/src/loaders/lottie/tvgLottieBuilder.cpp
+@@ -1214,6 +1214,49 @@ static void _commit(LottieGlyph* glyph, Shape* shape, const RenderText& ctx)
+     ctx.textScene->add(shape);
+ }
+ 
++static bool _utf8Continuation(uint8_t value)
++{
++    return (value & 0xc0) == 0x80;
++}
++
++static uint8_t _utf8CharSize(const char* p)
++{
++    if (!p || !*p) return 0;
++    auto lead = static_cast<uint8_t>(p[0]);
++    if (lead < 0x80) return 1;
++    if (lead >= 0xc2 && lead <= 0xdf) {
++        if (!p[1] || !_utf8Continuation(static_cast<uint8_t>(p[1]))) return 1;
++        return 2;
++    }
++    if (lead >= 0xe0 && lead <= 0xef) {
++        if (!p[1] || !_utf8Continuation(static_cast<uint8_t>(p[1]))) return 1;
++        auto second = static_cast<uint8_t>(p[1]);
++        if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second >= 0xa0)) return 1;
++        if (!p[2] || !_utf8Continuation(static_cast<uint8_t>(p[2]))) return 1;
++        return 3;
++    }
++    if (lead >= 0xf0 && lead <= 0xf4) {
++        if (!p[1] || !_utf8Continuation(static_cast<uint8_t>(p[1]))) return 1;
++        auto second = static_cast<uint8_t>(p[1]);
++        if ((lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second > 0x8f)) return 1;
++        if (!p[2] || !_utf8Continuation(static_cast<uint8_t>(p[2]))) return 1;
++        if (!p[3] || !_utf8Continuation(static_cast<uint8_t>(p[3]))) return 1;
++        return 4;
++    }
++    return 1;
++}
++
++int RenderText::countChars(const char* text)
++{
++    if (!text) return 0;
++    auto count = 0;
++    while (*text) {
++        text += _utf8CharSize(text);
++        ++count;
++    }
++    return count;
++}
++
+ static LottieGlyph* _searchGlyph(const LottieFont* font, const char* p, const TextDocument& doc, float& capScale)
+ {
+     capScale = 1.0f;
+@@ -1247,7 +1290,7 @@ static float _nextWordWidth(const LottieText* text, const TextDocument& doc, con
+         if (glyph) {
+             w += (glyph->width + doc.tracking) * capScale;
+             p += glyph->len;
+-        } else ++p;
++        } else p += _utf8CharSize(p);
+     }
+     return w;
+ }
+@@ -1284,7 +1327,10 @@ void LottieBuilder::updateLocalFont(LottieLayer* layer, float frameNo, LottieTex
+                 ctx.textScene = nullptr;
+                 break;
+             }
+-            if (!lineWrapped) ++ctx.p;
++            if (!lineWrapped) {
++                ctx.p += _utf8CharSize(ctx.p);
++                ++ctx.idx;
++            }
+ 
+             ctx.totalLineSpace += ctx.lineSpace;
+             ctx.lineSpace = 0.0f;
+@@ -1303,7 +1349,8 @@ void LottieBuilder::updateLocalFont(LottieLayer* layer, float frameNo, LottieTex
+         if (*ctx.p == ' ') {
+             // if next word overflows the box, break at this space
+             if (doc.bbox.size.x > 0.0f && (ctx.cursor.x + advance + _nextWordWidth(text, doc, ctx.p + 1)) * ctx.scale >= doc.bbox.size.x) {
+-                ++ctx.p;
++                ctx.p += _utf8CharSize(ctx.p);
++                ++ctx.idx;
+                 lineWrapped = true;
+                 continue;
+             }
+@@ -1331,9 +1378,9 @@ void LottieBuilder::updateLocalFont(LottieLayer* layer, float frameNo, LottieTex
+             if (!updateTextRange(text, frameNo, shape, doc, ctx)) _commit(glyph, shape, ctx);
+             ctx.cursor.x += advance;
+             ctx.p += glyph->len;
+-            ctx.idx += glyph->len;
++            ++ctx.idx;
+         } else {
+-            ++ctx.p;
++            ctx.p += _utf8CharSize(ctx.p);
+             ++ctx.idx;
+         }
+     }
+@@ -1785,4 +1832,4 @@ void LottieBuilder::build(LottieComposition* comp)
+ 
+     //turn off partial rendering for children
+     to<SceneImpl>(comp->root->scene)->size({comp->w, comp->h});
+-}
+\ No newline at end of file
++}
+diff --git a/src/loaders/lottie/tvgLottieBuilder.h b/src/loaders/lottie/tvgLottieBuilder.h
+index 1d2d3c5..435f95d 100644
+--- a/src/loaders/lottie/tvgLottieBuilder.h
++++ b/src/loaders/lottie/tvgLottieBuilder.h
+@@ -59,7 +59,9 @@ struct RenderText
+     float capScale, firstMargin;
+     LottieTextFollowPath* follow;
+ 
+-    RenderText(LottieText* text, const TextDocument& doc) : p(doc.text), nChars(strlen(p)), scale(doc.size), textScene(Scene::gen()), lineScene(Scene::gen())
++    static int countChars(const char* text);
++
++    RenderText(LottieText* text, const TextDocument& doc) : p(doc.text), nChars(countChars(p)), scale(doc.size), textScene(Scene::gen()), lineScene(Scene::gen())
+     {
+     }
+ 
+@@ -239,4 +241,4 @@ private:
+     Tween tween;
+ };
+ 
+-#endif //_TVG_LOTTIE_BUILDER_H
+\ No newline at end of file
++#endif //_TVG_LOTTIE_BUILDER_H

@@ -3,6 +3,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Text;
 using BabyCheese.Lottie.Editor;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -47,6 +48,89 @@ namespace BabyCheese.Lottie.Tests
                 LottieContainer.LooksLikeLottieJson(
                     Encoding.UTF8.GetBytes("{\"unrelated\":true,\"layers\":[]}")),
                 Is.False);
+        }
+
+        [Test]
+        public void TypedJsonModelCoversPolymorphicLayersShapesAndProperties()
+        {
+            const string json =
+                "{\"v\":\"5.12.2\",\"fr\":30,\"ip\":0,\"op\":60,\"w\":128,\"h\":64," +
+                "\"markers\":[{\"cm\":\"beat\",\"tm\":15,\"dr\":2}],\"assets\":[{" +
+                "\"id\":\"nested\",\"layers\":[{\"ty\":3,\"ind\":20,\"nm\":\"Nested null\"}]}]," +
+                "\"layers\":[" +
+                "{\"ty\":0,\"ind\":1,\"refId\":\"nested\"}," +
+                "{\"ty\":1,\"ind\":2},{\"ty\":2,\"ind\":3},{\"ty\":3,\"ind\":4}," +
+                "{\"ty\":4,\"ind\":5,\"parent\":4,\"ip\":2,\"op\":50,\"st\":1,\"sr\":2," +
+                "\"bm\":3,\"tt\":1,\"td\":0,\"ks\":{" +
+                "\"p\":{\"s\":true,\"x\":{\"a\":0,\"k\":12},\"y\":{\"a\":0,\"k\":8}}," +
+                "\"r\":{\"a\":0,\"k\":15}},\"masksProperties\":[{" +
+                "\"nm\":\"clip\",\"mode\":\"a\",\"inv\":true,\"pt\":{\"a\":0,\"k\":{" +
+                "\"v\":[[0,0],[10,0]],\"i\":[[0,0],[0,0]],\"o\":[[0,0],[0,0]],\"c\":false}}," +
+                "\"o\":{\"a\":0,\"k\":100},\"x\":{\"a\":0,\"k\":0}}],\"shapes\":[{" +
+                "\"ty\":\"gr\",\"nm\":\"Group\",\"it\":[" +
+                "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[10,12]},\"s\":{\"a\":1,\"k\":[{" +
+                "\"t\":0,\"s\":[10,10],\"e\":[20,20]}]}}," +
+                "{\"ty\":\"sh\",\"ks\":{\"a\":0,\"k\":{\"v\":[[0,0]],\"i\":[[0,0]]," +
+                "\"o\":[[0,0]],\"c\":false}}}," +
+                "{\"ty\":\"gf\",\"g\":{\"p\":2,\"k\":{\"a\":0,\"k\":[0,1,0,0,1,0,0,1]}}," +
+                "\"o\":{\"a\":0,\"k\":100}}," +
+                "{\"ty\":\"future-shape\",\"custom\":true}]}]}," +
+                "{\"ty\":5,\"ind\":6,\"t\":{\"d\":{\"k\":[{\"t\":0,\"s\":{\"t\":\"Hi\"}}]}}}," +
+                "{\"ty\":99,\"ind\":7,\"future\":{\"kept\":true}}]}";
+
+            LottieJsonComposition model = LottieJsonComposition.Parse(JObject.Parse(json));
+
+            Assert.That(model.Version, Is.EqualTo("5.12.2"));
+            Assert.That(model.Layers.Length, Is.EqualTo(7));
+            Assert.That(model.Layers[0].Kind, Is.EqualTo(LottieJsonLayerKind.Precomposition));
+            Assert.That(model.Layers[1].Kind, Is.EqualTo(LottieJsonLayerKind.Solid));
+            Assert.That(model.Layers[2].Kind, Is.EqualTo(LottieJsonLayerKind.Image));
+            Assert.That(model.Layers[3].Kind, Is.EqualTo(LottieJsonLayerKind.Null));
+            Assert.That(model.Layers[4].Kind, Is.EqualTo(LottieJsonLayerKind.Shape));
+            Assert.That(model.Layers[5].Kind, Is.EqualTo(LottieJsonLayerKind.Text));
+            Assert.That(model.Layers[6].Kind, Is.EqualTo(LottieJsonLayerKind.Unknown));
+            Assert.That(model.Layers[6].Raw["future"]["kept"].Value<bool>(), Is.True);
+
+            LottieJsonLayer shapeLayer = model.Layers[4];
+            Assert.That(shapeLayer.ParentIndex, Is.EqualTo(4));
+            Assert.That(shapeLayer.Stretch, Is.EqualTo(2d));
+            Assert.That(shapeLayer.Transform.Properties["p"].Kind,
+                Is.EqualTo(LottieJsonPropertyKind.SeparatedDimensions));
+            Assert.That(shapeLayer.Masks.Length, Is.EqualTo(1));
+            Assert.That(shapeLayer.Masks[0].Path.Kind, Is.EqualTo(LottieJsonPropertyKind.Shape));
+            LottieJsonShape group = shapeLayer.Shapes[0];
+            Assert.That(group.Kind, Is.EqualTo(LottieJsonShapeKind.Group));
+            Assert.That(group.Children[0].Properties["p"].Kind,
+                Is.EqualTo(LottieJsonPropertyKind.Vector));
+            Assert.That(group.Children[0].Properties["s"].Kind,
+                Is.EqualTo(LottieJsonPropertyKind.Keyframed));
+            Assert.That(group.Children[1].Properties["ks"].Kind,
+                Is.EqualTo(LottieJsonPropertyKind.Shape));
+            Assert.That(group.Children[2].Properties["g"].Kind,
+                Is.EqualTo(LottieJsonPropertyKind.Vector));
+            Assert.That(group.Children[3].Kind, Is.EqualTo(LottieJsonShapeKind.Unknown));
+            Assert.That(model.Layers[5].TextDocument.Kind,
+                Is.EqualTo(LottieJsonPropertyKind.Keyframed));
+            Assert.That(model.Assets[0].Layers[0].Kind, Is.EqualTo(LottieJsonLayerKind.Null));
+            Assert.That(model.Markers[0].Name, Is.EqualTo("beat"));
+        }
+
+        [Test]
+        public void TypedJsonModelRejectsMalformedDiscriminatorsAndPropertyShapes()
+        {
+            const string malformedLayer =
+                "{\"v\":\"5.12.2\",\"fr\":30,\"ip\":0,\"op\":1,\"w\":1,\"h\":1," +
+                "\"layers\":[{\"ty\":4.5}]}";
+            FormatException layerError = Assert.Throws<FormatException>(() =>
+                LottieJsonComposition.Parse(JObject.Parse(malformedLayer)));
+            StringAssert.Contains("integral 'ty' discriminator", layerError.Message);
+
+            const string malformedProperty =
+                "{\"v\":\"5.12.2\",\"fr\":30,\"ip\":0,\"op\":1,\"w\":1,\"h\":1," +
+                "\"layers\":[{\"ty\":4,\"ks\":{\"r\":{\"a\":0}}}]}";
+            FormatException propertyError = Assert.Throws<FormatException>(() =>
+                LottieJsonComposition.Parse(JObject.Parse(malformedProperty)));
+            StringAssert.Contains("has no 'k' value", propertyError.Message);
         }
 
         [Test]
@@ -95,6 +179,18 @@ namespace BabyCheese.Lottie.Tests
             FormatException error = Assert.Throws<FormatException>(() =>
                 LottieContainer.Read(".tgs", new byte[] { 0x50, 0x4b, 0x03, 0x04 }));
             StringAssert.Contains("magic bytes 1F 8B", error.Message);
+        }
+
+        [Test]
+        public void TgsContainerRejectsExcessiveCompressionExpansion()
+        {
+            byte[] expanded = new byte[2 * 1024 * 1024];
+            Array.Fill(expanded, (byte)' ');
+
+            FormatException error = Assert.Throws<FormatException>(() =>
+                LottieContainer.Read(".tgs", Gzip(expanded)));
+
+            StringAssert.Contains("compression-ratio safety limit", error.Message);
         }
 
         [Test]
@@ -158,6 +254,88 @@ namespace BabyCheese.Lottie.Tests
                 LottieContainer.Read(".lottie", archive));
 
             StringAssert.Contains("'a/missing.json'", error.Message);
+        }
+
+        [Test]
+        public void DotLottieRejectsExcessiveEntryCount()
+        {
+            byte[] archiveBytes;
+            using (var output = new MemoryStream())
+            {
+                using (var archive = new ZipArchive(output, ZipArchiveMode.Create, true))
+                {
+                    WriteEntry(
+                        archive,
+                        "manifest.json",
+                        "{\"version\":\"1\",\"animations\":[{\"id\":\"safe\"}]}");
+                    for (var index = 0; index < 2048; index++)
+                        archive.CreateEntry($"unused/{index}.bin");
+                }
+                archiveBytes = output.ToArray();
+            }
+
+            FormatException error = Assert.Throws<FormatException>(() =>
+                LottieContainer.Read(".lottie", archiveBytes));
+
+            StringAssert.Contains("more than 2048 entries", error.Message);
+        }
+
+        [Test]
+        public void DotLottieRejectsExcessiveCompressionRatio()
+        {
+            byte[] archiveBytes;
+            using (var output = new MemoryStream())
+            {
+                using (var archive = new ZipArchive(output, ZipArchiveMode.Create, true))
+                {
+                    WriteEntry(
+                        archive,
+                        "manifest.json",
+                        "{\"version\":\"1\",\"animations\":[{\"id\":\"safe\"}]}");
+                    ZipArchiveEntry entry = archive.CreateEntry(
+                        "unused.bin",
+                        System.IO.Compression.CompressionLevel.Optimal);
+                    var expanded = new byte[2 * 1024 * 1024];
+                    using Stream target = entry.Open();
+                    target.Write(expanded, 0, expanded.Length);
+                }
+                archiveBytes = output.ToArray();
+            }
+
+            FormatException error = Assert.Throws<FormatException>(() =>
+                LottieContainer.Read(".lottie", archiveBytes));
+
+            StringAssert.Contains("512:1 compression-ratio limit", error.Message);
+        }
+
+        [Test]
+        public void DotLottieRejectsCompressionRatioJustAboveBoundary()
+        {
+            byte[] archiveBytes;
+            using (var output = new MemoryStream())
+            {
+                using (var archive = new ZipArchive(output, ZipArchiveMode.Create, true))
+                {
+                    WriteEntry(
+                        archive,
+                        "manifest.json",
+                        "{\"version\":\"1\",\"animations\":[{\"id\":\"safe\"}]}");
+                    WriteEntry(archive, "animations/safe.json", ValidAnimationJson("Safe"));
+                    ZipArchiveEntry unused = archive.CreateEntry(
+                        "unused.bin",
+                        System.IO.Compression.CompressionLevel.Optimal);
+                    var repeated = new byte[8192];
+                    using Stream target = unused.Open();
+                    target.Write(repeated, 0, repeated.Length);
+                }
+                archiveBytes = output.ToArray();
+            }
+            SetCentralDirectoryLengthJustAboveRatio(archiveBytes, "unused.bin", 512u);
+
+            FormatException error = Assert.Throws<FormatException>(() =>
+                LottieContainer.Read(".lottie", archiveBytes));
+
+            StringAssert.Contains("512:1 compression-ratio limit", error.Message);
         }
 
         [Test]
@@ -279,6 +457,176 @@ namespace BabyCheese.Lottie.Tests
 
             Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Mesh));
             Assert.That(result.Features, Is.EqualTo(LottieFeature.None));
+        }
+
+        [Test]
+        public void SubframeRoutingCoversEveryAnimationOutsideManagedLpir()
+        {
+            const string path =
+                "{\"v\":[[0,0],[8,0],[8,8]],\"i\":[[0,0],[0,0],[0,0]]," +
+                "\"o\":[[0,0],[0,0],[0,0]],\"c\":true}";
+            string animatedPath =
+                "{\"ty\":\"sh\",\"ks\":{\"a\":1,\"k\":[{\"t\":0,\"s\":[" + path +
+                "],\"e\":[" + path + "]},{\"t\":1,\"s\":[" + path + "]}]}}";
+            string animatedScalar =
+                "{\"a\":1,\"k\":[{\"t\":0,\"s\":[0],\"e\":[10]}," +
+                "{\"t\":1,\"s\":[10]}]}";
+            string animatedVector =
+                "{\"a\":1,\"k\":[{\"t\":0,\"s\":[8,8],\"e\":[16,16]}," +
+                "{\"t\":1,\"s\":[16,16]}]}";
+            var cases = new[]
+            {
+                new[]
+                {
+                    animatedPath + "," +
+                    "{\"ty\":\"sh\",\"ks\":{\"a\":0,\"k\":" + path + "}}," +
+                    "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}}",
+                    "$/layers/0/shapes/0/ks"
+                },
+                new[]
+                {
+                    "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[8,8]},\"s\":" +
+                    animatedVector + "},{\"ty\":\"fl\",\"c\":{\"a\":0," +
+                    "\"k\":[1,0,0,1]}}",
+                    "$/layers/0/shapes/0/s"
+                },
+                new[]
+                {
+                    "{\"ty\":\"el\",\"p\":" + animatedVector +
+                    ",\"s\":{\"a\":0,\"k\":[8,8]}},{\"ty\":\"fl\",\"c\":" +
+                    "{\"a\":0,\"k\":[1,0,0,1]}}",
+                    "$/layers/0/shapes/0/p"
+                },
+                new[]
+                {
+                    "{\"ty\":\"sr\",\"pt\":{\"a\":0,\"k\":5},\"or\":" +
+                    animatedScalar + "},{\"ty\":\"fl\",\"c\":{\"a\":0," +
+                    "\"k\":[1,0,0,1]}}",
+                    "$/layers/0/shapes/0/or"
+                },
+                new[]
+                {
+                    "{\"ty\":\"gr\",\"it\":[{\"ty\":\"rc\"},{\"ty\":\"fl\"}," +
+                    "{\"ty\":\"tr\",\"r\":" + animatedScalar + "}]}",
+                    "$/layers/0/shapes/0/it/2/r"
+                },
+                new[]
+                {
+                    "{\"ty\":\"rc\"},{\"ty\":\"gf\",\"g\":{\"p\":2,\"k\":" +
+                    animatedVector + "},\"s\":" + animatedVector + "}",
+                    "$/layers/0/shapes/1/g/k"
+                },
+                new[]
+                {
+                    "{\"ty\":\"rc\"},{\"ty\":\"fl\",\"c\":{\"a\":0," +
+                    "\"k\":[1,0,0,1]},\"o\":" + animatedScalar + "}",
+                    "$/layers/0/shapes/1/o"
+                },
+                new[]
+                {
+                    "{\"ty\":\"sh\",\"ks\":{\"a\":0,\"k\":" + path + "}}," +
+                    "{\"ty\":\"st\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                    "\"w\":" + animatedScalar + ",\"d\":[{\"n\":\"d\",\"v\":" +
+                    animatedScalar + "}]},{\"ty\":\"tm\",\"s\":" + animatedScalar + "}",
+                    "$/layers/0/shapes/1/w"
+                }
+            };
+
+            for (var index = 0; index < cases.Length; index++)
+                AssertIntegerFrameShapeRoute(cases[index][0], cases[index][1]);
+
+            JObject multiLayer = JObject.Parse(
+                "{\"layers\":[{\"ty\":4,\"shapes\":[" + animatedPath + "," +
+                "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}}]}," +
+                "{\"ty\":4,\"shapes\":[{\"ty\":\"sh\",\"ks\":{\"a\":0," +
+                "\"k\":" + path + "}},{\"ty\":\"fl\",\"c\":{\"a\":0," +
+                "\"k\":[0,0,1,1]}}]}]}");
+            LottieCapabilityResult multiLayerResult =
+                LottieCapabilityAnalysis.RouteIntegerFrameBakedAnimation(
+                    multiLayer,
+                    LottieCapabilityAnalysis.Analyze(multiLayer),
+                    false,
+                    out string multiLayerDiagnostic);
+            Assert.That(multiLayerResult.LayerRoutes[0].RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(multiLayerResult.LayerRoutes[1].RenderPath, Is.EqualTo(RenderPath.Mesh));
+            StringAssert.Contains("$/layers/0/shapes/0/ks", multiLayerDiagnostic);
+        }
+
+        [Test]
+        public void SubframeRoutingKeepsSafeLpirAndHonorsTheRootLayerLimit()
+        {
+            const string animatedPosition =
+                "{\"a\":1,\"k\":[{\"t\":0,\"s\":[0,0],\"e\":[8,0]}," +
+                "{\"t\":1,\"s\":[8,0]}]}";
+            const string animatedColor =
+                "{\"a\":1,\"k\":[{\"t\":0,\"s\":[1,0,0,1]," +
+                "\"e\":[0,0,1,1]},{\"t\":1,\"s\":[0,0,1,1]}]}";
+            string safeLayer =
+                "{\"ty\":4,\"ks\":{\"p\":" + animatedPosition + "},\"shapes\":[" +
+                "{\"ty\":\"rc\"},{\"ty\":\"fl\",\"c\":" + animatedColor + "}]}";
+            JObject safeRoot = JObject.Parse("{\"layers\":[" + safeLayer + "]}");
+            LottieCapabilityResult safe = LottieCapabilityAnalysis.RouteIntegerFrameBakedAnimation(
+                safeRoot,
+                LottieCapabilityAnalysis.Analyze(safeRoot),
+                false,
+                out string safeDiagnostic);
+
+            Assert.That(safe.RenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(safe.Features, Is.EqualTo(LottieFeature.None));
+            Assert.That(safeDiagnostic, Is.Empty);
+
+            var layers = new JArray { JObject.Parse(safeLayer) };
+            for (var index = 1; index < 17; index++)
+                layers.Add(JObject.Parse("{\"ty\":3}"));
+            var cappedRoot = new JObject { ["layers"] = layers };
+            LottieCapabilityResult capped = LottieCapabilityAnalysis.RouteIntegerFrameBakedAnimation(
+                cappedRoot,
+                LottieCapabilityAnalysis.Analyze(cappedRoot),
+                false,
+                out string cappedDiagnostic);
+
+            Assert.That(capped.RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(
+                capped.Features & LottieFeature.IntegerFrameBakedAnimation,
+                Is.EqualTo(LottieFeature.IntegerFrameBakedAnimation));
+            Assert.That(capped.LayerRoutes[0].RenderPath, Is.EqualTo(RenderPath.Native));
+            StringAssert.Contains("managed layer driver limit is 16 root layers", cappedDiagnostic);
+            StringAssert.Contains("$/layers/0/ks/p", cappedDiagnostic);
+        }
+
+        [Test]
+        public void SuccessfulManagedMorphClearsOnlyTheIntegerFrameFeature()
+        {
+            const LottieFeature integerFrame = LottieFeature.IntegerFrameBakedAnimation;
+            var root = JObject.Parse("{\"layers\":[{\"ty\":4,\"shapes\":[]}]}");
+            var capability = new LottieCapabilityResult(
+                RenderPath.Native,
+                LottieFeature.Masks | integerFrame,
+                string.Empty,
+                new[]
+                {
+                    new LottieLayerRoute(
+                        0,
+                        0,
+                        "Layer",
+                        1,
+                        RenderPath.Native,
+                        LottieFeature.Masks | integerFrame)
+                });
+
+            LottieCapabilityResult result = LottieCapabilityAnalysis.RouteIntegerFrameBakedAnimation(
+                root,
+                capability,
+                true,
+                out string diagnostic);
+
+            Assert.That(result.Features, Is.EqualTo(LottieFeature.Masks));
+            Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(result.LayerRoutes[0].Features, Is.EqualTo(LottieFeature.Masks));
+            Assert.That(diagnostic, Is.Empty);
+            Assert.That(
+                LottieFeature.TopologyChangingPaths,
+                Is.EqualTo(LottieFeature.IntegerFrameBakedAnimation));
         }
 
         [TestCase("{\"ty\":0}", LottieFeature.Precompositions)]
@@ -576,6 +924,35 @@ namespace BabyCheese.Lottie.Tests
                 $"Repeated diagnostic: {expected}");
         }
 
+        private static void AssertIntegerFrameShapeRoute(
+            string shapeJson,
+            string expectedPath)
+        {
+            JObject root = JObject.Parse(
+                "{\"layers\":[{\"ty\":4,\"shapes\":[" + shapeJson + "]}]}" );
+            LottieCapabilityResult result = LottieCapabilityAnalysis.RouteIntegerFrameBakedAnimation(
+                root,
+                LottieCapabilityAnalysis.Analyze(root),
+                false,
+                out string diagnostic);
+
+            Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Native), expectedPath);
+            Assert.That(
+                result.Features & LottieFeature.IntegerFrameBakedAnimation,
+                Is.EqualTo(LottieFeature.IntegerFrameBakedAnimation),
+                expectedPath);
+            Assert.That(result.LayerRoutes.Length, Is.EqualTo(1));
+            Assert.That(result.LayerRoutes[0].RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(
+                result.LayerRoutes[0].Features & LottieFeature.IntegerFrameBakedAnimation,
+                Is.EqualTo(LottieFeature.IntegerFrameBakedAnimation));
+            StringAssert.Contains("integer-frame baked sampling", diagnostic);
+            StringAssert.Contains(expectedPath, diagnostic);
+            StringAssert.Contains(
+                "animation requiring integer-frame baked sampling",
+                result.Summary);
+        }
+
         private static string ValidAnimationJson(string name)
         {
             return
@@ -620,6 +997,70 @@ namespace BabyCheese.Lottie.Tests
             byte[] utf8 = Encoding.UTF8.GetBytes(contents);
             using (Stream stream = entry.Open())
                 stream.Write(utf8, 0, utf8.Length);
+        }
+
+        private static void SetCentralDirectoryLengthJustAboveRatio(
+            byte[] archiveBytes,
+            string path,
+            uint ratio)
+        {
+            byte[] encodedPath = Encoding.UTF8.GetBytes(path);
+            for (var offset = 0; offset <= archiveBytes.Length - 46; offset++)
+            {
+                if (ReadUInt32(archiveBytes, offset) != 0x02014b50u)
+                    continue;
+
+                int nameLength = ReadUInt16(archiveBytes, offset + 28);
+                int extraLength = ReadUInt16(archiveBytes, offset + 30);
+                int commentLength = ReadUInt16(archiveBytes, offset + 32);
+                int recordLength = 46 + nameLength + extraLength + commentLength;
+                if (offset > archiveBytes.Length - recordLength)
+                    throw new InvalidDataException("ZIP central-directory record is truncated.");
+
+                bool matches = nameLength == encodedPath.Length;
+                for (var index = 0; matches && index < encodedPath.Length; index++)
+                    matches = archiveBytes[offset + 46 + index] == encodedPath[index];
+                if (!matches)
+                {
+                    offset += recordLength - 1;
+                    continue;
+                }
+
+                uint compressedLength = ReadUInt32(archiveBytes, offset + 20);
+                if (compressedLength == 0u ||
+                    compressedLength > (uint.MaxValue - 1u) / ratio)
+                {
+                    throw new InvalidDataException("ZIP test entry has an unusable compressed size.");
+                }
+                WriteUInt32(
+                    archiveBytes,
+                    offset + 24,
+                    compressedLength * ratio + 1u);
+                return;
+            }
+
+            throw new InvalidDataException($"ZIP central-directory entry '{path}' was not found.");
+        }
+
+        private static ushort ReadUInt16(byte[] bytes, int offset)
+        {
+            return (ushort)(bytes[offset] | bytes[offset + 1] << 8);
+        }
+
+        private static uint ReadUInt32(byte[] bytes, int offset)
+        {
+            return (uint)(bytes[offset] |
+                bytes[offset + 1] << 8 |
+                bytes[offset + 2] << 16 |
+                bytes[offset + 3] << 24);
+        }
+
+        private static void WriteUInt32(byte[] bytes, int offset, uint value)
+        {
+            bytes[offset] = (byte)value;
+            bytes[offset + 1] = (byte)(value >> 8);
+            bytes[offset + 2] = (byte)(value >> 16);
+            bytes[offset + 3] = (byte)(value >> 24);
         }
     }
 }

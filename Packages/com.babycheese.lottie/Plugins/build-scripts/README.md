@@ -1,44 +1,57 @@
 # Native dependency builds
 
-These scripts fetch and verify immutable upstream commits, then build the native
-libraries used by Baby Cheese Lottie. They never write dependency sources or
-intermediates outside `Plugins/sources~` and `Plugins/build~`; both directories
-are ignored by the repository.
+These scripts fetch immutable upstream revisions, prepare tracked integration
+patches in disposable build copies, and build every native library shipped by
+Baby Cheese Lottie. Dependency sources and intermediates remain under
+Unity-ignored `Plugins/sources~` and `Plugins/build~`.
 
-## Pinned sources
+## Exact sources
 
 | Project | Upstream tag | Verified commit |
 |---|---|---|
 | ThorVG | `v1.0.7` | `1eef89b3ae16e7a00ccc7d8fadb493cc27f56d26` |
+| Clipper2 | `Clipper2_2.0.1` | `21ebba05db8894f0c7217ad35ea518080f324946` |
 | HarfBuzz | `14.2.1` | `56feae4035bdd48f62ba2b8d8c16232d4d89b3a4` |
 | FreeType | `VER-2-14-3` | `0a0221a1347e2f1e07c395263540026e9a0aa7c7` |
+| SheenBidi | `v3.0.0` | `cfe430e7375a7845b679adae9d51dac6deaa8858` |
 
-These mappings were verified against the primary repository APIs on 2026-07-13.
-`fetch-sources.sh` fetches each tag from its primary repository, resolves
-annotated tags to commits, and refuses a tag whose commit differs from the pin.
-Existing source trees must be clean; the script never discards local changes.
+`fetch-sources.sh` resolves annotated tags to commits and refuses drift or
+dirty existing worktrees. Clipper2's required ten-file source subset is tracked
+beside the scripts with `SHA256SUMS`; every build revalidates it.
 
-`build-ios.sh` and `build-webgl.sh` create a fresh ThorVG copy under
-`Plugins/build~` and apply `thorvg-static-weak-allocators.patch` there. The
-tracked patch makes ThorVG's four global scalar/array allocation operators weak
-and replaceable for Unity's final static link. The preparation step verifies
-all four annotations and leaves the pinned source checkout untouched. macOS and
-Android dynamic-library builds do not apply this patch.
+All ThorVG targets use clean archived source plus the tracked Unicode-text and
+Clipper2 merge-path patches. iOS and WebGL additionally apply weak allocator
+definitions for the final static link. WebGL builds a second isolated text
+dependency graph with prefixed FreeType symbols so Unity's own text exports
+cannot collide. Patch signature checks and Clipper2 byte comparisons are part
+of the scripts, not optional manual steps.
 
 ## Prerequisites
 
-- Git, Meson, Ninja, and pkg-config on the host.
-- `patchelf` for Android ELF SONAME/NEEDED normalization.
-- Xcode command-line tools for macOS and iOS.
-- The Android and WebGL modules for the project's exact Unity editor version.
+- Git, Meson, Ninja, pkg-config, and Perl `shasum` (or a compatible
+  `CLIPPER2_SHASUM`).
+- `patchelf` for Android SONAME/NEEDED normalization.
+- Xcode command-line tools for macOS; full `xcodebuild` for iOS.
+- Android and WebGL modules for the exact Unity editor version in
+  `ProjectSettings/ProjectVersion.txt`.
 
-The scripts use `ProjectSettings/ProjectVersion.txt` to locate a Unity Hub editor
-under `/Applications/Unity/Hub/Editor/<version>`. Set `UNITY_ROOT` when the
-editor is installed elsewhere. Executable paths can be overridden with
-`GIT`, `MESON`, `NINJA`, `PKG_CONFIG`, `XCRUN`, `XCODEBUILD`, `LIPO`, `OTOOL`,
-`INSTALL_NAME_TOOL`, `CODESIGN`, `LIBTOOL`, and `PATCHELF`.
+The default Unity root is
+`/Applications/Unity/Hub/Editor/<project-version>`. Override it with
+`UNITY_ROOT`. Tool overrides are `GIT`, `MESON`, `NINJA`, `PKG_CONFIG`,
+`XCRUN`, `XCODEBUILD`, `LIPO`, `OTOOL`, `INSTALL_NAME_TOOL`, `CODESIGN`,
+`LIBTOOL`, `PATCHELF`, and `CLIPPER2_SHASUM`.
+
+Platform overrides:
+
+- `MACOSX_DEPLOYMENT_TARGET` (default `12.0`);
+- `ANDROID_NDK_ROOT` (default Unity NDK) and `ANDROID_API` (default 23);
+- `UNITY_EMSCRIPTEN_ROOT` (default Unity WebGL Emscripten) and `EM_CONFIG`;
+  and
+- `IOS_DEPLOYMENT_TARGET` (default `13.0`).
 
 ## Commands
+
+Run from the repository root:
 
 ```sh
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/fetch-sources.sh
@@ -48,54 +61,82 @@ editor is installed elsewhere. Executable paths can be overridden with
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-ios.sh
 ```
 
-Useful platform overrides:
+Each platform command resets only its own directory below `Plugins/build~`,
+asserts every pin, builds from source, performs its platform-specific
+normalization/checks/smokes, and installs artifacts under `Plugins/`. The wider
+cross-platform ABI/export/importer audit described below is a separate final
+verification step.
 
-- `MACOSX_DEPLOYMENT_TARGET` defaults to `12.0`.
-- `ANDROID_NDK_ROOT` defaults to Unity's bundled NDK; `ANDROID_API` defaults to
-  API 23.
-- `UNITY_EMSCRIPTEN_ROOT` defaults to Unity's bundled WebGL Emscripten root.
-  `EM_CONFIG` can override its `.emscripten` configuration.
-- `IOS_DEPLOYMENT_TARGET` defaults to `13.0`.
+## Configuration
+
+ThorVG enables the CPU renderer, C API, partial rendering, file input, and
+Lottie/SVG/PNG/JPEG/WebP loaders. Its `extra` option is empty, so JerryScript and
+OpenMP do not ship. WebGL disables native threading.
+
+HarfBuzz is built with FreeType and subsetting. The package text ABI adds
+SheenBidi and exposes exactly nine functions for font lifetime, coverage,
+shaping, outline extraction, subsetting, bidi runs, script runs, and mirrors.
+ThorVG exposes the 20 functions currently declared by managed code, including
+Lottie slot generation/application/deletion for typed runtime bindings.
+
+The merge patch compiles the retained Clipper2 engine into ThorVG and implements
+Lottie merge modes 1–5 with ordered modifiers and bounded adaptive cubic
+flattening. The Unicode patch makes ThorVG's text selector iteration
+Unicode-scalar aware. Expression execution is intentionally absent from native
+runtime builds; editor Jint baking supplies ordinary keyframes/bindings.
 
 ## Outputs
 
 | Target | Outputs |
 |---|---|
-| macOS | Universal arm64/x86_64 dylibs in `Plugins/macOS/` |
-| Android | Shared libraries with Unity-compatible unversioned SONAMEs in `Plugins/Android/<abi>/` for `arm64-v8a`, `armeabi-v7a`, and `x86_64` |
-| WebGL | Emscripten static archives in `Plugins/WebGL/` |
-| iOS | One aggregate device arm64 plus universal simulator XCFramework in `Plugins/iOS/` |
+| macOS | Six universal arm64/x86_64 dylibs in `Plugins/macOS/`, loader-path normalized and ad-hoc signed |
+| Android | Six stripped shared libraries in each of `arm64-v8a`, `armeabi-v7a`, and `x86_64`, with unversioned dependencies and 16 KiB alignment |
+| WebGL | Six wasm32 archives in `Plugins/WebGL/`; the enabled text aggregate prefixes its private FreeType symbols |
+| iOS | One XCFramework containing aggregate arm64 device and arm64/x86_64 simulator archives |
 
-The build includes `libharfbuzz-subset` in addition to the main HarfBuzz
-library. ThorVG is configured with its CPU renderer, C API, and Lottie/SVG/PNG/
-JPG/WebP loaders. Its `extra` array is empty so JerryScript expressions and
-OpenMP are not shipped. Runtime expressions are therefore unsupported until
-the editor expression-baking pipeline is implemented. WebGL
-disables ThorVG and HarfBuzz multithreading; all other targets enable ThorVG's
-task scheduler.
+The six logical components are ThorVG, the Baby Cheese text ABI, FreeType,
+HarfBuzz, HarfBuzz Subset, and SheenBidi. On WebGL, the enabled text aggregate
+contains its dependency objects and prefixes FreeType only; HarfBuzz and
+SheenBidi retain their upstream C symbol names. The four standalone dependency
+archives are disabled and retained for build reproducibility. On iOS, all six
+components are folded into one aggregate per architecture.
 
-Unity automatically links only WebGL `libthorvg.a`. The FreeType, HarfBuzz, and
-HarfBuzz Subset WebGL archives remain shipped for provenance and future text
-integration, but their PluginImporters are disabled because Unity 6 already
-exports overlapping text symbols. The iOS aggregate XCFramework is linked and
-not embedded; the package post-build hook preserves the UnityFramework link and
-removes any application Embed Frameworks entry.
+## Script checks and final artifact audit
 
-Checked-in static artifact hashes from the verified 2026-07-13 build are:
+The macOS script creates/validates universal inputs, rewrites loader paths,
+ad-hoc signs outputs, and runs:
+
+- the ThorVG Unicode rendering smoke;
+- merge modes 1–5 plus one-operand, ordering, transform, fill-rule, Trim,
+  Repeater, nested-group, and stroke-boundary cases; and
+- a text-selector cluster smoke proving non-bijective Latin ligature, Arabic,
+  and Devanagari cluster mappings.
+
+Android's script builds all ABIs, sets 16 KiB linker flags, normalizes
+SONAME/NEEDED, and strips outputs. WebGL's script verifies FreeType isolation,
+the nine text exports, and the prepared weak allocator source. iOS builds and
+aggregates all architectures before `xcodebuild -create-xcframework`.
+
+After all four scripts exited 0 on 2026-07-14, a separate read-only artifact
+audit verified all 18 Android ELFs for architecture/class, ≥16 KiB LOAD
+alignment, normalized dependencies, importer declarations, and 20 + 9 strong
+exports; all six WebGL wasm32 archives, exports, weak allocators, FreeType
+isolation, and ThorVG dependencies; every iOS architecture archive, plist,
+exports, and weak-external allocators; and the macOS architectures, loader
+paths, signatures, and exports.
+
+Primary hashes from that final build/audit:
 
 | Artifact | SHA-256 |
 |---|---|
-| `Plugins/WebGL/libthorvg.a` | `a9620d64f3210c0ac3707d9848cccfa56c66b1709b66e625b00454961c955768` |
-| iOS device `libbabycheese_lottie_native.a` | `ad0b1be8b27a2fc71198504d154ac33a9162e53f94f86f384057265d669b4855` |
-| iOS simulator `libbabycheese_lottie_native.a` | `90fa37c1ffa2d1f36234f61135c32946f9644672d27cd33e90cece555fdf0a34` |
+| merge patch | `cca7a16cd1cb88c89de87586a8b7374f7c27dcb7cb01b2adb288890b89a48ff1` |
+| macOS ThorVG | `0576ae7d9ae5e1a427bcf2bf5a98af9b6e9d4e22c13a303c1450255ed81cbff3` |
+| Android arm64 text / ThorVG | `a51ec37a095722a40af9dd521d60891e73496c82e1b7725c701a4e187d2b6dd5` / `f3853ee8dfc38a4a46c1a3e85e167fabc8dcb71000c4f314ad1127ae39bd88ba` |
+| Android armv7 text / ThorVG | `60bf2b74229b84535a77c1b65d1f273fbefd8fd0bde9f37a3a5edf65d700aa51` / `6a2c2e5125c42df9885d392fe879fa9c21ace15778793ed3c4e28f63f6a303b8` |
+| Android x86_64 text / ThorVG | `faab81967ab3065c70a87b9f9c84021a41b8052171beffa006af3131a75f0a2d` / `e351dc5f2ba70b8472eaf6e54170ef0c8e9a1e2f3c739a78126dc38aad903a04` |
+| WebGL text / ThorVG | `75ca4e9a06a738c16460bb54dc154bc2175e5e027c2802e402114d8ae09533c0` / `ad7cfdac15cf5913758ef999811fb1e5b28baf150a04304e039dddd2804a3778` |
+| iOS device aggregate | `9e533bd98ab0a3296b9c329e4fda2265e16e8072a30bb330b944d11707b40ddb` |
+| iOS simulator aggregate | `ac578f1221ad3f85fad38e6e76bf688b38aafbd3d03f68b0e2a25882189a7f22` |
 
-The verified players used Unity `6000.3.10f1`: macOS Mono built with zero errors
-and warnings; the Android ARM64 IL2CPP BuildReport recorded zero errors and
-warnings while its raw compiler log contained one Unity clang option-order
-warning; WebGL built with zero errors and two Unity URP template macro warnings;
-and iOS DeviceSDK generation had zero errors and warnings. The Android package
-contained all four native libraries and passed `zipalign -P 16`. The
-signing-disabled Xcode link succeeded with all 17 used ThorVG C ABI symbols and
-no duplicate allocator errors; its generated/toolchain output contained 129
-warning lines. Android and iOS were not run on devices; these build results are
-integration evidence, not full Lottie-conformance evidence.
+See [../../NATIVE_INTEGRATION.md](../../NATIVE_INTEGRATION.md) for importer,
+ABI, lifetime, fallback, and final-link details.

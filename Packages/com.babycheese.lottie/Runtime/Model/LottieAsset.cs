@@ -42,7 +42,8 @@ namespace BabyCheese.Lottie
         PolystarRoundness = 1 << 26,
         AnimatedMiterLimits = 1 << 27,
         UnsafePaintOrder = 1 << 28,
-        TopologyChangingPaths = 1 << 29,
+        IntegerFrameBakedAnimation = 1 << 29,
+        TopologyChangingPaths = IntegerFrameBakedAnimation,
         MalformedShapePayloads = 1 << 30,
         InvalidStrokeStyles = int.MinValue
     }
@@ -534,9 +535,15 @@ namespace BabyCheese.Lottie
             themes = importedThemes ?? Array.Empty<LottieTheme>();
             bindings = importedBindings ?? Array.Empty<LottieBinding>();
             textPlan = importedTextPlan;
+            bool declaresText =
+                (nativeFeatures & LottieFeature.Text) != LottieFeature.None;
+            bool validTextDeclaration = textPlan != null &&
+                (textPlan.NativePreparationUnavailable
+                    ? declaresText
+                    : textPlan.HasText == declaresText);
             bool validTextPlan = ValidateTextPlan(textPlan) &&
-                                 textPlan.HasText ==
-                                 ((nativeFeatures & LottieFeature.Text) != LottieFeature.None);
+                                 ValidateTextTemplate(textPlan, sourceJsonUtf8) &&
+                                 validTextDeclaration;
             bool validThemes = ValidateThemes(
                 themes,
                 initialThemeId,
@@ -559,6 +566,14 @@ namespace BabyCheese.Lottie
             if (!string.IsNullOrEmpty(themeId) && index < 0)
                 throw new ArgumentException($"The Lottie asset has no compatible theme '{themeId}'.", nameof(themeId));
             return index >= 0 ? themes[index].SourceJsonUtf8 : sourceJsonUtf8;
+        }
+
+        internal LottieTextPlan GetTextPlan(string themeId)
+        {
+            int index = FindThemeIndex(themeId);
+            if (!string.IsNullOrEmpty(themeId) && index < 0)
+                throw new ArgumentException($"The Lottie asset has no compatible theme '{themeId}'.", nameof(themeId));
+            return index >= 0 ? themes[index].TextPlan : textPlan;
         }
 
         private void OnDisable()
@@ -616,6 +631,7 @@ namespace BabyCheese.Lottie
                     theme.SourceJsonUtf8.Length == 0 ||
                     !LottieBakedIr.TryReadHeader(theme.BakedIr, out _, out _) ||
                     !ValidateTextPlan(theme.TextPlan) ||
+                    !ValidateTextTemplate(theme.TextPlan, theme.SourceJsonUtf8) ||
                     !AreTextPlanSchemasCompatible(baselineTextPlan, theme.TextPlan))
                 {
                     return false;
@@ -651,30 +667,64 @@ namespace BabyCheese.Lottie
 
         private static bool ValidateTextPlan(LottieTextPlan plan)
         {
-            if (plan == null || !plan.IsComplete)
+            if (plan == null)
+                return false;
+            if (plan.NativePreparationUnavailable)
+            {
+                return !plan.IsComplete && !plan.HasText &&
+                       plan.Fonts.Length == 0 && plan.Diagnostics.Length != 0 &&
+                       !plan.HasRuntimeTemplate;
+            }
+            if (!plan.IsComplete)
                 return false;
 
             ReadOnlySpan<LottieTextFontPlan> importedFonts = plan.Fonts;
+            var fontIds = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
             for (var index = 0; index < importedFonts.Length; index++)
             {
                 LottieTextFontPlan font = importedFonts[index];
-                if (font == null || string.IsNullOrEmpty(font.Id) || font.Bytes.Length == 0)
+                if (font == null || string.IsNullOrEmpty(font.Id) || font.Bytes.Length == 0 ||
+                    font.FaceIndex < 0 || !fontIds.Add(font.Id))
                     return false;
-                for (var earlier = 0; earlier < index; earlier++)
-                {
-                    if (string.Equals(importedFonts[earlier].Id, font.Id, StringComparison.Ordinal))
-                        return false;
-                }
             }
 
             ReadOnlySpan<LottieTextLayerPlan> importedLayers = plan.Layers;
             if (importedLayers.Length == 0)
-                return importedFonts.Length == 0;
+                return importedFonts.Length == 0 && !plan.HasRuntimeTemplate;
+            var needsRuntimeTemplate = false;
+            var runtimeMarkers = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            var syntheticFontIds = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            if (plan.HasRuntimeTemplate &&
+                (!runtimeMarkers.Add(plan.RuntimeFontMarker) ||
+                 !runtimeMarkers.Add(plan.RuntimeGlyphMarker)))
+            {
+                return false;
+            }
             for (var index = 0; index < importedLayers.Length; index++)
             {
                 LottieTextLayerPlan layer = importedLayers[index];
-                if (layer == null || layer.SupportsDynamicText || layer.Documents.Length == 0)
+                if (layer == null || layer.Documents.Length == 0 ||
+                    layer.SupportsDynamicText &&
+                    (string.IsNullOrEmpty(layer.DynamicTextKey) || !layer.RequiresRuntimeGeneration))
                     return false;
+                if (layer.RequiresRuntimeGeneration)
+                {
+                    needsRuntimeTemplate = true;
+                    if (string.IsNullOrEmpty(layer.SyntheticFontId) ||
+                        !syntheticFontIds.Add(layer.SyntheticFontId))
+                        return false;
+                    ReadOnlySpan<LottieTextDocumentKeyframe> documents = layer.Documents;
+                    for (var documentIndex = 0; documentIndex < documents.Length; documentIndex++)
+                    {
+                        if (string.IsNullOrEmpty(documents[documentIndex].ResolvedFontId) ||
+                            !fontIds.Contains(documents[documentIndex].ResolvedFontId) ||
+                            string.IsNullOrEmpty(documents[documentIndex].RuntimeTextMarker) ||
+                            !runtimeMarkers.Add(documents[documentIndex].RuntimeTextMarker))
+                        {
+                            return false;
+                        }
+                    }
+                }
                 for (var earlier = 0; earlier < index; earlier++)
                 {
                     LottieTextLayerPlan previous = importedLayers[earlier];
@@ -685,7 +735,66 @@ namespace BabyCheese.Lottie
                     }
                 }
             }
+            return plan.HasRuntimeTemplate == needsRuntimeTemplate;
+        }
+
+        private static bool ValidateTextTemplate(
+            LottieTextPlan plan,
+            ReadOnlySpan<byte> sourceJson)
+        {
+            if (plan == null || !plan.HasRuntimeTemplate)
+                return true;
+            if (CountQuotedAscii(sourceJson, plan.RuntimeFontMarker) != 1 ||
+                CountQuotedAscii(sourceJson, plan.RuntimeGlyphMarker) != 1)
+            {
+                return false;
+            }
+            ReadOnlySpan<LottieTextLayerPlan> layers = plan.Layers;
+            for (var layerIndex = 0; layerIndex < layers.Length; layerIndex++)
+            {
+                LottieTextLayerPlan layer = layers[layerIndex];
+                if (layer == null || !layer.RequiresRuntimeGeneration)
+                    continue;
+                ReadOnlySpan<LottieTextDocumentKeyframe> documents = layer.Documents;
+                for (var documentIndex = 0; documentIndex < documents.Length; documentIndex++)
+                {
+                    if (CountQuotedAscii(
+                            sourceJson,
+                            documents[documentIndex].RuntimeTextMarker) != 1)
+                    {
+                        return false;
+                    }
+                }
+            }
             return true;
+        }
+
+        private static int CountQuotedAscii(ReadOnlySpan<byte> source, string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return 0;
+            int width = checked(value.Length + 2);
+            if (source.Length < width)
+                return 0;
+            var count = 0;
+            for (var offset = 0; offset <= source.Length - width; offset++)
+            {
+                if (source[offset] != (byte)'"' || source[offset + width - 1] != (byte)'"')
+                    continue;
+                var matches = true;
+                for (var index = 0; index < value.Length; index++)
+                {
+                    char character = value[index];
+                    if (character > 0x7f || source[offset + index + 1] != (byte)character)
+                    {
+                        matches = false;
+                        break;
+                    }
+                }
+                if (matches)
+                    count++;
+            }
+            return count;
         }
 
         private static bool AreTextPlanSchemasCompatible(
@@ -694,6 +803,11 @@ namespace BabyCheese.Lottie
         {
             if (baseline == null || candidate == null)
                 return false;
+            if (baseline.NativePreparationUnavailable !=
+                candidate.NativePreparationUnavailable)
+            {
+                return false;
+            }
             ReadOnlySpan<LottieTextLayerPlan> baselineLayers = baseline.Layers;
             ReadOnlySpan<LottieTextLayerPlan> candidateLayers = candidate.Layers;
             if (baselineLayers.Length != candidateLayers.Length)
@@ -702,7 +816,15 @@ namespace BabyCheese.Lottie
             {
                 if (baselineLayers[index].CompositionSlot != candidateLayers[index].CompositionSlot ||
                     baselineLayers[index].SourceArraySlot != candidateLayers[index].SourceArraySlot ||
-                    baselineLayers[index].LayerIndex != candidateLayers[index].LayerIndex)
+                    baselineLayers[index].LayerIndex != candidateLayers[index].LayerIndex ||
+                    baselineLayers[index].SupportsDynamicText != candidateLayers[index].SupportsDynamicText ||
+                    baselineLayers[index].RequiresRuntimeGeneration !=
+                    candidateLayers[index].RequiresRuntimeGeneration ||
+                    !string.Equals(
+                        baselineLayers[index].DynamicTextKey,
+                        candidateLayers[index].DynamicTextKey,
+                        StringComparison.Ordinal) ||
+                    baselineLayers[index].Documents.Length != candidateLayers[index].Documents.Length)
                 {
                     return false;
                 }

@@ -86,6 +86,52 @@ namespace BabyCheese.Lottie.Editor
             dynamicKey = string.Empty;
             return false;
         }
+
+        internal UnityEngine.Object GetAssignedFontAsset(string fontName)
+        {
+            LottieFontMapping[] available = mappings ?? Array.Empty<LottieFontMapping>();
+            for (var index = 0; index < available.Length; index++)
+            {
+                if (available[index] != null && available[index].MatchesFontName(fontName))
+                    return available[index].FontAsset;
+            }
+            return null;
+        }
+
+        internal void AssignFontAsset(string fontName, UnityEngine.Object fontAsset)
+        {
+            if (string.IsNullOrWhiteSpace(fontName))
+                throw new ArgumentException("Lottie font name must be non-empty.", nameof(fontName));
+
+            LottieFontMapping[] available = mappings ?? Array.Empty<LottieFontMapping>();
+            for (var index = 0; index < available.Length; index++)
+            {
+                if (available[index] == null || !available[index].MatchesFontName(fontName))
+                    continue;
+                if (fontAsset == null)
+                {
+                    for (var moveIndex = index;
+                         moveIndex < available.Length - 1;
+                         moveIndex++)
+                    {
+                        available[moveIndex] = available[moveIndex + 1];
+                    }
+                    Array.Resize(ref available, available.Length - 1);
+                    mappings = available;
+                    return;
+                }
+                available[index].AssignAsset(fontAsset);
+                mappings = available;
+                return;
+            }
+
+            if (fontAsset == null)
+                return;
+
+            Array.Resize(ref available, available.Length + 1);
+            available[available.Length - 1] = new LottieFontMapping(fontName, fontAsset);
+            mappings = available;
+        }
     }
 
     [Serializable]
@@ -104,6 +150,36 @@ namespace BabyCheese.Lottie.Editor
 
         internal int FaceIndex => faceIndex;
         internal bool UsesSystemFont => fontAsset == null && allowSystemFont;
+        internal UnityEngine.Object FontAsset => fontAsset;
+
+        public LottieFontMapping()
+        {
+        }
+
+        internal LottieFontMapping(string fontName, UnityEngine.Object assignedAsset)
+        {
+            lottieFontName = fontName?.Trim() ?? string.Empty;
+            family = string.Empty;
+            style = string.Empty;
+            fontAsset = assignedAsset;
+            faceIndex = 0;
+            allowSystemFont = false;
+            systemFontPath = string.Empty;
+        }
+
+        internal bool MatchesFontName(string fontName)
+        {
+            return !string.IsNullOrWhiteSpace(lottieFontName) &&
+                   Same(lottieFontName, fontName);
+        }
+
+        internal void AssignAsset(UnityEngine.Object assignedAsset)
+        {
+            fontAsset = assignedAsset;
+            faceIndex = 0;
+            allowSystemFont = false;
+            systemFontPath = string.Empty;
+        }
 
         internal bool TryMatch(
             string fontName,

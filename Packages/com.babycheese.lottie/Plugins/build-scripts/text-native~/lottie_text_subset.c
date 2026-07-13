@@ -17,6 +17,7 @@ bc_text_result bc_text_font_subset(bc_text_font *font,
     hb_face_t *face;
     hb_subset_input_t *input;
     hb_set_t *unicodes;
+    hb_set_t *name_ids;
     hb_face_t *subset_face;
     hb_blob_t *subset_blob;
     const char *data;
@@ -40,6 +41,11 @@ bc_text_result bc_text_font_subset(bc_text_font *font,
         return BC_TEXT_ALLOCATION_FAILED;
     }
     unicodes = hb_subset_input_unicode_set(input);
+    name_ids = hb_subset_input_set(input, HB_SUBSET_SETS_NAME_ID);
+    /* Preserve copyright plus OFL license text/URL records when the source has them. */
+    hb_set_add(name_ids, 0u);
+    hb_set_add(name_ids, 13u);
+    hb_set_add(name_ids, 14u);
     hb_subset_input_set_flags(input,
         HB_SUBSET_FLAGS_NO_HINTING | HB_SUBSET_FLAGS_RETAIN_GIDS);
     for (index = 0u; index < codepoint_count; index++) {

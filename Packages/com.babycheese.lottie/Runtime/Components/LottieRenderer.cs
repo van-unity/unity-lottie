@@ -19,13 +19,32 @@ namespace BabyCheese.Lottie
         Native = 2
     }
 
+    public enum LottieLightingMode
+    {
+        Unlit = 0,
+        Lit = 1
+    }
+
     [ExecuteAlways]
     [DisallowMultipleComponent]
     [RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
     public sealed class LottieRenderer : MonoBehaviour
     {
-        private const string DefaultMaterialResourcePath = "BabyCheese/LottieDefault";
+        private const string DefaultUnlitMaterialResourcePath = "BabyCheese/LottieDefault";
+        private const string DefaultLitMaterialResourcePath = "BabyCheese/LottieLit";
+        private const string CompatibleShaderName = "BabyCheese/Lottie/Unlit";
+        private const string LitShaderKeyword = "_LOTTIE_LIT";
         private const int MaxMarkerTraversalsPerAdvance = 1024;
+
+        private static readonly int OpacityPropertyId = Shader.PropertyToID("_Opacity");
+        private static readonly int MainTexturePropertyId = Shader.PropertyToID("_MainTex");
+        private static readonly int UseTexturePropertyId = Shader.PropertyToID("_UseTexture");
+        private static readonly int LitPropertyId = Shader.PropertyToID("_LottieLit");
+        private static readonly int GradientAtlasPropertyId =
+            Shader.PropertyToID("_LottieGradientAtlas");
+        private static readonly int FramePropertyId = Shader.PropertyToID("_LottieFrame");
+        private static readonly int FrameSelectionPropertyId =
+            Shader.PropertyToID("_LottieUseFrameSelection");
 
         [SerializeField] private LottieAsset asset;
         [SerializeField] private bool playOnEnable = true;
@@ -34,20 +53,22 @@ namespace BabyCheese.Lottie
         [SerializeField] private float speed = 1f;
         [SerializeField] private bool billboard;
         [SerializeField] private Material materialOverride;
+        [SerializeField] private LottieLightingMode lightingMode;
         [SerializeField] private string sortingLayerName = "Default";
         [SerializeField] private int sortingOrder;
 
         private MeshFilter meshFilter;
         private MeshRenderer meshRenderer;
         private ILottieRenderBackend backend;
-        private Material defaultMaterial;
+        private Material preparedMaterial;
+        private bool ownsPreparedMaterial;
+        private Material warnedMaterialOverride;
         private float timeSeconds;
         private float segmentStart;
         private float segmentEnd;
         private bool playing;
         private bool pingPongForward = true;
         private bool warnedAboutFallback;
-        private bool warnedAboutNativeLimitations;
         private bool warnedAboutMarkerReplayLimit;
         private LottieAsset preparedAsset;
         private string activeThemeId = string.Empty;
@@ -81,6 +102,7 @@ namespace BabyCheese.Lottie
         public float NormalizedTime => asset != null && asset.DurationSeconds > 0f
             ? Mathf.Clamp01(timeSeconds / asset.DurationSeconds)
             : 0f;
+        public bool PlayOnEnable { get => playOnEnable; set => playOnEnable = value; }
         public float Speed { get => speed; set => speed = value; }
         public LottieLoopMode LoopMode
         {
@@ -103,7 +125,7 @@ namespace BabyCheese.Lottie
                 backendPreference = value;
                 playbackRevision++;
                 if (isActiveAndEnabled)
-                    Prepare();
+                    ReprepareVariantPreservingPlayback();
             }
         }
         public string ActiveThemeId => activeThemeId;
@@ -112,6 +134,58 @@ namespace BabyCheese.Lottie
         public ReadOnlySpan<LottieBinding> AvailableBindings =>
             asset != null ? asset.Bindings : ReadOnlySpan<LottieBinding>.Empty;
         public bool Billboard { get => billboard; set => billboard = value; }
+        public Material MaterialOverride
+        {
+            get => materialOverride;
+            set
+            {
+                if (materialOverride == value)
+                    return;
+                materialOverride = value;
+                warnedMaterialOverride = null;
+                playbackRevision++;
+                if (isActiveAndEnabled)
+                    ReprepareVariantPreservingPlayback();
+            }
+        }
+        public LottieLightingMode LightingMode
+        {
+            get => lightingMode;
+            set
+            {
+                if (lightingMode == value)
+                    return;
+                lightingMode = value;
+                playbackRevision++;
+                if (isActiveAndEnabled)
+                    ReprepareVariantPreservingPlayback();
+            }
+        }
+        public string SortingLayerName
+        {
+            get => sortingLayerName;
+            set
+            {
+                string normalized = string.IsNullOrEmpty(value) ? "Default" : value;
+                if (string.Equals(sortingLayerName, normalized, StringComparison.Ordinal))
+                    return;
+                sortingLayerName = normalized;
+                CacheComponents();
+                ApplyRendererSettings();
+            }
+        }
+        public int SortingOrder
+        {
+            get => sortingOrder;
+            set
+            {
+                if (sortingOrder == value)
+                    return;
+                sortingOrder = value;
+                CacheComponents();
+                ApplyRendererSettings();
+            }
+        }
         public RenderPath ActiveRenderPath => backend is ThorVGBackend ? RenderPath.Native : RenderPath.Mesh;
         public Texture OutputTexture => (backend as ThorVGBackend)?.OutputTexture;
         public int VertexCount => meshFilter != null && meshFilter.sharedMesh != null
@@ -120,8 +194,8 @@ namespace BabyCheese.Lottie
 
         /// <summary>
         /// Reads the currently evaluated value for a stable property id on the managed backend.
-        /// Supported static-geometry transform, opacity, and solid-color channels also drive
-        /// the managed render directly; morphing channels retain baked-frame rendering.
+        /// Encoded static and topology-stable morph geometry/style channels also drive the
+        /// managed render directly; channels outside those bounded lanes retain baked rendering.
         /// </summary>
         public bool TryGetEvaluatedProperty(ulong propertyId, out Vector4 value)
         {
@@ -153,14 +227,14 @@ namespace BabyCheese.Lottie
             playbackRevision++;
             playing = false;
             ReleaseBackend();
-            ReleaseDefaultMaterial();
+            ReleasePreparedMaterial();
         }
 
         private void OnDestroy()
         {
             playbackRevision++;
             ReleaseBackend();
-            ReleaseDefaultMaterial();
+            ReleasePreparedMaterial();
         }
 
         private void Update()
@@ -173,10 +247,13 @@ namespace BabyCheese.Lottie
 
         private void LateUpdate()
         {
-            if (!billboard || Camera.main == null)
+            if (!billboard)
                 return;
 
-            var cameraTransform = Camera.main.transform;
+            Camera mainCamera = Camera.main;
+            if (mainCamera == null)
+                return;
+            var cameraTransform = mainCamera.transform;
             transform.rotation = Quaternion.LookRotation(cameraTransform.forward, cameraTransform.up);
         }
 
@@ -334,19 +411,41 @@ namespace BabyCheese.Lottie
             int index = FindBinding(bindingId, LottieBindingValueKind.Boolean);
             if (index < 0)
                 return false;
+            bool previousValue = bindingBooleanValues[index];
+            byte previousAssigned = assignedBindings[index];
             bindingBooleanValues[index] = value;
             assignedBindings[index] = 1;
-            return ApplyBindingState();
+            if (ApplyBindingState())
+                return true;
+
+            bindingBooleanValues[index] = previousValue;
+            assignedBindings[index] = previousAssigned;
+            ApplyBindingState();
+            return false;
         }
 
         public bool TrySetText(string bindingId, string value)
         {
             int index = FindBinding(bindingId, LottieBindingValueKind.Text);
-            if (index < 0 || value == null)
+            if (index < 0 || value == null ||
+                !LottieUnicode.TryValidate(value, out _) ||
+                !HasDynamicTextLayer(asset.GetTextPlan(activeThemeId), bindingId))
+            {
                 return false;
+            }
+            string previousValue = bindingTextValues[index];
+            byte previousAssigned = assignedBindings[index];
             bindingTextValues[index] = value;
             assignedBindings[index] = 1;
-            return ApplyBindingState();
+            playbackRevision++;
+            if (TryReloadRuntimeText(out string failure, out bool attemptedReprepare))
+                return true;
+
+            bindingTextValues[index] = previousValue;
+            assignedBindings[index] = previousAssigned;
+            RestoreRuntimeTextAfterFailedReload(attemptedReprepare);
+            Debug.LogWarning($"Lottie text update failed: {failure}", this);
+            return false;
         }
 
         public bool ResetBinding(string bindingId)
@@ -354,16 +453,51 @@ namespace BabyCheese.Lottie
             int index = FindBinding(bindingId, null);
             if (index < 0)
                 return false;
+            if (asset.Bindings[index].ValueKind == LottieBindingValueKind.Text)
+            {
+                if (assignedBindings[index] == 0)
+                    return true;
+                byte previousAssigned = assignedBindings[index];
+                assignedBindings[index] = 0;
+                playbackRevision++;
+                if (TryReloadRuntimeText(out string failure, out bool attemptedReprepare))
+                    return true;
+                assignedBindings[index] = previousAssigned;
+                RestoreRuntimeTextAfterFailedReload(attemptedReprepare);
+                Debug.LogWarning($"Lottie text reset failed: {failure}", this);
+                return false;
+            }
+            byte previousNonTextAssigned = assignedBindings[index];
             assignedBindings[index] = 0;
-            return ApplyBindingState();
+            if (ApplyBindingState())
+                return true;
+
+            assignedBindings[index] = previousNonTextAssigned;
+            ApplyBindingState();
+            return false;
         }
 
         public void ResetBindings()
         {
             if (assignedBindings.Length == 0)
                 return;
+            byte[] previous = (byte[])assignedBindings.Clone();
+            bool rebuildText = HasAssignedRuntimeText();
             Array.Clear(assignedBindings, 0, assignedBindings.Length);
-            ApplyBindingState();
+            if (!rebuildText || backend is not ThorVGBackend)
+            {
+                if (ApplyBindingState())
+                    return;
+                Array.Copy(previous, assignedBindings, assignedBindings.Length);
+                ApplyBindingState();
+                return;
+            }
+            playbackRevision++;
+            if (TryReloadRuntimeText(out string failure, out bool attemptedReprepare))
+                return;
+            Array.Copy(previous, assignedBindings, assignedBindings.Length);
+            RestoreRuntimeTextAfterFailedReload(attemptedReprepare);
+            Debug.LogWarning($"Lottie text reset failed: {failure}", this);
         }
 
         /// <summary>Advances playback without reading Unity time; useful for deterministic callers and tests.</summary>
@@ -444,11 +578,11 @@ namespace BabyCheese.Lottie
                 preparedAsset = asset;
                 activeThemeId = asset != null ? asset.InitialThemeId : string.Empty;
                 warnedAboutFallback = false;
-                warnedAboutNativeLimitations = false;
                 warnedAboutMarkerReplayLimit = false;
             }
             EnsureBindingState();
             ReleaseBackend();
+            ReleasePreparedMaterial();
             CacheComponents();
             ApplyRendererSettings();
             timeSeconds = 0f;
@@ -459,7 +593,8 @@ namespace BabyCheese.Lottie
             if (asset == null || !asset.IsValid)
                 return;
 
-            EnsureMaterial();
+            if (!EnsureMaterial())
+                return;
             bool tryNative = backendPreference != LottieBackendPreference.Managed &&
                              (backendPreference == LottieBackendPreference.Native ||
                               asset.PreferredRenderPath == RenderPath.Native);
@@ -470,7 +605,6 @@ namespace BabyCheese.Lottie
                 if (native.Supports(asset, RenderPath.Native) && native.TryPrepare(this, asset, out nativeFailure))
                 {
                     backend = native;
-                    WarnAboutNativeLimitations();
                     return;
                 }
 
@@ -505,9 +639,17 @@ namespace BabyCheese.Lottie
             int index = FindBinding(bindingId, kind);
             if (index < 0)
                 return false;
+            Vector4 previousValue = bindingNumericValues[index];
+            byte previousAssigned = assignedBindings[index];
             bindingNumericValues[index] = value;
             assignedBindings[index] = 1;
-            return ApplyBindingState();
+            if (ApplyBindingState())
+                return true;
+
+            bindingNumericValues[index] = previousValue;
+            assignedBindings[index] = previousAssigned;
+            ApplyBindingState();
+            return false;
         }
 
         private int FindBinding(string bindingId, LottieBindingValueKind? requiredKind)
@@ -595,10 +737,107 @@ namespace BabyCheese.Lottie
             {
                 warnedAboutManagedBindings = true;
                 Debug.LogWarning(
-                    $"Lottie asset '{asset.name}' has a binding that cannot drive its managed static-geometry " +
-                    "transform, opacity, or single-solid-color channels. Select the native backend for arbitrary " +
-                    "property or text bindings; unsupported managed channels remain at their deterministic fallback.",
+                    $"Lottie asset '{asset.name}' has a binding outside its encoded managed static or " +
+                    "topology-stable morph channels. Select the native backend for arbitrary property or text " +
+                    "bindings; unencoded managed channels remain at their deterministic fallback.",
                     this);
+            }
+            return false;
+        }
+
+        internal string[] BuildRuntimeTextOverrides(LottieTextPlan plan)
+        {
+            EnsureBindingState();
+            ReadOnlySpan<LottieTextLayerPlan> layers = plan != null
+                ? plan.Layers
+                : ReadOnlySpan<LottieTextLayerPlan>.Empty;
+            var result = new string[layers.Length];
+            if (asset == null || layers.Length == 0)
+                return result;
+
+            ReadOnlySpan<LottieBinding> available = asset.Bindings;
+            for (var layerIndex = 0; layerIndex < layers.Length; layerIndex++)
+            {
+                LottieTextLayerPlan layer = layers[layerIndex];
+                if (layer == null || !layer.RequiresRuntimeGeneration)
+                    continue;
+                for (var bindingIndex = 0; bindingIndex < available.Length; bindingIndex++)
+                {
+                    if (available[bindingIndex].ValueKind != LottieBindingValueKind.Text ||
+                        assignedBindings[bindingIndex] == 0 ||
+                        !string.Equals(
+                            available[bindingIndex].Id,
+                            layer.DynamicTextKey,
+                            StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    result[layerIndex] = bindingTextValues[bindingIndex];
+                    break;
+                }
+            }
+            return result;
+        }
+
+        private bool TryReloadRuntimeText(
+            out string failure,
+            out bool attemptedReprepare)
+        {
+            attemptedReprepare = false;
+            failure = string.Empty;
+            if (!isActiveAndEnabled || backend == null)
+                return true;
+            if (backend is not ThorVGBackend native)
+            {
+                failure = "dynamic text requires the Native backend on an active renderer";
+                return false;
+            }
+            if (!native.TryValidateRuntimeTextState(this, out failure))
+                return false;
+
+            attemptedReprepare = true;
+            if (ReprepareVariantPreservingPlayback() && backend is ThorVGBackend)
+                return true;
+            failure = "ThorVG could not reload the shaped local-glyph animation";
+            return false;
+        }
+
+        private void RestoreRuntimeTextAfterFailedReload(bool attemptedReprepare)
+        {
+            playbackRevision++;
+            if (attemptedReprepare && isActiveAndEnabled)
+                ReprepareVariantPreservingPlayback();
+        }
+
+        private bool HasAssignedRuntimeText()
+        {
+            if (asset == null)
+                return false;
+            ReadOnlySpan<LottieBinding> available = asset.Bindings;
+            for (var index = 0; index < assignedBindings.Length; index++)
+            {
+                if (assignedBindings[index] != 0 &&
+                    available[index].ValueKind == LottieBindingValueKind.Text)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool HasDynamicTextLayer(LottieTextPlan plan, string bindingId)
+        {
+            if (plan == null)
+                return false;
+            ReadOnlySpan<LottieTextLayerPlan> layers = plan.Layers;
+            for (var index = 0; index < layers.Length; index++)
+            {
+                LottieTextLayerPlan layer = layers[index];
+                if (layer != null && layer.SupportsDynamicText &&
+                    string.Equals(layer.DynamicTextKey, bindingId, StringComparison.Ordinal))
+                {
+                    return true;
+                }
             }
             return false;
         }
@@ -614,24 +853,15 @@ namespace BabyCheese.Lottie
                 if (assignedBindings[index] == 0)
                     continue;
                 LottieBinding binding = available[index];
-                if (binding.ValueKind == LottieBindingValueKind.Json)
+                if (binding.ValueKind is LottieBindingValueKind.Json or LottieBindingValueKind.Text)
                     continue;
                 json ??= new StringBuilder(128).Append('{');
                 if (json.Length > 1)
                     json.Append(',');
                 AppendJsonString(json, binding.SlotId);
-                if (binding.ValueKind == LottieBindingValueKind.Text)
-                {
-                    json.Append(":{\"p\":{\"k\":[{\"s\":{\"t\":");
-                    AppendJsonString(json, bindingTextValues[index]);
-                    json.Append("},\"t\":0}]}}");
-                }
-                else
-                {
-                    json.Append(":{\"p\":{\"a\":0,\"k\":");
-                    AppendBindingValue(json, index, binding.ValueKind);
-                    json.Append("}}");
-                }
+                json.Append(":{\"p\":{\"a\":0,\"k\":");
+                AppendBindingValue(json, index, binding.ValueKind);
+                json.Append("}}");
             }
             if (json == null)
                 return string.Empty;
@@ -709,11 +939,11 @@ namespace BabyCheese.Lottie
                    !float.IsNaN(value.w) && !float.IsInfinity(value.w);
         }
 
-        private void ReprepareVariantPreservingPlayback()
+        private bool ReprepareVariantPreservingPlayback()
         {
             playbackRevision++;
             if (!isActiveAndEnabled)
-                return;
+                return true;
 
             float retainedTime = timeSeconds;
             float retainedSegmentStart = segmentStart;
@@ -730,6 +960,7 @@ namespace BabyCheese.Lottie
             playing = retainedPlaying && backend != null;
             backend?.Evaluate(timeSeconds);
             playbackRevision++;
+            return backend != null;
         }
 
         private void WarnAboutFallback(string reason)
@@ -745,28 +976,6 @@ namespace BabyCheese.Lottie
             Debug.LogWarning(
                 $"Lottie asset '{asset.name}' requires the native path for {requirement}, but {reason}. " +
                 "Rendering the baked mesh-able subset; parity features are skipped.",
-                this);
-        }
-
-        private void WarnAboutNativeLimitations()
-        {
-            if (warnedAboutNativeLimitations)
-                return;
-
-            const LottieFeature incompleteFeatures =
-                LottieFeature.MergePaths |
-                LottieFeature.Text |
-                LottieFeature.Images |
-                LottieFeature.Expressions;
-            var detected = asset.NativeFeatures & incompleteFeatures;
-            if (detected == LottieFeature.None)
-                return;
-
-            warnedAboutNativeLimitations = true;
-            Debug.LogWarning(
-                $"Lottie asset '{asset.name}' is using ThorVG, but this package does not yet guarantee parity for {detected}. " +
-                "ThorVG 1.0.7 skips merge paths and runtime expressions, while external fonts/images require resolved resources. " +
-                "The importer report identifies the affected content.",
                 this);
         }
 
@@ -1002,29 +1211,99 @@ namespace BabyCheese.Lottie
             meshRenderer.sortingOrder = sortingOrder;
         }
 
-        private void EnsureMaterial()
+        private bool EnsureMaterial()
         {
             if (meshRenderer == null)
-                return;
-            if (materialOverride != null)
-            {
-                ReleaseDefaultMaterial();
-                meshRenderer.sharedMaterial = materialOverride;
-                return;
-            }
-            if (defaultMaterial != null)
-                return;
+                return false;
 
-            var template = Resources.Load<Material>(DefaultMaterialResourcePath);
-            if (template == null)
+            Material source = materialOverride;
+            if (source != null && !IsCompatibleMaterial(source, out string overrideFailure))
             {
-                Debug.LogError(
-                    $"The package material resource '{DefaultMaterialResourcePath}' is missing.",
-                    this);
-                return;
+                if (warnedMaterialOverride != source)
+                {
+                    warnedMaterialOverride = source;
+                    Debug.LogWarning(
+                        $"Lottie material override '{source.name}' is incompatible: {overrideFailure}. " +
+                        "Using the package material so frame selection, gradients, native textures, " +
+                        "premultiplied alpha, and lighting remain correct.",
+                        this);
+                }
+                source = null;
             }
-            defaultMaterial = template;
-            meshRenderer.sharedMaterial = defaultMaterial;
+
+            if (source == null)
+            {
+                string resourcePath = lightingMode == LottieLightingMode.Lit
+                    ? DefaultLitMaterialResourcePath
+                    : DefaultUnlitMaterialResourcePath;
+                source = Resources.Load<Material>(resourcePath);
+                if (source == null)
+                {
+                    Debug.LogError(
+                        $"The package material resource '{resourcePath}' is missing.",
+                        this);
+                    return false;
+                }
+                if (!IsCompatibleMaterial(source, out string packageFailure))
+                {
+                    Debug.LogError(
+                        $"The package material resource '{resourcePath}' is incompatible: {packageFailure}.",
+                        this);
+                    return false;
+                }
+
+                preparedMaterial = source;
+                ownsPreparedMaterial = false;
+            }
+            else
+            {
+                preparedMaterial = new Material(source)
+                {
+                    name = $"{source.name} ({lightingMode} Lottie Runtime)",
+                    hideFlags = HideFlags.DontSave,
+                    enableInstancing = true
+                };
+                ownsPreparedMaterial = true;
+                preparedMaterial.SetFloat(
+                    LitPropertyId,
+                    lightingMode == LottieLightingMode.Lit ? 1f : 0f);
+                if (lightingMode == LottieLightingMode.Lit)
+                    preparedMaterial.EnableKeyword(LitShaderKeyword);
+                else
+                    preparedMaterial.DisableKeyword(LitShaderKeyword);
+            }
+
+            meshRenderer.sharedMaterial = preparedMaterial;
+            return true;
+        }
+
+        internal static bool IsCompatibleMaterial(Material candidate, out string failure)
+        {
+            if (candidate == null)
+            {
+                failure = "the material is missing";
+                return false;
+            }
+            if (candidate.shader == null ||
+                !string.Equals(candidate.shader.name, CompatibleShaderName, StringComparison.Ordinal))
+            {
+                failure = $"its shader must be '{CompatibleShaderName}'";
+                return false;
+            }
+            if (!candidate.HasProperty(OpacityPropertyId) ||
+                !candidate.HasProperty(MainTexturePropertyId) ||
+                !candidate.HasProperty(UseTexturePropertyId) ||
+                !candidate.HasProperty(LitPropertyId) ||
+                !candidate.HasProperty(GradientAtlasPropertyId) ||
+                !candidate.HasProperty(FramePropertyId) ||
+                !candidate.HasProperty(FrameSelectionPropertyId))
+            {
+                failure = "it does not expose the complete BabyCheese Lottie material property contract";
+                return false;
+            }
+
+            failure = string.Empty;
+            return true;
         }
 
         private void ReleaseBackend()
@@ -1037,16 +1316,24 @@ namespace BabyCheese.Lottie
         {
             playbackRevision++;
             ReleaseBackend();
-            ReleaseDefaultMaterial();
+            ReleasePreparedMaterial();
         }
 
-        private void ReleaseDefaultMaterial()
+        private void ReleasePreparedMaterial()
         {
-            if (defaultMaterial == null)
+            if (preparedMaterial == null)
                 return;
-            if (meshRenderer != null && meshRenderer.sharedMaterial == defaultMaterial)
+            if (meshRenderer != null && meshRenderer.sharedMaterial == preparedMaterial)
                 meshRenderer.sharedMaterial = null;
-            defaultMaterial = null;
+            if (ownsPreparedMaterial)
+            {
+                if (Application.isPlaying)
+                    Destroy(preparedMaterial);
+                else
+                    DestroyImmediate(preparedMaterial);
+            }
+            preparedMaterial = null;
+            ownsPreparedMaterial = false;
         }
     }
 }

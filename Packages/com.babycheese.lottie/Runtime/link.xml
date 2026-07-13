@@ -1,0 +1,20 @@
+<linker>
+  <assembly fullname="BabyCheese.Lottie.Runtime">
+    <type fullname="BabyCheese.Lottie.LottieRenderer" preserve="all" />
+    <type fullname="BabyCheese.Lottie.LottieAsset" preserve="all" />
+    <type fullname="BabyCheese.Lottie.LottieMarker" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieTheme" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieBinding" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieLayerRouteInfo" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieTextPlan" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieTextFontPlan" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieTextLayerPlan" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieTextDocumentKeyframe" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieTextBakedGlyph" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieTextBakedRun" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieTextTrackKeyframe" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieTextTrack" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieTextSelectorPlan" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieTextAnimatorPlan" preserve="fields" />
+  </assembly>
+</linker>

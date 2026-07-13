@@ -104,7 +104,7 @@ namespace BabyCheese.Lottie.Tests
                 LottiePropertyIr.TryReadHeader(english, out var header, out var error),
                 Is.True,
                 error);
-            Assert.That(header.Version, Is.EqualTo(2));
+            Assert.That(header.Version, Is.EqualTo(3));
             Assert.That(header.HeaderSize, Is.EqualTo(128));
             Assert.That(header.CompositionCount, Is.EqualTo(3));
             Assert.That(header.LayerCount, Is.EqualTo(2));
@@ -181,6 +181,177 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(properties, Does.Not.ContainKey("$/layers/0/shapes/0/it/1/ks"));
             Assert.That(properties, Does.Not.ContainKey("$/layers/0/shapes/0/it/2/g/k"));
             Assert.That(properties, Does.Not.ContainKey("$/layers/0/t/d/k"));
+        }
+
+        [Test]
+        public void WriterPersistsTimingRoutingParentMatteAndNestedPrecompositionLinks()
+        {
+            const string json = @"
+            {
+              ""layers"": [
+                {
+                  ""ind"": 10,
+                  ""ty"": 4,
+                  ""ip"": -2.5,
+                  ""op"": 20,
+                  ""st"": 1.25,
+                  ""sr"": -2,
+                  ""bm"": 3,
+                  ""td"": 1,
+                  ""shapes"": []
+                },
+                {
+                  ""ind"": 11,
+                  ""parent"": 10,
+                  ""ty"": 0,
+                  ""refId"": ""nested"",
+                  ""ip"": 0,
+                  ""op"": 12.5,
+                  ""st"": -3,
+                  ""sr"": 0.5,
+                  ""tt"": 2
+                }
+              ],
+              ""assets"": [
+                {
+                  ""id"": ""nested"",
+                  ""layers"": [{ ""ind"": 20, ""ty"": 0, ""refId"": ""deep"" }]
+                },
+                {
+                  ""id"": ""deep"",
+                  ""layers"": [{ ""ind"": 30, ""ty"": 4, ""shapes"": [] }]
+                }
+              ]
+            }";
+
+            byte[] bytes = LottiePropertyIrWriter.WriteJson(json);
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(bytes, out var header, out var error),
+                Is.True,
+                error);
+            Assert.That(header.LayerRecordStride, Is.EqualTo(104));
+            Assert.That(header.CompositionCount, Is.EqualTo(3));
+            Assert.That(header.LayerCount, Is.EqualTo(4));
+
+            using var storage = new NativeArray<byte>(bytes, Allocator.Temp);
+            LottiePropertyIrCompositionRecord rootComposition =
+                LottiePropertyIr.ReadComposition(storage, header, 0);
+            LottiePropertyIrCompositionRecord nestedComposition =
+                LottiePropertyIr.ReadComposition(storage, header, 1);
+            LottiePropertyIrCompositionRecord deepComposition =
+                LottiePropertyIr.ReadComposition(storage, header, 2);
+            Assert.That(nestedComposition.FirstLayer, Is.EqualTo(2));
+            Assert.That(deepComposition.FirstLayer, Is.EqualTo(3));
+            Assert.That(rootComposition.RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(nestedComposition.RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(deepComposition.RenderPath, Is.EqualTo(RenderPath.Mesh));
+
+            LottiePropertyIrLayerRecord matteProvider =
+                LottiePropertyIr.ReadLayer(storage, header, 0);
+            Assert.That(matteProvider.InFrame, Is.EqualTo(-2.5f));
+            Assert.That(matteProvider.OutFrame, Is.EqualTo(20f));
+            Assert.That(matteProvider.StartFrame, Is.EqualTo(1.25f));
+            Assert.That(matteProvider.Stretch, Is.EqualTo(-2f));
+            Assert.That(matteProvider.BlendMode, Is.EqualTo(3));
+            Assert.That(matteProvider.TrackMatteType, Is.Zero);
+            Assert.That(matteProvider.TrackMatteProviderType, Is.EqualTo(1));
+            Assert.That(matteProvider.ParentLayerIndex, Is.EqualTo(-1));
+            Assert.That(matteProvider.MatteProviderLayerIndex, Is.EqualTo(-1));
+            Assert.That(matteProvider.MatteConsumerLayerIndex, Is.EqualTo(1));
+            Assert.That(matteProvider.ReferencedCompositionIndex, Is.EqualTo(-1));
+            Assert.That(matteProvider.RenderPath, Is.EqualTo(RenderPath.Native));
+
+            LottiePropertyIrLayerRecord matteConsumer =
+                LottiePropertyIr.ReadLayer(storage, header, 1);
+            Assert.That(matteConsumer.ParentLayerId, Is.EqualTo(10));
+            Assert.That(matteConsumer.ParentLayerIndex, Is.Zero);
+            Assert.That(matteConsumer.TrackMatteType, Is.EqualTo(2));
+            Assert.That(matteConsumer.MatteProviderLayerIndex, Is.Zero);
+            Assert.That(matteConsumer.MatteConsumerLayerIndex, Is.EqualTo(-1));
+            Assert.That(matteConsumer.ReferencedCompositionIndex, Is.EqualTo(1));
+            Assert.That(
+                ReadString(
+                    bytes,
+                    matteConsumer.ReferencedAssetIdOffset,
+                    matteConsumer.ReferencedAssetIdLength),
+                Is.EqualTo("nested"));
+            Assert.That(matteConsumer.RenderPath, Is.EqualTo(RenderPath.Native));
+
+            LottiePropertyIrLayerRecord nestedReference =
+                LottiePropertyIr.ReadLayer(storage, header, 2);
+            Assert.That(nestedReference.ReferencedCompositionIndex, Is.EqualTo(2));
+            Assert.That(nestedReference.RenderPath, Is.EqualTo(RenderPath.Native));
+            LottiePropertyIrLayerRecord deepShape =
+                LottiePropertyIr.ReadLayer(storage, header, 3);
+            Assert.That(deepShape.RenderPath, Is.EqualTo(RenderPath.Mesh));
+
+            var invalidParent = (byte[])bytes.Clone();
+            WriteInt32(
+                invalidParent,
+                header.LayerTableOffset + header.LayerRecordStride + 76,
+                3);
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(invalidParent, out _, out var parentError),
+                Is.False);
+            StringAssert.Contains("parent linkage", parentError);
+
+            var invalidMatte = (byte[])bytes.Clone();
+            WriteInt32(invalidMatte, header.LayerTableOffset + 84, -1);
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(invalidMatte, out _, out var matteError),
+                Is.False);
+            StringAssert.Contains("track-matte linkage", matteError);
+
+            var invalidPrecomp = (byte[])bytes.Clone();
+            WriteInt32(
+                invalidPrecomp,
+                header.LayerTableOffset + header.LayerRecordStride + 88,
+                2);
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(invalidPrecomp, out _, out var precompError),
+                Is.False);
+            StringAssert.Contains("precomposition linkage", precompError);
+
+            var invalidCompositionRoute = (byte[])bytes.Clone();
+            WriteInt32(
+                invalidCompositionRoute,
+                header.CompositionTableOffset + 28,
+                7);
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(
+                    invalidCompositionRoute,
+                    out _,
+                    out var compositionRouteError),
+                Is.False);
+            StringAssert.Contains("render path", compositionRouteError);
+        }
+
+        [Test]
+        public void WriterPreservesImageAssetReferenceWithoutCreatingCompositionLink()
+        {
+            byte[] bytes = LottiePropertyIrWriter.WriteJson(@"
+            {
+              ""layers"": [{ ""ind"": 1, ""ty"": 2, ""refId"": ""image"" }],
+              ""assets"": [{ ""id"": ""image"", ""u"": ""images/"", ""p"": ""pixel.png"" }]
+            }");
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(bytes, out var header, out var error),
+                Is.True,
+                error);
+            using var storage = new NativeArray<byte>(bytes, Allocator.Temp);
+            LottiePropertyIrLayerRecord imageLayer =
+                LottiePropertyIr.ReadLayer(storage, header, 0);
+            LottiePropertyIrCompositionRecord root =
+                LottiePropertyIr.ReadComposition(storage, header, 0);
+            Assert.That(root.RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(imageLayer.ReferencedCompositionIndex, Is.EqualTo(-1));
+            Assert.That(
+                ReadString(
+                    bytes,
+                    imageLayer.ReferencedAssetIdOffset,
+                    imageLayer.ReferencedAssetIdLength),
+                Is.EqualTo("image"));
+            Assert.That(imageLayer.RenderPath, Is.EqualTo(RenderPath.Native));
         }
 
         [Test]
@@ -482,6 +653,15 @@ namespace BabyCheese.Lottie.Tests
                     out var incompatibilityError),
                 Is.False);
             StringAssert.Contains("schema differs", incompatibilityError);
+            byte[] incompatibleLayerMetadata = LottiePropertyIrWriter.WriteJson(
+                "{\"layers\":[{\"ip\":1,\"ks\":{\"r\":{\"a\":0,\"k\":15}}}]} ");
+            Assert.That(
+                LottiePropertyIr.ArePropertySchemasCompatible(
+                    staticSchema,
+                    incompatibleLayerMetadata,
+                    out var layerCompatibilityError),
+                Is.False);
+            StringAssert.Contains("layer 0", layerCompatibilityError);
             Assert.That(
                 LottiePropertyIr.TryReadHeader(bytes, out var header, out var error),
                 Is.True,
@@ -724,6 +904,27 @@ namespace BabyCheese.Lottie.Tests
                 () => LottiePropertyIrWriter.WriteJson(@"
                 { ""layers"": [{ ""ks"": { ""p"": { ""a"": 0 } } }] }") ,
                 Throws.TypeOf<FormatException>().With.Message.Contains("not an animatable property object"));
+
+            Assert.That(
+                () => LottiePropertyIrWriter.WriteJson(
+                    "{\"layers\":[{\"ty\":4,\"sr\":0,\"shapes\":[]}]}"),
+                Throws.TypeOf<FormatException>().With.Message.Contains("invalid sr"));
+            Assert.That(
+                () => LottiePropertyIrWriter.WriteJson(
+                    "{\"layers\":[{\"ty\":4,\"ip\":\"bad\",\"shapes\":[]}]}"),
+                Throws.TypeOf<FormatException>().With.Message.Contains("invalid ip"));
+            Assert.That(
+                () => LottiePropertyIrWriter.WriteJson(
+                    "{\"layers\":[{\"ty\":4,\"ip\":2,\"op\":1,\"shapes\":[]}]}"),
+                Throws.TypeOf<FormatException>().With.Message.Contains("out point"));
+            Assert.That(
+                () => LottiePropertyIrWriter.WriteJson(
+                    "{\"layers\":[{\"ty\":4,\"bm\":1.5,\"shapes\":[]}]}"),
+                Throws.TypeOf<FormatException>().With.Message.Contains("invalid bm"));
+            Assert.That(
+                () => LottiePropertyIrWriter.WriteJson(
+                    "{\"layers\":[{\"ty\":2,\"refId\":7}]}"),
+                Throws.TypeOf<FormatException>().With.Message.Contains("non-string refId"));
         }
 
         [Test]
@@ -734,6 +935,12 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(UnsafeUtility.IsUnmanaged<LottiePropertyIrLayerRecord>(), Is.True);
             Assert.That(UnsafeUtility.IsUnmanaged<LottiePropertyIrPropertyRecord>(), Is.True);
             Assert.That(UnsafeUtility.IsUnmanaged<LottiePropertyIrKeyframeRecord>(), Is.True);
+            Assert.That(
+                UnsafeUtility.SizeOf<LottiePropertyIrCompositionRecord>(),
+                Is.EqualTo(LottiePropertyIr.CompositionRecordStride));
+            Assert.That(
+                UnsafeUtility.SizeOf<LottiePropertyIrLayerRecord>(),
+                Is.EqualTo(LottiePropertyIr.LayerRecordStride));
         }
 
         private static Dictionary<string, LottiePropertyIrPropertyRecord> ReadProperties(

@@ -13,6 +13,7 @@ namespace BabyCheese.Lottie.Editor
         private SerializedProperty speedProperty;
         private SerializedProperty billboardProperty;
         private SerializedProperty materialOverrideProperty;
+        private SerializedProperty lightingModeProperty;
         private SerializedProperty sortingLayerNameProperty;
         private SerializedProperty sortingOrderProperty;
 
@@ -30,6 +31,7 @@ namespace BabyCheese.Lottie.Editor
             speedProperty = serializedObject.FindProperty("speed");
             billboardProperty = serializedObject.FindProperty("billboard");
             materialOverrideProperty = serializedObject.FindProperty("materialOverride");
+            lightingModeProperty = serializedObject.FindProperty("lightingMode");
             sortingLayerNameProperty = serializedObject.FindProperty("sortingLayerName");
             sortingOrderProperty = serializedObject.FindProperty("sortingOrder");
 
@@ -66,6 +68,7 @@ namespace BabyCheese.Lottie.Editor
             EditorGUILayout.PropertyField(speedProperty);
             EditorGUILayout.PropertyField(billboardProperty);
             EditorGUILayout.PropertyField(materialOverrideProperty);
+            EditorGUILayout.PropertyField(lightingModeProperty);
             EditorGUILayout.PropertyField(sortingLayerNameProperty);
             EditorGUILayout.PropertyField(sortingOrderProperty);
 

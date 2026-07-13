@@ -4,7 +4,8 @@
   "references": [
     "BabyCheese.Lottie.Runtime",
     "BabyCheese.Lottie.Editor.Expression",
-    "Unity.Newtonsoft.Json"
+    "Unity.Newtonsoft.Json",
+    "Unity.Mathematics"
   ],
   "includePlatforms": [
     "Editor"

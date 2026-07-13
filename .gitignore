@@ -27,6 +27,7 @@
 
 # Test and batchmode output
 *.xml
+!Packages/com.babycheese.lottie/Runtime/link.xml
 *.log
 mono_crash.mem.*.blob
 

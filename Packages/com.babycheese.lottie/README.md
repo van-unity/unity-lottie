@@ -1,58 +1,40 @@
 # Baby Cheese Lottie
 
 Baby Cheese Lottie is a Unity 6 package for importing Lottie animations and
-playing them on world-space `MeshRenderer` objects in URP. It uses two render
-paths:
+playing them on world-space `MeshRenderer` objects in URP. It combines a
+managed mesh fast lane with a native ThorVG parity lane and records the route,
+features, and fallback limits on every imported `LottieAsset`.
 
-- a universal managed path that displays meshes baked at import time; and
-- a ThorVG path that renders the original Lottie JSON into a texture on a
-  world-space quad.
-
-The package is pre-1.0. It plays the repository's golden animation, but it does
-not yet provide the full Lottie, expression, text, image, font, or dotLottie
-theme parity described by the project goal. Read [Current capability](#current-capability)
-and [Known limitations](#known-limitations) before choosing it for production.
+The package is pre-1.0. It implements the complete workflow described below,
+but it does not claim pixel identity with After Effects or universal coverage
+of every vendor extension. Inspect `LottieAsset.FeatureReport` and
+`ImportDiagnostic` for each production animation.
 
 ## Requirements
 
-- Unity 6000.0 or newer. Development and current verification use Unity
-  `6000.3.10f1`.
-- Universal Render Pipeline only.
-- A world-space `MeshRenderer`; UGUI, UI Toolkit, the Built-in Render Pipeline,
-  and HDRP are not supported.
-- The package dependencies declared in `package.json`: Burst 1.8.28,
-  Collections 2.6.2, Mathematics 1.3.3, Newtonsoft JSON 3.2.1, and URP 17.3.0.
+- Unity 6000.0 or newer; development uses Unity `6000.3.10f1`.
+- Universal Render Pipeline 17.x.
+- A world-space `MeshRenderer`. UGUI, UI Toolkit, the Built-in Render Pipeline,
+  and HDRP are outside this package's scope.
+- The dependencies declared by `package.json`: Burst 1.8.28, Collections
+  2.6.2, Mathematics 1.3.3, Newtonsoft JSON 3.2.1, and URP 17.3.0.
+
+The package is designed for Mono editor use, CoreCLR-compatible runtime code,
+and IL2CPP/AOT players. Runtime interop uses source-generated
+`[LibraryImport]`; editor-only Jint and font-subsetting code do not enter player
+assemblies.
 
 ## Import and play
 
-1. Add this package to a Unity 6 URP project, or use the embedded package
-   already present under `Packages/com.babycheese.lottie` in this repository.
+1. Add `com.babycheese.lottie` to a Unity 6 URP project.
 2. Put a Lottie `.json`, `.tgs`, or `.lottie` file under `Assets/`.
 3. Add `BabyCheese.Lottie.LottieRenderer` to a GameObject.
-4. Assign the imported `LottieAsset` in the component Inspector.
-5. Enter Play Mode, or use the Inspector's edit-mode Play, Pause, Stop, Seconds,
-   and Frame controls.
+4. Assign the imported `LottieAsset`.
+5. Enter Play Mode, or use the Inspector timeline and preview controls.
 
-The component requires and configures a `MeshFilter` and `MeshRenderer`. Its
-default material uses the package's premultiplied-alpha URP shader. The
-animation's center is the GameObject origin, with 100 Lottie pixels per Unity
-unit.
-
-Lottie-looking `.json` files are selected by strict UTF-8 and schema inspection
-for `v`, `fr`, `ip`, `op`, and `layers`. JSON that does not pass that selection,
-including malformed or schema-incomplete input, remains an ordinary `TextAsset`
-rather than producing a Lottie import error. `.tgs` input must be gzip data.
-dotLottie v1 and v2 containers may contain multiple animations; every declared
-animation is imported as a sub-asset and the manifest's default animation is
-the main asset.
-
-The `World-Space Playback` sample can be imported from Package Manager. Open
-`WorldSpacePlayback.unity` and enter Play Mode to exercise the real
-`LottieRenderer` path with the included `.tgs` animation.
-
-## Playback API
-
-The primary API is `BabyCheese.Lottie.LottieRenderer`:
+The component owns a `MeshFilter` and `MeshRenderer`. The animation is centered
+on the GameObject origin at 100 Lottie pixels per Unity unit. Its package
+materials use premultiplied-alpha URP shaders with unlit and lit variants.
 
 ```csharp
 using BabyCheese.Lottie;
@@ -84,146 +66,214 @@ public sealed class LottieExample : MonoBehaviour
 
 Playback methods are `Play`, `Pause`, `Stop`, `Advance`, `SeekSeconds`,
 `SeekFrame`, `SeekNormalized`, `PlaySegment`, and `PlayMarker`. Loop modes are
-`Once`, `Loop`, and `PingPong`. `Asset`, `Speed`, `LoopMode`, and `Billboard`
-are writable properties. `TimeSeconds`, `NormalizedTime`, `IsPlaying`,
-`ActiveRenderPath`, `OutputTexture`, and `VertexCount` expose runtime state.
-Point/zero-duration marker segments seek to the marker and remain stopped.
-Signed advances and negative speed are supported in all three loop modes,
-including arbitrarily large loop and ping-pong traversals. Marker callbacks are
-ordered by timeline position with stable import order at equal times. A marker
-callback may seek, pause, stop, replace the asset, or disable the renderer; that
-new state is not overwritten when the outer `Advance` returns. Recursive
-`Advance` calls from a marker callback are ignored.
-To prevent an event storm or non-progressing loop on enormous manual deltas,
-one `Advance` call replays at most 1,024 timeline traversals; it still computes
-the final time and logs once if later marker callbacks were dropped.
+`Once`, `Loop`, and `PingPong`. Signed speed and advances are supported.
+Marker delivery is ordered and reentrancy-safe; callback-driven seek, pause,
+stop, asset replacement, or renderer disable remains authoritative. One
+`Advance` call caps marker replay at 1,024 traversals while still computing the
+correct final clock position.
 
-`LottieAsset` exposes imported dimensions, version, frame range, frame rate,
-duration, animation id/name, markers, preferred render path, detected native
-features, a human-readable feature report, and import diagnostics.
+`LottieRenderer` also exposes backend preference, sorting, billboard, material,
+lighting, theme, typed binding, and dynamic-text controls. Runtime bindings are
+transactional: an unsupported update returns `false` and restores the prior
+render state.
 
-Material override, sorting layer/order, billboard, speed, loop mode, and
-play-on-enable are available in the Inspector. A material override used with
-the native path must expose `_MainTex` and `_UseTexture`. ThorVG supplies a
-straight-alpha sRGB texture, so the fragment shader must multiply linear RGB by
-alpha and use premultiplied blending (`Blend One OneMinusSrcAlpha`). Merely
-declaring the two properties is not enough to guarantee correct compositing.
+## Import pipeline
 
-## Current capability
+### Containers and resources
 
-### Containers and metadata
+- Lottie-looking `.json` files are selected by strict UTF-8/schema inspection;
+  unrelated or malformed-looking JSON remains an ordinary `TextAsset` until it
+  satisfies the importer selector.
+- `.tgs` requires gzip magic and bounded streaming decompression.
+- dotLottie v1 and v2 support multiple animations, manifest default/initial
+  selection, embedded images, embedded fonts, and themes. State machines are
+  intentionally out of scope.
+- Project-local image/font references and dotLottie resources are validated,
+  dependency-tracked, and embedded into the native render JSON. Unsafe paths,
+  missing declared resources, duplicate identifiers, and malformed manifests
+  fail with a precise JSON/resource location.
+- Container limits are 64 MiB per decoded entry, 2,048 ZIP entries, 256 MiB
+  aggregate decoded ZIP data, and a 512:1 compression-ratio ceiling.
 
-- strict UTF-8 and required-field validation after Lottie JSON schema selection;
-- gzip `.tgs` decoding;
-- safe ZIP-path validation and multi-animation import for dotLottie v1/v2;
-- frame rate, in/out frames, dimensions, source version, animation ids, names,
-  and markers; and
-- actionable `.tgs`/`.lottie` invalid-container and managed-fallback import
-  diagnostics.
+The importer parses a typed Newtonsoft model for compositions, all standard
+layer discriminators, transforms, masks, mattes, effects, text, assets,
+markers, and standard shape-item discriminators. Unknown forward-compatible
+objects retain their raw JSON and conservatively route native.
 
-The dotLottie reader currently imports animation JSON only. Embedded images,
-fonts, themes, and state machines are not retained.
+### Routing and baked IR
 
-### Managed mesh path
+Capability analysis records both an animation-wide preferred route and a route
+for every source layer/precomposition layer. Runtime selection is currently one
+backend per animation so compositing order remains exact.
 
-The importer bakes one shared Unity mesh per source frame. The managed baker
-currently handles shape layers containing groups, bezier paths, ellipses,
-rectangles, polystars, solid fills, and solid strokes. It evaluates shape and
-layer transforms, parenting, stretch/start time, opacity, color, path morphs,
-hold keyframes, cubic easing, and spatial position tangents. Butt, round, and
-square caps plus miter joins are emitted; round/bevel joins route native.
-Layers and sibling shape groups are emitted back-to-front so the first Lottie
-sibling remains visually front-most.
+The managed asset contains:
 
-This is a baked-frame implementation, not the planned compact blittable SoA,
-Burst job evaluator, or runtime tessellator. It intentionally remains the
-no-native fallback, but it is only visually complete for its stated subset.
+- a validated binary frame IR with quantized vertices, colors, indices,
+  gradients, bounds, and no imported per-frame `Mesh` sub-assets;
+- a blittable property SoA with delta-encoded times/values, easing handles,
+  hold flags, spatial tangents, layer timing, parenting, matte links, and
+  stable property ids;
+- shared `NativeArray`-backed geometry/property arenas, one shared frame mesh,
+  and a shared gradient atlas per asset/theme; and
+- an optional bounded topology-stable morph IR evaluated and tessellated at
+  runtime.
 
-### ThorVG path
+Burst jobs evaluate property streams and layer transforms. The managed renderer
+continuously drives eligible root-layer transforms, opacity, and single-color
+styles for compositions of at most 16 root layers. A bounded one-root,
+one-path lane continuously evaluates morphing paths, fills/strokes, dashes,
+trim, and linear/radial gradients. Other animation still has a deterministic
+integer-frame baked fallback; such content is tagged
+`IntegerFrameBakedAnimation` and prefers the native lane so subframe limits are
+never silent.
 
-Capability analysis conservatively marks masks, track mattes, merge paths,
-non-normal blend modes, effects, text, images, expressions, gradients, trim
-paths, repeaters, dashed strokes, round/bevel joins, precompositions, solid
-layers, time remapping, 3D layers, auto-orient, motion blur, layer styles,
-even-odd fills, polystar roundness, animated miter limits, unsafe paint order,
-fractional or malformed polystar point counts, topology-changing paths, complex
-paint scopes, malformed payloads, invalid stroke styles, and unsupported or
-unknown layer/shape types as native features. Hidden render-only content does
-not force a native route, while hidden layers that act as parents still have
-their transform payloads analyzed.
-A native-routed asset uses ThorVG 1.0.7 when a compatible plugin loads. The
-renderer owns the native engine, animation, canvas, persistent pixel buffer,
-texture, and world-space quad and releases them deterministically, including
-before editor assembly reload.
+The managed baker supports shape layers, groups, bezier paths, ellipses,
+rectangles, polystars, nonzero/even-odd compound fills, solid and linear/radial
+gradient fills/strokes, trim paths, dashed strokes, caps, joins, transforms,
+parenting, easing, spatial tangents, and the golden animation's alpha shape
+track matte. Static/fallback tessellation uses LibTessDotNet and adaptive curve
+flattening.
 
-If the plugin is unavailable or fails to prepare, the renderer logs one warning
-that names the reason and renders the baked mesh-able subset. It does not crash
-or silently represent that fallback as full parity.
+Masks, general mattes, merge paths, non-normal blends, effects, text, images,
+repeaters, precompositions, solids, time remapping, 3D, and other constructs
+outside the managed compositing model prefer the native lane. If native loading
+or preparation fails on a dynamically loaded target, the renderer logs one
+actionable warning and displays only the baked mesh-able subset.
 
-That runtime fallback applies once a player has linked successfully. iOS and
-WebGL use `__Internal`; a missing or stripped static archive/symbol fails the
-player link and cannot be caught by managed code. Player-build verification is
-therefore required for those targets.
+## Native parity lane
 
-Prebuilt native artifacts are present for macOS universal, Android arm64-v8a /
-armeabi-v7a / x86_64, WebGL, and iOS device/simulator. See
-[NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md) for placement, import settings,
-rebuild commands, and the interop generator.
+ThorVG 1.0.7 rasterizes the prepared animation into a persistent RGBA32 buffer
+shown on a world-space quad. The checked-in ThorVG patch adds Lottie merge-path
+parsing and Clipper2-backed Boolean modes 1–5, including transforms, fill rules,
+adaptive cubic flattening, Trim/Repeater ordering, and nested-group modifier
+scope. Another patch makes ThorVG text iteration Unicode-scalar aware.
 
-## Known limitations
+Native artifacts are checked in for:
 
-- Full Lottie parity is not implemented or claimed.
-- Managed gradients, trim paths, repeaters, dashed strokes, multi-contour fill
-  rules, robust polygon tessellation, precompositions, solid/image/text layers,
-  masks, mattes, blend modes, effects, and other unsupported shape operators do
-  not render correctly on the managed path.
-- ThorVG 1.0.7 itself skips merge paths and runtime expressions in this build.
-- The package has no expression-baking pipeline or runtime bindings yet.
-- HarfBuzz and FreeType binaries are shipped, but no managed interop, font
-  resolver, shaping, RTL/complex-script, glyph rendering, Noto fallback,
-  subsetting, or dynamic-text API is connected.
-- External and dotLottie-embedded image/font resources are not resolved for
-  ThorVG, so image and text parity is not guaranteed.
-- dotLottie themes and runtime property/color overrides are not implemented.
-- The baked asset stores managed arrays of per-frame `Mesh` objects and source
-  JSON, not the compact quantized SoA IR requested by the goal.
-- The current renderer is unlit, uses a CPU-rasterized texture for ThorVG, and
-  does not provide gradient LUTs, analytic edge AA, a lit variant, or a proven
-  GPU-instanced multi-instance path.
-- No native binaries are present for Windows or Linux. Those platforms use the
-  managed fallback.
+- macOS arm64/x86_64 universal editor/player;
+- Android arm64-v8a, armeabi-v7a, and x86_64;
+- WebGL/Emscripten; and
+- iOS arm64 device plus arm64/x86_64 simulator.
 
-For native-routed content, inspect `LottieAsset.FeatureReport` and
-`ImportDiagnostic`; do not treat the route alone as proof that every detected
-feature has parity.
+The native text ABI combines HarfBuzz, FreeType, HarfBuzz Subset, and SheenBidi.
+See [NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md) for exact pins, artifacts,
+hashes, link behavior, and reproducible build commands.
+
+## Expressions and bindings
+
+Jint runs only in the editor. The importer densely samples expressions that it
+can prove import-time deterministic, then converts the output to ordinary
+property streams. Supported helpers include `time`, `frame`, `value`, seeded
+`wiggle`, `loopIn`/`loopOut` (`cycle`, `pingpong`, `offset`, `continue`),
+explicit `link(...)`, and normal layer-transform references through
+`thisComp.layer(...)`, `thisLayer`, `transform`, and `parent`.
+
+Runtime-dependent, invalid, cyclic, or unprovable expressions are never frozen
+silently. They retain deterministic fallback values and emit typed bindings or
+precise diagnostics. Numeric/vector/color/bool bindings can update native
+ThorVG slots; encoded managed properties can be overridden directly. Text
+bindings use `TrySetText` and re-shape/reload only when their value changes. No
+JavaScript engine ships in players.
+
+## Text and fonts
+
+On supported import hosts, the text pipeline:
+
+- resolves embedded fonts, then developer mappings, then bundled Noto Sans,
+  Arabic, Devanagari, CJK, and emoji fallbacks;
+- uses SheenBidi for bidi runs/mirroring, HarfBuzz for script shaping, and
+  FreeType for coverage, outlines, and metrics;
+- performs cluster-level glyph fallback and refuses tofu when no font covers a
+  required scalar;
+- subsets static fonts at import while preserving required licensing/name
+  records; and
+- rewrites static and dynamic text into ThorVG local glyphs, including document
+  keyframes and supported position/scale/rotation/opacity/fill/stroke/tracking
+  animators.
+
+System fonts are opt-in import inputs only. Dynamic text uses developer-declared
+layer keys and retains broad fallback fonts needed for later strings.
+
+Selective ranges are accepted only when the rewritten glyph stream preserves
+the authored character/word/line selector units. The exact constant,
+non-randomized Square Percentage selector with Start `0`, End `100`, and Offset
+`0` remains valid for ligatures, RTL, and complex scripts without semantic
+validation. Other selective character ranges with non-bijective/reordered
+clusters, word/line ranges whose logical unit order changes, cross-line
+character-count differences, or a ThorVG percentage denominator that differs
+from the authored unit count fail preparation with an actionable diagnostic
+instead of silently selecting the wrong glyphs. Index-based word/line streams
+remain supported when their authored unit order is preserved, including
+multi-glyph clusters and reordering within a unit.
+
+Windows and Linux native binaries are not shipped. Those editors retain the
+original text JSON and a deliberately incomplete text plan, allowing the asset
+and its mesh-able subset to import with a precise warning. Reimport on macOS (or
+another future editor carrying the text ABI) is required to prepare native
+text.
+
+## Themes, images, and materials
+
+dotLottie theme rules are validated and baked into full managed/native/text
+variants. `SetTheme` switches variants while preserving playback. Theme
+switches, backend changes, and text reloads dispose and reacquire shared/native
+state deterministically.
+
+The package shader is `BabyCheese/Lottie/Unlit`; its lit keyword variant is
+provided through `LottieLit`. Compatible material overrides are cloned so the
+user asset is never mutated. An incompatible material logs once and falls back
+to the package material.
+
+Vector-edge antialiasing uses the URP target's MSAA resolve. This repository's
+mobile and PC URP assets and quality tiers use 4x MSAA. A consuming project
+must enable equivalent MSAA on every URP asset used by Lottie cameras.
+
+## Editor tooling
+
+The `LottieRenderer` Inspector shows import metadata, feature/diagnostic text,
+runtime route, playback controls, and a scrubbable edit-mode timeline using the
+real runtime backend. The importer Inspector exposes missing font slots and a
+font-map assignment workflow.
+
+The `World-Space Playback` sample can be imported through Package Manager.
+
+## Known boundaries
+
+- The bounded runtime morph lane is intentionally narrower than the complete
+  managed baked subset. Content outside it remains correct at integer source
+  frames and is visibly tagged/routed native for subframe fidelity.
+- Native parity is bounded by ThorVG plus the tracked merge/text integration;
+  unsupported After Effects/vendor extensions still route with diagnostics.
+- Selective character/character-excluding-spaces animators cannot yet preserve
+  AE logical-character semantics across many-to-one, one-to-many, or reordered
+  shaping clusters. Index-based word/line selectors remain supported when the
+  authored unit order is preserved, including multi-glyph clusters and
+  reordering within a unit.
+- No Windows/Linux native libraries are included. Their managed fallback cannot
+  render text-only or other native-only content.
+- iOS and WebGL use `__Internal`; a missing/stripped archive or entry point is a
+  player link failure and cannot be recovered by managed runtime fallback.
+- Android/iOS signed-device runtime, Windows/Linux players, CoreCLR players,
+  macOS IL2CPP, and a broad reference-image/device performance matrix remain
+  additional release-validation work.
 
 ## Verification status
 
-The current tree was verified with Unity `6000.3.10f1`: 69/69 EditMode tests
-and 21/21 PlayMode tests passed with no failures or skips, the sample advanced
-for 60 frames, and all seven LibraryImport generator smoke paths passed with
-the checked-in analyzer SHA-256 unchanged. The PlayMode suite includes native
-and managed output, two-loop zero-managed-allocation playback, 25 managed
-instances, signed clock boundaries, marker traversal/reentrancy, lifecycle, and
-render-order coverage.
+The last successful Unity `6000.3.10f1` baseline ran 180/180 EditMode and 26/26
+PlayMode tests, including native/managed non-empty output, two-loop golden
+playback, zero steady-state managed allocation, and 25 managed instances. A
+focused MSAA/lit renderer run passed 2/2. Subsequent final patches compile with
+warnings as errors in isolated Unity-generated projects, and focused expression
+and container harnesses pass, but this environment's approval quota prevented a
+fresh Unity process from launching after those patches. Consequently the final
+tree is not represented as a fresh all-suite Unity certification.
 
-Player verification covered a warning-free macOS Mono build and two-loop native
-runtime smoke, an Android ARM64 IL2CPP build plus 16 KiB ZIP alignment audit, a
-WebGL build plus two-loop in-browser native smoke, and iOS DeviceSDK generation
-plus a signing-disabled Xcode link. Android and iOS were not run on physical
-devices. The two WebGL build warnings came from Unity's URP template macro
-redefinitions; the browser smoke had no console errors. See
-[RUN_REPORT.md](RUN_REPORT.md) for the exact matrix and limitations.
+See [RUN_REPORT.md](RUN_REPORT.md) for the exact evidence and blocker, and
+[CHANGELOG.md](CHANGELOG.md) for the delivered feature list.
 
-These results verify the implemented subset and platform integration. They do
-not establish full Lottie/dotLottie conformance or complete the broader project
-goal; the omissions below remain release constraints.
+## License and provenance
 
-## Native builds, licenses, and development
-
-- [NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md) documents native artifacts and
-  reproducible builds.
-- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) contains the notices copied
-  from the pinned native source trees.
-- [CHANGELOG.md](CHANGELOG.md) records package changes and known omissions.
-- [LICENSE.md](LICENSE.md) contains the Baby Cheese Lottie package license.
+- [NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md) documents native integration.
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) records exact third-party
+  revisions and license bodies.
+- [LICENSE.md](LICENSE.md) contains the package license.

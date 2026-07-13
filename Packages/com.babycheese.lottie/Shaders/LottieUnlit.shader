@@ -5,6 +5,8 @@ Shader "BabyCheese/Lottie/Unlit"
         _Opacity("Opacity", Range(0, 1)) = 1
         _MainTex("Texture", 2D) = "white" {}
         [HideInInspector] _UseTexture("Use Texture", Float) = 0
+        [Toggle(_LOTTIE_LIT)] _LottieLit("Lit", Float) = 0
+        [HideInInspector] _LottieGradientAtlas("Gradient Stops", 2D) = "white" {}
         [HideInInspector] _LottieFrame("Lottie Frame", Float) = 0
         [HideInInspector] _LottieUseFrameSelection("Use Lottie Frame Selection", Float) = 0
     }
@@ -32,15 +34,20 @@ Shader "BabyCheese/Lottie/Unlit"
             #pragma fragment Frag
             #pragma multi_compile_instancing
             #pragma instancing_options forcemaxcount:16
+            #pragma shader_feature_local_fragment _LOTTIE_LIT
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 
             CBUFFER_START(UnityPerMaterial)
                 half _Opacity;
-                half _UseTexture;
+                half _LottieLit;
             CBUFFER_END
 
             UNITY_INSTANCING_BUFFER_START(LottiePerInstance)
+                UNITY_DEFINE_INSTANCED_PROP(float, _UseTexture)
                 UNITY_DEFINE_INSTANCED_PROP(float, _LottieFrame)
                 UNITY_DEFINE_INSTANCED_PROP(float, _LottieUseFrameSelection)
                 UNITY_DEFINE_INSTANCED_PROP(float4, _LottieLayerRow0_0)
@@ -95,6 +102,8 @@ Shader "BabyCheese/Lottie/Unlit"
 
             TEXTURE2D(_MainTex);
             SAMPLER(sampler_MainTex);
+            TEXTURE2D(_LottieGradientAtlas);
+            float4 _LottieGradientAtlas_TexelSize;
 
             struct Attributes
             {
@@ -103,6 +112,8 @@ Shader "BabyCheese/Lottie/Unlit"
                 float2 uv : TEXCOORD0;
                 float frame : TEXCOORD1;
                 float layerOwner : TEXCOORD2;
+                float2 gradientCoordinate : TEXCOORD3;
+                float gradientSelector : TEXCOORD4;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
@@ -137,6 +148,10 @@ Shader "BabyCheese/Lottie/Unlit"
                 float4 positionCS : SV_POSITION;
                 half4 color : COLOR;
                 float2 uv : TEXCOORD0;
+                float2 gradientCoordinate : TEXCOORD1;
+                nointerpolation float gradientSelector : TEXCOORD2;
+                float3 positionWS : TEXCOORD3;
+                half3 normalWS : TEXCOORD4;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
                 UNITY_VERTEX_OUTPUT_STEREO
             };
@@ -165,10 +180,22 @@ Shader "BabyCheese/Lottie/Unlit"
                         dot(layerRow0.xyz, float3(positionOS.xy, 1.0)),
                         dot(layerRow1.xyz, float3(positionOS.xy, 1.0)));
                 }
-                output.positionCS = TransformObjectToHClip(positionOS);
+                output.positionWS = TransformObjectToWorld(positionOS);
+                output.positionCS = TransformWorldToHClip(output.positionWS);
                 if (useFrameSelection > 0.5 && abs(input.frame - visibleFrame) > 0.25)
                     output.positionCS = float4(2.0, 2.0, 0.0, 1.0);
+                // Imported Lottie geometry lies in the local XY plane. Its front-face
+                // winding points toward local -Z, matching the native quad and billboard.
+                output.normalWS = TransformObjectToWorldNormal(float3(0.0, 0.0, -1.0));
                 output.color = input.color;
+                if (abs(input.gradientSelector) > 0.5)
+                {
+                    // Runtime morph vertices use owner -2 so their evaluated opacity can
+                    // multiply the composition-in gradient atlas without changing baked vertices.
+                    output.color = owner == -2
+                        ? half4(1.0, 1.0, 1.0, input.color.a)
+                        : half4(1.0, 1.0, 1.0, 1.0);
+                }
                 if (renderDriven)
                 {
                     if (layerRow0.w > 1.5)
@@ -176,18 +203,195 @@ Shader "BabyCheese/Lottie/Unlit"
                     output.color.a *= layerStyle.a;
                 }
                 output.uv = input.uv;
+                output.gradientCoordinate = input.gradientCoordinate;
+                output.gradientSelector = input.gradientSelector;
                 return output;
+            }
+
+            uint DecodeRawUInt(float4 encoded)
+            {
+                uint4 bytes = (uint4)round(saturate(encoded) * 255.0);
+                return bytes.x | (bytes.y << 8) | (bytes.z << 16) | (bytes.w << 24);
+            }
+
+            float LoadRawFloat(int column, int row)
+            {
+                return asfloat(DecodeRawUInt(
+                    LOAD_TEXTURE2D(_LottieGradientAtlas, int2(column, row))));
+            }
+
+            float4 SampleGradientColor(float progress, int row, int count)
+            {
+                int firstColumn = 4;
+                float previousOffset = LoadRawFloat(firstColumn, row);
+                float4 previousColor = LOAD_TEXTURE2D(
+                    _LottieGradientAtlas,
+                    int2(firstColumn + 1, row));
+                if (progress < previousOffset)
+                    return previousColor;
+
+                [loop]
+                for (int stopIndex = 1; stopIndex < 64; stopIndex++)
+                {
+                    if (stopIndex >= count)
+                        break;
+                    int column = firstColumn + stopIndex * 2;
+                    float offset = LoadRawFloat(column, row);
+                    float4 color = LOAD_TEXTURE2D(
+                        _LottieGradientAtlas,
+                        int2(column + 1, row));
+                    if (progress < offset)
+                    {
+                        float range = offset - previousOffset;
+                        float local = range > 0.0
+                            ? (progress - previousOffset) / range
+                            : 1.0;
+                        return lerp(previousColor, color, local);
+                    }
+                    previousOffset = offset;
+                    previousColor = color;
+                }
+                return previousColor;
+            }
+
+            float SampleGradientOpacity(
+                float progress,
+                int row,
+                int count,
+                int maximumStops)
+            {
+                int firstColumn = 4 + maximumStops * 2;
+                float previousOffset = LoadRawFloat(firstColumn, row);
+                float previousOpacity = LOAD_TEXTURE2D(
+                    _LottieGradientAtlas,
+                    int2(firstColumn + 1, row)).r;
+                if (progress < previousOffset)
+                    return previousOpacity;
+
+                [loop]
+                for (int stopIndex = 1; stopIndex < 64; stopIndex++)
+                {
+                    if (stopIndex >= count)
+                        break;
+                    int column = firstColumn + stopIndex * 2;
+                    float offset = LoadRawFloat(column, row);
+                    float opacity = LOAD_TEXTURE2D(
+                        _LottieGradientAtlas,
+                        int2(column + 1, row)).r;
+                    if (progress < offset)
+                    {
+                        float range = offset - previousOffset;
+                        float local = range > 0.0
+                            ? (progress - previousOffset) / range
+                            : 1.0;
+                        return lerp(previousOpacity, opacity, local);
+                    }
+                    previousOffset = offset;
+                    previousOpacity = opacity;
+                }
+                return previousOpacity;
+            }
+
+            float RadialGradientProgress(float2 coordinate, float2 focalPoint)
+            {
+                float2 ray = coordinate - focalPoint;
+                float quadraticA = dot(ray, ray);
+                if (quadraticA <= 0.0000001)
+                    return 0.0;
+                float quadraticB = 2.0 * dot(focalPoint, ray);
+                float quadraticC = dot(focalPoint, focalPoint) - 1.0;
+                float discriminant = quadraticB * quadraticB -
+                                     4.0 * quadraticA * quadraticC;
+                float intersection =
+                    (-quadraticB + sqrt(max(0.0, discriminant))) /
+                    (2.0 * quadraticA);
+                return intersection > 0.0000001 ? rcp(intersection) : 0.0;
+            }
+
+            float4 SampleLottieGradient(float2 coordinate, float selector)
+            {
+                int signedSelector = (int)round(selector);
+                int row = abs(signedSelector) - 1;
+                int colorCount = clamp(
+                    (int)DecodeRawUInt(LOAD_TEXTURE2D(
+                        _LottieGradientAtlas,
+                        int2(0, row))),
+                    1,
+                    64);
+                int opacityCount = clamp(
+                    (int)DecodeRawUInt(LOAD_TEXTURE2D(
+                        _LottieGradientAtlas,
+                        int2(1, row))),
+                    1,
+                    64);
+                float progress = coordinate.x;
+                if (signedSelector < 0)
+                {
+                    float2 focalPoint = float2(
+                        LoadRawFloat(2, row),
+                        LoadRawFloat(3, row));
+                    progress = RadialGradientProgress(coordinate, focalPoint);
+                }
+                progress = saturate(progress);
+                uint atlasWidth = (uint)round(_LottieGradientAtlas_TexelSize.z);
+                uint stopColumns = atlasWidth > 4u ? atlasWidth - 4u : 4u;
+                int maximumStops = (int)max(1u, stopColumns >> 2u);
+                float4 color = SampleGradientColor(progress, row, colorCount);
+                color.a = SampleGradientOpacity(
+                    progress,
+                    row,
+                    opacityCount,
+                    maximumStops);
+                return color;
+            }
+
+            float3 LottieSrgbToLinear(float3 encoded)
+            {
+                float3 low = encoded / 12.92;
+                float3 high = pow(max((encoded + 0.055) / 1.055, 0.0), 2.4);
+                return lerp(low, high, step(0.04045, encoded));
             }
 
             half4 Frag(Varyings input) : SV_Target
             {
                 UNITY_SETUP_INSTANCE_ID(input);
-                half alpha = input.color.a * _Opacity;
-                half4 vertexColor = half4(input.color.rgb * alpha, alpha);
+                half4 paintColor = input.color;
+                if (abs(input.gradientSelector) > 0.5)
+                {
+                    paintColor = SampleLottieGradient(
+                        input.gradientCoordinate,
+                        input.gradientSelector);
+                    paintColor.a *= input.color.a;
+                }
+#if !defined(UNITY_COLORSPACE_GAMMA)
+                // Lottie JSON and ThorVG surface bytes are sRGB. Interpolate stop bytes in
+                // their source space, then decode once just like the native texture sampler.
+                paintColor.rgb = LottieSrgbToLinear(paintColor.rgb);
+#endif
+                half alpha = paintColor.a * _Opacity;
+                half4 vertexColor = half4(paintColor.rgb * alpha, alpha);
                 half4 textureColor = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, input.uv);
                 half textureAlpha = textureColor.a * input.color.a * _Opacity;
                 textureColor = half4(textureColor.rgb * input.color.rgb * textureAlpha, textureAlpha);
-                return lerp(vertexColor, textureColor, _UseTexture);
+                float useTexture = UNITY_ACCESS_INSTANCED_PROP(LottiePerInstance, _UseTexture);
+                half4 outputColor = lerp(vertexColor, textureColor, useTexture);
+#if defined(_LOTTIE_LIT)
+                half3 normalWS = normalize(input.normalWS);
+                half3 directionToCameraWS = normalize(_WorldSpaceCameraPos.xyz - input.positionWS);
+                if (dot(normalWS, directionToCameraWS) < 0.0h)
+                    normalWS = -normalWS;
+                Light mainLight = GetMainLight(TransformWorldToShadowCoord(input.positionWS));
+                half diffuse = saturate(dot(normalWS, mainLight.direction));
+                half3 illumination = max(
+                    0.0h,
+                    SampleSH(normalWS) +
+                    mainLight.color *
+                    (diffuse * mainLight.distanceAttenuation * mainLight.shadowAttenuation));
+                // The shader outputs premultiplied alpha. Lighting changes only the
+                // premultiplied RGB energy; coverage remains the Lottie paint alpha.
+                outputColor.rgb *= illumination;
+#endif
+                return outputColor;
             }
             ENDHLSL
         }

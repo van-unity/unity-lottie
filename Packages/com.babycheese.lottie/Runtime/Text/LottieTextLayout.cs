@@ -146,6 +146,407 @@ namespace BabyCheese.Lottie
             return true;
         }
 
+        internal static bool TryValidateSyntheticSelectorSemantics(
+            string text,
+            LottieShapedRun[] shapedRuns,
+            ReadOnlySpan<LottieTextAnimatorPlan> animators,
+            out string diagnostic)
+        {
+            diagnostic = string.Empty;
+            if (animators.Length == 0)
+                return true;
+            if (text == null || shapedRuns == null)
+            {
+                diagnostic = "Text and shaped runs are required for selector validation.";
+                return false;
+            }
+            if (!LottieUnicode.TryValidate(text, out diagnostic))
+                return false;
+            if (!TryCollectSyntheticClusters(
+                    text,
+                    shapedRuns,
+                    out List<int> syntheticClusters,
+                    out int separatorCount,
+                    out diagnostic))
+            {
+                return false;
+            }
+
+            for (var animatorIndex = 0; animatorIndex < animators.Length; animatorIndex++)
+            {
+                LottieTextAnimatorPlan animator = animators[animatorIndex];
+                LottieTextSelectorPlan selector = animator?.Selector;
+                if (selector == null || IsUniformFullRange(selector))
+                    continue;
+
+                string animatorName = string.IsNullOrEmpty(animator.Name)
+                    ? animatorIndex.ToString(CultureInfo.InvariantCulture)
+                    : animator.Name;
+                int authoredUnitCount;
+                switch (selector.BasedOn)
+                {
+                    case LottieTextSelectorBasedOn.Characters:
+                        if (separatorCount != 0)
+                        {
+                            diagnostic =
+                                $"Selective text animator '{animatorName}' is based on Characters, " +
+                                "but ThorVG counts synthetic carriage-return tokens as characters " +
+                                "while authored Lottie character selectors exclude line separators; " +
+                                "the local-glyph rewrite was refused.";
+                            return false;
+                        }
+                        if (!TryValidateCharacterClusters(
+                                text,
+                                syntheticClusters,
+                                false,
+                                out authoredUnitCount,
+                                out string characterFailure))
+                        {
+                            diagnostic = BuildClusterDiagnostic(
+                                animatorName,
+                                "Characters",
+                                characterFailure);
+                            return false;
+                        }
+                        break;
+                    case LottieTextSelectorBasedOn.CharactersExcludingSpaces:
+                        if (separatorCount != 0)
+                        {
+                            diagnostic =
+                                $"Selective text animator '{animatorName}' is based on Characters " +
+                                "Excluding Spaces, but ThorVG excludes literal spaces and still " +
+                                "counts synthetic carriage-return tokens; the local-glyph rewrite " +
+                                "cannot preserve authored indices across lines and was refused.";
+                            return false;
+                        }
+                        if (!TryValidateCharacterClusters(
+                                text,
+                                syntheticClusters,
+                                true,
+                                out authoredUnitCount,
+                                out string nonSpaceFailure))
+                        {
+                            diagnostic = BuildClusterDiagnostic(
+                                animatorName,
+                                "Characters Excluding Spaces",
+                                nonSpaceFailure);
+                            return false;
+                        }
+                        break;
+                    case LottieTextSelectorBasedOn.Words:
+                        if (!TryValidateGroupedClusters(
+                                text,
+                                syntheticClusters,
+                                true,
+                                out authoredUnitCount,
+                                out string wordFailure))
+                        {
+                            diagnostic = BuildClusterDiagnostic(
+                                animatorName,
+                                "Words",
+                                wordFailure);
+                            return false;
+                        }
+                        break;
+                    case LottieTextSelectorBasedOn.Lines:
+                        if (!TryValidateGroupedClusters(
+                                text,
+                                syntheticClusters,
+                                false,
+                                out authoredUnitCount,
+                                out string lineFailure))
+                        {
+                            diagnostic = BuildClusterDiagnostic(
+                                animatorName,
+                                "Lines",
+                                lineFailure);
+                            return false;
+                        }
+                        break;
+                    default:
+                        diagnostic =
+                            $"Selective text animator '{animatorName}' has unsupported Based On " +
+                            $"value {(int)selector.BasedOn}; the local-glyph rewrite was refused.";
+                        return false;
+                }
+
+                if (selector.Units == LottieTextSelectorUnits.Percentage &&
+                    selector.BasedOn != LottieTextSelectorBasedOn.Characters &&
+                    authoredUnitCount != syntheticClusters.Count)
+                {
+                    diagnostic =
+                        $"Selective text animator '{animatorName}' is based on " +
+                        $"{SelectorName(selector.BasedOn)} with Percentage units. ThorVG 1.0.7 " +
+                        $"normalizes that range by {syntheticClusters.Count} synthetic text " +
+                        $"characters instead of the {authoredUnitCount} authored selector units; " +
+                        "the local-glyph rewrite was refused rather than changing its range.";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool IsUniformFullRange(LottieTextSelectorPlan selector)
+        {
+            return selector.Units == LottieTextSelectorUnits.Percentage &&
+                   selector.Shape == LottieTextSelectorShape.Square &&
+                   !selector.RandomizeOrder &&
+                   TrackIsConstant(selector.Start, 0f, 0f) &&
+                   TrackIsConstant(selector.End, 100f, 100f) &&
+                   TrackIsConstant(selector.Offset, 0f, 0f);
+        }
+
+        private static bool TrackIsConstant(
+            LottieTextTrack track,
+            float expected,
+            float nullValue)
+        {
+            if (track == null)
+                return Math.Abs(expected - nullValue) <= 0.0001f;
+            ReadOnlySpan<LottieTextTrackKeyframe> keyframes = track.Keyframes;
+            if (keyframes.Length == 0)
+                return Math.Abs(expected) <= 0.0001f;
+            for (var index = 0; index < keyframes.Length; index++)
+            {
+                if (Math.Abs(keyframes[index].Value.x - expected) > 0.0001f)
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool TryCollectSyntheticClusters(
+            string text,
+            LottieShapedRun[] shapedRuns,
+            out List<int> clusters,
+            out int separatorCount,
+            out string diagnostic)
+        {
+            clusters = new List<int>();
+            separatorCount = 0;
+            diagnostic = string.Empty;
+            var paragraphStart = 0;
+            for (var index = 0; index <= text.Length; index++)
+            {
+                bool atEnd = index == text.Length;
+                char value = atEnd ? '\0' : text[index];
+                if (!atEnd && value != '\r' && value != '\n' && value != '\u0003')
+                    continue;
+
+                int contentEnd = index;
+                int separatorEnd = index;
+                if (!atEnd)
+                {
+                    separatorEnd++;
+                    if (value == '\r' && separatorEnd < text.Length &&
+                        text[separatorEnd] == '\n')
+                    {
+                        separatorEnd++;
+                    }
+                }
+                for (var runIndex = 0; runIndex < shapedRuns.Length; runIndex++)
+                {
+                    LottieShapedRun run = shapedRuns[runIndex];
+                    int runEnd;
+                    try
+                    {
+                        runEnd = checked(run.TextOffset + run.TextLength);
+                    }
+                    catch (OverflowException)
+                    {
+                        diagnostic = "A shaped text run has an overflowing UTF-16 range.";
+                        return false;
+                    }
+                    if (runEnd <= paragraphStart || run.TextOffset >= separatorEnd)
+                        continue;
+                    ReadOnlySpan<LottieShapedGlyph> glyphs = run.Glyphs;
+                    for (var glyphIndex = 0; glyphIndex < glyphs.Length; glyphIndex++)
+                    {
+                        int cluster = glyphs[glyphIndex].Cluster;
+                        if (cluster < paragraphStart || cluster >= contentEnd)
+                            continue;
+                        if (!IsScalarStart(text, cluster))
+                        {
+                            diagnostic =
+                                $"HarfBuzz returned invalid UTF-16 cluster {cluster}.";
+                            return false;
+                        }
+                        clusters.Add(cluster);
+                    }
+                }
+                if (!atEnd)
+                {
+                    clusters.Add(-1);
+                    separatorCount++;
+                    paragraphStart = separatorEnd;
+                    index = separatorEnd - 1;
+                }
+            }
+            return true;
+        }
+
+        private static bool TryValidateCharacterClusters(
+            string text,
+            List<int> syntheticClusters,
+            bool excludeSpaces,
+            out int authoredUnitCount,
+            out string failure)
+        {
+            var expected = new List<int>();
+            for (var index = 0; index < text.Length;)
+            {
+                char value = text[index];
+                if (value == '\r' || value == '\n' || value == '\u0003')
+                {
+                    if (value == '\r' && index + 1 < text.Length && text[index + 1] == '\n')
+                        index++;
+                    index++;
+                    continue;
+                }
+                LottieUnicode.ReadScalar(text, index, out uint codepoint, out int width);
+                if (!excludeSpaces || codepoint != 0x20u)
+                    expected.Add(index);
+                index += width;
+            }
+            authoredUnitCount = expected.Count;
+
+            var actual = new List<int>(syntheticClusters.Count);
+            for (var index = 0; index < syntheticClusters.Count; index++)
+            {
+                int cluster = syntheticClusters[index];
+                if (cluster < 0)
+                    continue;
+                LottieUnicode.ReadScalar(text, cluster, out uint codepoint, out _);
+                if (!excludeSpaces || codepoint != 0x20u)
+                    actual.Add(cluster);
+            }
+            return TryCompareUnitSequence(expected, actual, out failure);
+        }
+
+        private static bool TryValidateGroupedClusters(
+            string text,
+            List<int> syntheticClusters,
+            bool words,
+            out int authoredUnitCount,
+            out string failure)
+        {
+            var unitByCluster = new int[text.Length];
+            Array.Fill(unitByCluster, -1);
+            var expected = new List<int>();
+            var ordinal = 0;
+            var sawToken = false;
+            var lastWasBoundary = false;
+            for (var index = 0; index < text.Length;)
+            {
+                char value = text[index];
+                if (value == '\r' || value == '\n' || value == '\u0003')
+                {
+                    if (value == '\r' && index + 1 < text.Length && text[index + 1] == '\n')
+                        index++;
+                    ordinal++;
+                    sawToken = true;
+                    lastWasBoundary = true;
+                    index++;
+                    continue;
+                }
+
+                LottieUnicode.ReadScalar(text, index, out uint codepoint, out int width);
+                bool boundary = words && codepoint == 0x20u;
+                if (boundary)
+                {
+                    ordinal++;
+                    lastWasBoundary = true;
+                }
+                else
+                {
+                    unitByCluster[index] = ordinal;
+                    if (expected.Count == 0 || expected[expected.Count - 1] != ordinal)
+                        expected.Add(ordinal);
+                    lastWasBoundary = false;
+                }
+                sawToken = true;
+                index += width;
+            }
+            authoredUnitCount = sawToken ? ordinal + (lastWasBoundary ? 0 : 1) : 0;
+
+            var actual = new List<int>();
+            for (var index = 0; index < syntheticClusters.Count; index++)
+            {
+                int cluster = syntheticClusters[index];
+                if (cluster < 0)
+                    continue;
+                LottieUnicode.ReadScalar(text, cluster, out uint codepoint, out _);
+                if (words && codepoint == 0x20u)
+                    continue;
+                int unit = unitByCluster[cluster];
+                if (unit < 0)
+                {
+                    failure =
+                        $"synthetic glyph cluster {cluster} has no authored " +
+                        $"{(words ? "word" : "line")} selector unit";
+                    return false;
+                }
+                if (actual.Count == 0 || actual[actual.Count - 1] != unit)
+                    actual.Add(unit);
+            }
+            return TryCompareUnitSequence(expected, actual, out failure);
+        }
+
+        private static bool TryCompareUnitSequence(
+            List<int> expected,
+            List<int> actual,
+            out string failure)
+        {
+            int count = Math.Min(expected.Count, actual.Count);
+            for (var index = 0; index < count; index++)
+            {
+                if (expected[index] == actual[index])
+                    continue;
+                failure =
+                    $"authored unit {expected[index]} maps to synthetic unit " +
+                    $"{actual[index]} at selector position {index}";
+                return false;
+            }
+            if (expected.Count != actual.Count)
+            {
+                failure =
+                    $"the authored selector stream has {expected.Count} units but the " +
+                    $"synthetic glyph stream has {actual.Count}";
+                return false;
+            }
+            failure = string.Empty;
+            return true;
+        }
+
+        private static string BuildClusterDiagnostic(
+            string animatorName,
+            string basedOn,
+            string failure)
+        {
+            return
+                $"Selective text animator '{animatorName}' is based on {basedOn}, but {failure}. " +
+                "HarfBuzz ligatures, multi-glyph Arabic/Indic clusters, or bidi visual " +
+                "reordering would change the authored selector semantics in ThorVG's " +
+                "one-token-per-glyph stream; the local-glyph rewrite was refused.";
+        }
+
+        private static string SelectorName(LottieTextSelectorBasedOn basedOn)
+        {
+            return basedOn switch
+            {
+                LottieTextSelectorBasedOn.CharactersExcludingSpaces =>
+                    "Characters Excluding Spaces",
+                LottieTextSelectorBasedOn.Words => "Words",
+                LottieTextSelectorBasedOn.Lines => "Lines",
+                _ => "Characters"
+            };
+        }
+
+        private static bool IsScalarStart(string text, int index)
+        {
+            return index >= 0 && index < text.Length &&
+                   !(index > 0 && char.IsLowSurrogate(text[index]));
+        }
+
         private static List<TextSpan> IntersectScripts(
             LottieBidiRun bidi,
             LottieScriptRun[] scripts)
@@ -339,7 +740,8 @@ namespace BabyCheese.Lottie
                 codepoint >= 0x202Au && codepoint <= 0x202Eu ||
                 codepoint >= 0x2066u && codepoint <= 0x2069u ||
                 codepoint == 0x2060u || codepoint == 0xFEFFu ||
-                codepoint == '\r' || codepoint == '\n' || codepoint == '\t')
+                codepoint == '\r' || codepoint == '\n' || codepoint == '\t' ||
+                codepoint == 0x0003u)
             {
                 return false;
             }

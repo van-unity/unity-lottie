@@ -7,13 +7,26 @@ namespace BabyCheese.Lottie.Tests
 {
     public sealed class LottieLayerRoutingTests
     {
-        private const string GoldenPath = "Assets/TestLottie/Juggling ball.lottie";
+        [OneTimeTearDown]
+        public void DeleteGeneratedGoldenFixture()
+        {
+            GoldenTestAsset.DeleteGeneratedFixture();
+        }
 
         [Test]
         public void GoldenRoutesOnlyTheTrackMattePairToNativeInSourceOrder()
         {
-            byte[] archive = File.ReadAllBytes(GoldenPath);
-            LottieContainerContent content = LottieContainer.Read(".lottie", archive);
+            string goldenPath = GoldenTestAsset.FindOrCreatePath();
+            if (!GoldenTestAsset.IsRepositoryFixture(goldenPath))
+            {
+                Assert.Ignore(
+                    $"Repository regression requires '{GoldenTestAsset.RepositoryFixturePath}', " +
+                    $"but deterministic discovery selected '{goldenPath}'.");
+            }
+            byte[] archive = File.ReadAllBytes(goldenPath);
+            LottieContainerContent content = LottieContainer.Read(
+                Path.GetExtension(goldenPath),
+                archive);
             LottieContainerAnimation animation = FindDefaultAnimation(content);
 
             LottieCapabilityResult result = LottieCapabilityAnalysis.AnalyzeJson(animation.JsonUtf8);

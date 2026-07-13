@@ -12,15 +12,18 @@ namespace BabyCheese.Lottie.Editor
         internal LottieTextPlan Plan { get; }
         internal JObject RenderRoot { get; }
         internal bool RequiresDedicatedRuntimeText { get; }
+        internal bool StaticRewriteFailed { get; }
 
         internal LottieTextBakeResult(
             LottieTextPlan plan,
             JObject renderRoot,
-            bool requiresDedicatedRuntimeText)
+            bool requiresDedicatedRuntimeText,
+            bool staticRewriteFailed = false)
         {
             Plan = plan;
             RenderRoot = renderRoot;
             RequiresDedicatedRuntimeText = requiresDedicatedRuntimeText;
+            StaticRewriteFailed = staticRewriteFailed;
         }
     }
 
@@ -36,29 +39,101 @@ namespace BabyCheese.Lottie.Editor
             string animationId,
             JObject sourceRoot,
             IReadOnlyList<LottieContainerResource> embeddedFonts,
-            LottieFontMapAsset fontMap = null)
+            LottieFontMapAsset fontMap = null,
+            IReadOnlyList<LottieBinding> runtimeBindings = null,
+            bool? nativeTextAvailable = null)
         {
             if (sourceRoot == null)
                 throw new ArgumentNullException(nameof(sourceRoot));
             embeddedFonts ??= Array.Empty<LottieContainerResource>();
+            runtimeBindings ??= Array.Empty<LottieBinding>();
             string resolvedAnimationId = animationId ?? string.Empty;
             var renderRoot = (JObject)sourceRoot.DeepClone();
             List<LayerSource> textLayers = FindTextLayers(renderRoot);
             if (textLayers.Count == 0)
             {
+                var emptyDiagnostics = new List<string>();
+                var mappedBindings = new HashSet<string>(StringComparer.Ordinal);
+                var emptyComplete = true;
+                ValidateRuntimeTextBindings(
+                    runtimeBindings,
+                    mappedBindings,
+                    emptyDiagnostics,
+                    ref emptyComplete);
                 return new LottieTextBakeResult(
                     new LottieTextPlan(
                         Array.Empty<LottieTextFontPlan>(),
                         Array.Empty<LottieTextLayerPlan>(),
-                        Array.Empty<string>(),
-                        true),
+                        emptyDiagnostics.ToArray(),
+                        emptyComplete),
                     renderRoot,
                     false);
             }
 
+            if (!(nativeTextAvailable ?? LottieTextNative.IsSupportedPlatform))
+            {
+                var fallbackDiagnostics = new List<string>();
+                var structurallyComplete = true;
+                ParseFontRequests(renderRoot, fallbackDiagnostics, ref structurallyComplete);
+                var mappedRuntimeTextBindings = new HashSet<string>(StringComparer.Ordinal);
+                for (var layerIndex = 0; layerIndex < textLayers.Count; layerIndex++)
+                {
+                    LayerSource layer = textLayers[layerIndex];
+                    string layerName = ReadString(layer.Json["nm"]);
+                    int importedLayerIndex = ReadInt(layer.Json["ind"], -1);
+                    string dynamicKey = string.Empty;
+                    bool fontMapDynamic = fontMap != null && fontMap.TryGetDynamicKey(
+                        layerName,
+                        importedLayerIndex,
+                        out dynamicKey);
+                    ResolveDynamicTextBinding(
+                        layer,
+                        layerName,
+                        importedLayerIndex,
+                        fontMapDynamic,
+                        runtimeBindings,
+                        mappedRuntimeTextBindings,
+                        fallbackDiagnostics,
+                        ref structurallyComplete,
+                        ref dynamicKey);
+                    ParseDocuments(layer, fallbackDiagnostics, ref structurallyComplete);
+                    ParseAnimators(layer.Json["t"]?["a"], fallbackDiagnostics, layerName);
+                }
+                ValidateRuntimeTextBindings(
+                    runtimeBindings,
+                    mappedRuntimeTextBindings,
+                    fallbackDiagnostics,
+                    ref structurallyComplete);
+                fallbackDiagnostics.Add(
+                    "The BabyCheese native text ABI is unavailable on this editor " +
+                    "platform. Text shaping, glyph fallback, font subsetting, and " +
+                    "ThorVG local-glyph conversion were skipped. The original text " +
+                    "source was retained, but native playback is disabled for this " +
+                    "variant; the renderer will use only the managed mesh-able subset. " +
+                    "Reimport in an editor where the native text ABI is packaged to " +
+                    "enable text rendering.");
+                return new LottieTextBakeResult(
+                    new LottieTextPlan(
+                        Array.Empty<LottieTextFontPlan>(),
+                        Array.Empty<LottieTextLayerPlan>(),
+                        fallbackDiagnostics.ToArray(),
+                        false,
+                        importedNativePreparationUnavailable: structurallyComplete),
+                    renderRoot,
+                    false);
+            }
+
+            string runtimeMarkerPrefix = BuildRuntimeMarkerPrefix(
+                resolvedAnimationId,
+                renderRoot);
+            string runtimeFontMarker = runtimeMarkerPrefix + "_fonts";
+            string runtimeGlyphMarker = runtimeMarkerPrefix + "_glyphs";
+
             var diagnostics = new List<string>();
             var complete = true;
             var requiresDedicatedRuntime = false;
+            var staticRewriteFailed = false;
+            var hasRuntimeTemplate = false;
             List<FontRequest> requests = ParseFontRequests(renderRoot, diagnostics, ref complete);
             var resolvedFonts = new List<ResolvedFont>();
             var resolvedById = new Dictionary<string, ResolvedFont>(StringComparer.Ordinal);
@@ -169,6 +244,7 @@ namespace BabyCheese.Lottie.Editor
 
                 var usage = new Dictionary<ResolvedFont, FontUsage>();
                 var layerPlans = new List<LottieTextLayerPlan>();
+                var mappedRuntimeTextBindings = new HashSet<string>(StringComparer.Ordinal);
                 var syntheticCharacters = renderRoot["chars"] as JArray ?? new JArray();
                 if (renderRoot["chars"] == null)
                     renderRoot["chars"] = syntheticCharacters;
@@ -191,10 +267,20 @@ namespace BabyCheese.Lottie.Editor
                     string layerName = ReadString(layer.Json["nm"]);
                     int layerIndex = ReadInt(layer.Json["ind"], -1);
                     string dynamicKey = string.Empty;
-                    bool dynamic = fontMap != null && fontMap.TryGetDynamicKey(
+                    bool fontMapDynamic = fontMap != null && fontMap.TryGetDynamicKey(
                         layerName,
                         layerIndex,
                         out dynamicKey);
+                    bool dynamic = ResolveDynamicTextBinding(
+                        layer,
+                        layerName,
+                        layerIndex,
+                        fontMapDynamic,
+                        runtimeBindings,
+                        mappedRuntimeTextBindings,
+                        diagnostics,
+                        ref complete,
+                        ref dynamicKey);
 
                     List<DocumentSource> documents = ParseDocuments(
                         layer,
@@ -208,6 +294,10 @@ namespace BabyCheese.Lottie.Editor
                     for (var documentIndex = 0; documentIndex < documents.Count; documentIndex++)
                     {
                         DocumentSource document = documents[documentIndex];
+                        string runtimeTextMarker = runtimeMarkerPrefix + "_text_" +
+                            layer.CompositionSlot.ToString(CultureInfo.InvariantCulture) + "_" +
+                            layer.SourceArraySlot.ToString(CultureInfo.InvariantCulture) + "_" +
+                            documentIndex.ToString(CultureInfo.InvariantCulture);
                         ResolvedFont primary = ResolvePrimary(
                             document.FontId,
                             requests,
@@ -222,7 +312,10 @@ namespace BabyCheese.Lottie.Editor
                             complete = false;
                             bakedDocuments.Add(new BakedDocument(
                                 document,
-                                document.ToPlan(Array.Empty<LottieTextBakedRun>()),
+                                document.ToPlan(
+                                    Array.Empty<LottieTextBakedRun>(),
+                                    string.Empty,
+                                    runtimeTextMarker),
                                 Array.Empty<ShapedRun>()));
                             continue;
                         }
@@ -249,7 +342,10 @@ namespace BabyCheese.Lottie.Editor
                             complete = false;
                             bakedDocuments.Add(new BakedDocument(
                                 document,
-                                document.ToPlan(Array.Empty<LottieTextBakedRun>()),
+                                document.ToPlan(
+                                    Array.Empty<LottieTextBakedRun>(),
+                                    primary.Id,
+                                    runtimeTextMarker),
                                 Array.Empty<ShapedRun>()));
                             continue;
                         }
@@ -271,30 +367,52 @@ namespace BabyCheese.Lottie.Editor
                         }
                         bakedDocuments.Add(new BakedDocument(
                             document,
-                            document.ToPlan(planRuns),
+                            document.ToPlan(
+                                planRuns,
+                                primary.Id,
+                                runtimeTextMarker),
                             shaped));
                     }
 
+                    string syntheticFontId = runtimeMarkerPrefix + "_font_" +
+                        layer.CompositionSlot.ToString(CultureInfo.InvariantCulture) + "_" +
+                        layer.SourceArraySlot.ToString(CultureInfo.InvariantCulture);
+                    bool runtimeGenerated = dynamic;
                     if (dynamic)
                     {
                         requiresDedicatedRuntime = true;
+                        hasRuntimeTemplate = true;
                         diagnostics.Add(
                             $"Text layer '{layerName}' is dynamic under key '{dynamicKey}'. It " +
-                            "retains full fallback fonts and requires the dedicated HarfBuzz text " +
-                            "path at runtime; ThorVG's raw SFNT path is not complex-script safe.");
+                            "retains full fallback fonts and uses the dedicated HarfBuzz/FreeType " +
+                            "local-glyph template at runtime; ThorVG's raw SFNT path is never used.");
                     }
                     else if (!LottieSyntheticGlyphWriter.TryRewrite(
                                  layer,
                                  bakedDocuments,
+                                 animators,
                                  renderFontList,
                                  syntheticCharacters,
                                  out string rewriteDiagnostic))
                     {
                         requiresDedicatedRuntime = true;
+                        staticRewriteFailed = true;
                         diagnostics.Add(
-                            $"Static text layer '{layerName}' could not be rewritten for ThorVG " +
-                            $"local-glyph parity: {rewriteDiagnostic} The dedicated HarfBuzz text " +
-                            "path is required.");
+                            $"Static text layer '{layerName}' could not be converted to ThorVG " +
+                            $"local glyphs: {rewriteDiagnostic}");
+                    }
+
+                    if (runtimeGenerated)
+                    {
+                        for (var documentIndex = 0;
+                             documentIndex < bakedDocuments.Count;
+                             documentIndex++)
+                        {
+                            JObject documentJson = bakedDocuments[documentIndex].Source.Json;
+                            documentJson["f"] = syntheticFontId;
+                            documentJson["t"] = bakedDocuments[documentIndex].Plan.RuntimeTextMarker;
+                            documentJson["ca"] = 0;
+                        }
                     }
 
                     var documentPlans = new LottieTextDocumentKeyframe[bakedDocuments.Count];
@@ -308,10 +426,23 @@ namespace BabyCheese.Lottie.Editor
                         dynamicKey,
                         dynamic,
                         documentPlans,
-                        animators));
+                        animators,
+                        runtimeGenerated ? syntheticFontId : string.Empty,
+                        runtimeGenerated));
                 }
 
+                ValidateRuntimeTextBindings(
+                    runtimeBindings,
+                    mappedRuntimeTextBindings,
+                    diagnostics,
+                    ref complete);
+
                 PruneUnusedRenderFonts(renderRoot, renderFontList, syntheticCharacters);
+                if (hasRuntimeTemplate)
+                {
+                    renderFontList.Add(runtimeFontMarker);
+                    syntheticCharacters.Add(runtimeGlyphMarker);
+                }
 
                 LottieTextFontPlan[] fontPlans = BakeFontPlans(
                     resolvedFonts,
@@ -322,9 +453,12 @@ namespace BabyCheese.Lottie.Editor
                         fontPlans,
                         layerPlans.ToArray(),
                         diagnostics.ToArray(),
-                        complete),
+                        complete,
+                        hasRuntimeTemplate ? runtimeFontMarker : string.Empty,
+                        hasRuntimeTemplate ? runtimeGlyphMarker : string.Empty),
                     renderRoot,
-                    requiresDedicatedRuntime);
+                    requiresDedicatedRuntime,
+                    staticRewriteFailed);
             }
             finally
             {
@@ -490,17 +624,122 @@ namespace BabyCheese.Lottie.Editor
         private static List<LayerSource> FindTextLayers(JObject root)
         {
             var result = new List<LayerSource>();
-            AddTextLayers(root["layers"] as JArray, 0, result);
+            AddTextLayers(root["layers"] as JArray, 0, "$", result);
             if (root["assets"] is JArray assets)
             {
                 var compositionSlot = 1;
                 for (var index = 0; index < assets.Count; index++)
                 {
                     if (assets[index] is JObject asset && asset["layers"] is JArray layers)
-                        AddTextLayers(layers, compositionSlot++, result);
+                    {
+                        AddTextLayers(
+                            layers,
+                            compositionSlot++,
+                            "$/assets/" + index.ToString(CultureInfo.InvariantCulture),
+                            result);
+                    }
                 }
             }
             return result;
+        }
+
+        private static bool ResolveDynamicTextBinding(
+            in LayerSource layer,
+            string layerName,
+            int layerIndex,
+            bool fontMapDynamic,
+            IReadOnlyList<LottieBinding> runtimeBindings,
+            HashSet<string> mappedBindings,
+            List<string> diagnostics,
+            ref bool complete,
+            ref string dynamicKey)
+        {
+            LottieBinding expressionBinding = null;
+            string documentPath = layer.Pointer + "/t/d";
+            for (var index = 0; index < runtimeBindings.Count; index++)
+            {
+                LottieBinding binding = runtimeBindings[index];
+                if (binding == null || binding.ValueKind != LottieBindingValueKind.Text ||
+                    IsGeneratedTextBindingPath(binding.PropertyPath) ||
+                    !IsPathWithin(binding.PropertyPath, documentPath))
+                {
+                    continue;
+                }
+
+                mappedBindings.Add(binding.Id);
+                if (expressionBinding == null)
+                {
+                    expressionBinding = binding;
+                    continue;
+                }
+                if (string.Equals(expressionBinding.Id, binding.Id, StringComparison.Ordinal))
+                    continue;
+
+                diagnostics.Add(
+                    $"Text layer '{layerName}' ({layer.Pointer}) has multiple runtime text " +
+                    $"bindings ('{expressionBinding.Id}' and '{binding.Id}'). A layer can have " +
+                    "one source-text owner; combine the expressions under one binding id.");
+                complete = false;
+            }
+
+            if (expressionBinding == null)
+                return fontMapDynamic;
+            if (string.IsNullOrWhiteSpace(expressionBinding.Id))
+            {
+                diagnostics.Add(
+                    $"Text layer '{layerName}' ({layer.Pointer}) has a runtime text binding " +
+                    "with an empty id.");
+                complete = false;
+                return fontMapDynamic;
+            }
+            if (fontMapDynamic &&
+                !string.Equals(dynamicKey, expressionBinding.Id, StringComparison.Ordinal))
+            {
+                diagnostics.Add(
+                    $"Text layer '{layerName}' (index {layerIndex.ToString(CultureInfo.InvariantCulture)}) " +
+                    $"is assigned Font Map key '{dynamicKey}' and expression binding " +
+                    $"'{expressionBinding.Id}'. Give both sources the same key or remove one owner.");
+                complete = false;
+                return true;
+            }
+
+            dynamicKey = expressionBinding.Id;
+            return true;
+        }
+
+        private static void ValidateRuntimeTextBindings(
+            IReadOnlyList<LottieBinding> runtimeBindings,
+            HashSet<string> mappedBindings,
+            List<string> diagnostics,
+            ref bool complete)
+        {
+            for (var index = 0; index < runtimeBindings.Count; index++)
+            {
+                LottieBinding binding = runtimeBindings[index];
+                if (binding == null || binding.ValueKind != LottieBindingValueKind.Text ||
+                    IsGeneratedTextBindingPath(binding.PropertyPath) ||
+                    mappedBindings.Contains(binding.Id))
+                {
+                    continue;
+                }
+                diagnostics.Add(
+                    $"Runtime text binding '{binding.Id}' at '{binding.PropertyPath}' does not " +
+                    "target a text layer's source-document property. Dynamic text bindings must " +
+                    "resolve below a canonical '$/.../layers/<index>/t/d' path.");
+                complete = false;
+            }
+        }
+
+        private static bool IsGeneratedTextBindingPath(string path)
+        {
+            return !string.IsNullOrEmpty(path) &&
+                   path.StartsWith("$text/", StringComparison.Ordinal);
+        }
+
+        private static bool IsPathWithin(string path, string owner)
+        {
+            return string.Equals(path, owner, StringComparison.Ordinal) ||
+                   (!string.IsNullOrEmpty(path) && path.StartsWith(owner + "/", StringComparison.Ordinal));
         }
 
         private static void PruneUnusedRenderFonts(
@@ -559,6 +798,7 @@ namespace BabyCheese.Lottie.Editor
         private static void AddTextLayers(
             JArray layers,
             int compositionSlot,
+            string compositionPointer,
             List<LayerSource> result)
         {
             if (layers == null)
@@ -566,7 +806,14 @@ namespace BabyCheese.Lottie.Editor
             for (var index = 0; index < layers.Count; index++)
             {
                 if (layers[index] is JObject layer && ReadInt(layer["ty"], -1) == 5)
-                    result.Add(new LayerSource(compositionSlot, index, layer));
+                {
+                    result.Add(new LayerSource(
+                        compositionSlot,
+                        index,
+                        compositionPointer + "/layers/" +
+                        index.ToString(CultureInfo.InvariantCulture),
+                        layer));
+                }
             }
         }
 
@@ -759,8 +1006,10 @@ namespace BabyCheese.Lottie.Editor
                             out byte[] subset,
                             out subsetDiagnostic) &&
                         VerifySubset(
-                            subset,
+                            font.Bytes,
                             font.FaceIndex,
+                            subset,
+                            0,
                             used.GlyphIds,
                             out verifyDiagnostic))
                     {
@@ -784,12 +1033,15 @@ namespace BabyCheese.Lottie.Editor
                     font.Source,
                     subsetted,
                     used.Dynamic,
-                    output));
+                    output,
+                    subsetted ? 0 : font.FaceIndex));
             }
             return result.ToArray();
         }
 
         private static bool VerifySubset(
+            byte[] sourceBytes,
+            int sourceFaceIndex,
             byte[] bytes,
             int faceIndex,
             HashSet<uint> glyphIds,
@@ -811,7 +1063,158 @@ namespace BabyCheese.Lottie.Editor
                     }
                 }
             }
+            if (!TryReadSfntNameIds(
+                    sourceBytes,
+                    sourceFaceIndex,
+                    out HashSet<ushort> sourceNameIds,
+                    out diagnostic) ||
+                !TryReadSfntNameIds(
+                    bytes,
+                    faceIndex,
+                    out HashSet<ushort> subsetNameIds,
+                    out diagnostic))
+            {
+                return false;
+            }
+            ushort[] complianceNameIds = { 0, 13, 14 };
+            for (var index = 0; index < complianceNameIds.Length; index++)
+            {
+                ushort nameId = complianceNameIds[index];
+                if (sourceNameIds.Contains(nameId) && !subsetNameIds.Contains(nameId))
+                {
+                    diagnostic =
+                        $"the subset dropped required name-table record {nameId}";
+                    return false;
+                }
+            }
             diagnostic = string.Empty;
+            return true;
+        }
+
+        internal static bool TryReadSfntNameIds(
+            byte[] bytes,
+            int faceIndex,
+            out HashSet<ushort> nameIds,
+            out string diagnostic)
+        {
+            nameIds = new HashSet<ushort>();
+            diagnostic = string.Empty;
+            if (bytes == null || bytes.Length < 12 || faceIndex < 0)
+            {
+                diagnostic = "font bytes or face index are invalid";
+                return false;
+            }
+
+            int faceOffset;
+            if (ReadTag(bytes, 0) == 0x74746366u)
+            {
+                long faceRecordOffset = 12L + (long)faceIndex * 4L;
+                if (!TryReadUInt32(bytes, 8, out uint faceCount) ||
+                    (uint)faceIndex >= faceCount ||
+                    faceRecordOffset > int.MaxValue ||
+                    !TryReadUInt32(bytes, (int)faceRecordOffset, out uint rawFaceOffset) ||
+                    rawFaceOffset > int.MaxValue)
+                {
+                    diagnostic = "font collection face directory is invalid";
+                    return false;
+                }
+                faceOffset = (int)rawFaceOffset;
+            }
+            else
+            {
+                if (faceIndex != 0)
+                {
+                    diagnostic = "single-face font was opened with a non-zero face index";
+                    return false;
+                }
+                faceOffset = 0;
+            }
+
+            if (faceOffset > bytes.Length - 12 ||
+                !TryReadUInt16(bytes, faceOffset + 4, out ushort tableCount))
+            {
+                diagnostic = "font table directory is truncated";
+                return false;
+            }
+            int recordsOffset = faceOffset + 12;
+            for (var tableIndex = 0; tableIndex < tableCount; tableIndex++)
+            {
+                long rawRecordOffset = recordsOffset + (long)tableIndex * 16L;
+                if (rawRecordOffset > bytes.Length - 16)
+                {
+                    diagnostic = "font table directory is truncated";
+                    return false;
+                }
+                int recordOffset = (int)rawRecordOffset;
+                if (!TryReadUInt32(bytes, recordOffset, out uint tag) ||
+                    !TryReadUInt32(bytes, recordOffset + 8, out uint rawTableOffset) ||
+                    !TryReadUInt32(bytes, recordOffset + 12, out uint rawTableLength))
+                {
+                    diagnostic = "font table directory is truncated";
+                    return false;
+                }
+                if (tag != 0x6e616d65u)
+                    continue;
+                if (rawTableOffset > int.MaxValue || rawTableLength > int.MaxValue)
+                {
+                    diagnostic = "font name table exceeds supported bounds";
+                    return false;
+                }
+                int nameOffset = (int)rawTableOffset;
+                int nameLength = (int)rawTableLength;
+                if (nameOffset < 0 || nameLength < 6 ||
+                    nameOffset > bytes.Length - nameLength ||
+                    !TryReadUInt16(bytes, nameOffset + 2, out ushort recordCount))
+                {
+                    diagnostic = "font name table is truncated";
+                    return false;
+                }
+                int nameRecords = nameOffset + 6;
+                if (recordCount > (nameLength - 6) / 12)
+                {
+                    diagnostic = "font name records exceed the table bounds";
+                    return false;
+                }
+                for (var recordIndex = 0; recordIndex < recordCount; recordIndex++)
+                {
+                    int nameRecord = nameRecords + recordIndex * 12;
+                    if (!TryReadUInt16(bytes, nameRecord + 6, out ushort nameId))
+                    {
+                        diagnostic = "font name record is truncated";
+                        return false;
+                    }
+                    nameIds.Add(nameId);
+                }
+                return true;
+            }
+
+            // Fonts without a name table are legal inputs; there is no metadata to preserve.
+            return true;
+        }
+
+        private static uint ReadTag(byte[] bytes, int offset)
+        {
+            return TryReadUInt32(bytes, offset, out uint value) ? value : 0u;
+        }
+
+        private static bool TryReadUInt16(byte[] bytes, int offset, out ushort value)
+        {
+            value = 0;
+            if (offset < 0 || offset > bytes.Length - 2)
+                return false;
+            value = (ushort)((bytes[offset] << 8) | bytes[offset + 1]);
+            return true;
+        }
+
+        private static bool TryReadUInt32(byte[] bytes, int offset, out uint value)
+        {
+            value = 0u;
+            if (offset < 0 || offset > bytes.Length - 4)
+                return false;
+            value = ((uint)bytes[offset] << 24) |
+                    ((uint)bytes[offset + 1] << 16) |
+                    ((uint)bytes[offset + 2] << 8) |
+                    bytes[offset + 3];
             return true;
         }
 
@@ -967,6 +1370,30 @@ namespace BabyCheese.Lottie.Editor
                 : value.Trim().Replace('\\', '/').TrimStart('/');
         }
 
+        private static string BuildRuntimeMarkerPrefix(string animationId, JObject root)
+        {
+            const ulong offset = 14695981039346656037ul;
+            const ulong prime = 1099511628211ul;
+            ulong hash = offset;
+            HashText(animationId ?? string.Empty, ref hash, prime);
+            string canonical = root.ToString(Newtonsoft.Json.Formatting.None);
+            HashText(canonical, ref hash, prime);
+            string prefix = "__bc_runtime_text_" + hash.ToString("x16");
+            while (canonical.IndexOf(prefix, StringComparison.Ordinal) >= 0)
+                prefix += "_x";
+            return prefix;
+        }
+
+        private static void HashText(string value, ref ulong hash, ulong prime)
+        {
+            for (var index = 0; index < value.Length; index++)
+            {
+                char character = value[index];
+                hash = (hash ^ (byte)character) * prime;
+                hash = (hash ^ (byte)(character >> 8)) * prime;
+            }
+        }
+
         private static LottieTextJustification ParseJustification(int value)
         {
             return value >= 0 && value <= 6
@@ -1097,12 +1524,18 @@ namespace BabyCheese.Lottie.Editor
         {
             internal int CompositionSlot { get; }
             internal int SourceArraySlot { get; }
+            internal string Pointer { get; }
             internal JObject Json { get; }
 
-            internal LayerSource(int compositionSlot, int sourceArraySlot, JObject json)
+            internal LayerSource(
+                int compositionSlot,
+                int sourceArraySlot,
+                string pointer,
+                JObject json)
             {
                 CompositionSlot = compositionSlot;
                 SourceArraySlot = sourceArraySlot;
+                Pointer = pointer;
                 Json = json;
             }
         }
@@ -1162,7 +1595,10 @@ namespace BabyCheese.Lottie.Editor
                 Json = json;
             }
 
-            internal LottieTextDocumentKeyframe ToPlan(LottieTextBakedRun[] runs)
+            internal LottieTextDocumentKeyframe ToPlan(
+                LottieTextBakedRun[] runs,
+                string resolvedFontId,
+                string runtimeTextMarker)
             {
                 return new LottieTextDocumentKeyframe(
                     Frame,
@@ -1179,7 +1615,10 @@ namespace BabyCheese.Lottie.Editor
                     strokeOverFill,
                     boxPosition,
                     boxSize,
-                    runs);
+                    runs,
+                    resolvedFontId,
+                    Language,
+                    runtimeTextMarker);
             }
         }
 

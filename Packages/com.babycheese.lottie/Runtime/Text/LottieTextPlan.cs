@@ -54,23 +54,51 @@ namespace BabyCheese.Lottie
         [SerializeField] private LottieTextLayerPlan[] layers = Array.Empty<LottieTextLayerPlan>();
         [SerializeField] private string[] diagnostics = Array.Empty<string>();
         [SerializeField] private bool isComplete;
+        [SerializeField] private string runtimeFontMarker;
+        [SerializeField] private string runtimeGlyphMarker;
+        [SerializeField] private bool nativePreparationUnavailable;
 
         public ReadOnlySpan<LottieTextFontPlan> Fonts => fonts;
         public ReadOnlySpan<LottieTextLayerPlan> Layers => layers;
         public ReadOnlySpan<string> Diagnostics => diagnostics;
         public bool IsComplete => isComplete;
         public bool HasText => layers != null && layers.Length != 0;
+        public bool HasDynamicText
+        {
+            get
+            {
+                LottieTextLayerPlan[] available = layers ?? Array.Empty<LottieTextLayerPlan>();
+                for (var index = 0; index < available.Length; index++)
+                {
+                    if (available[index] != null && available[index].SupportsDynamicText)
+                        return true;
+                }
+                return false;
+            }
+        }
+
+        internal string RuntimeFontMarker => runtimeFontMarker ?? string.Empty;
+        internal string RuntimeGlyphMarker => runtimeGlyphMarker ?? string.Empty;
+        internal bool HasRuntimeTemplate =>
+            !string.IsNullOrEmpty(RuntimeFontMarker) && !string.IsNullOrEmpty(RuntimeGlyphMarker);
+        internal bool NativePreparationUnavailable => nativePreparationUnavailable;
 
         internal LottieTextPlan(
             LottieTextFontPlan[] bakedFonts,
             LottieTextLayerPlan[] bakedLayers,
             string[] bakeDiagnostics,
-            bool complete)
+            bool complete,
+            string importedRuntimeFontMarker = null,
+            string importedRuntimeGlyphMarker = null,
+            bool importedNativePreparationUnavailable = false)
         {
             fonts = bakedFonts ?? Array.Empty<LottieTextFontPlan>();
             layers = bakedLayers ?? Array.Empty<LottieTextLayerPlan>();
             diagnostics = bakeDiagnostics ?? Array.Empty<string>();
             isComplete = complete;
+            runtimeFontMarker = importedRuntimeFontMarker ?? string.Empty;
+            runtimeGlyphMarker = importedRuntimeGlyphMarker ?? string.Empty;
+            nativePreparationUnavailable = importedNativePreparationUnavailable;
         }
 
         internal static LottieTextPlan Empty()
@@ -94,6 +122,7 @@ namespace BabyCheese.Lottie
         [SerializeField] private bool subsetted;
         [SerializeField] private bool supportsDynamicText;
         [SerializeField] private byte[] bytes = Array.Empty<byte>();
+        [SerializeField] private int faceIndex;
 
         public string Id => id ?? string.Empty;
         public string Family => family ?? string.Empty;
@@ -103,6 +132,8 @@ namespace BabyCheese.Lottie
         public bool IsSubsetted => subsetted;
         public bool SupportsDynamicText => supportsDynamicText;
         public ReadOnlySpan<byte> Bytes => bytes;
+        public int FaceIndex => faceIndex;
+        internal byte[] BytesArray => bytes ?? Array.Empty<byte>();
 
         internal LottieTextFontPlan(
             string importedId,
@@ -112,7 +143,8 @@ namespace BabyCheese.Lottie
             LottieFontSource importedSource,
             bool importedSubsetted,
             bool importedSupportsDynamicText,
-            byte[] importedBytes)
+            byte[] importedBytes,
+            int importedFaceIndex = 0)
         {
             id = importedId ?? string.Empty;
             family = importedFamily ?? string.Empty;
@@ -122,6 +154,7 @@ namespace BabyCheese.Lottie
             subsetted = importedSubsetted;
             supportsDynamicText = importedSupportsDynamicText;
             bytes = importedBytes ?? Array.Empty<byte>();
+            faceIndex = importedFaceIndex;
         }
     }
 
@@ -134,6 +167,8 @@ namespace BabyCheese.Lottie
         [SerializeField] private string layerName;
         [SerializeField] private string dynamicTextKey;
         [SerializeField] private bool dynamicText;
+        [SerializeField] private string syntheticFontId;
+        [SerializeField] private bool runtimeGenerated;
         [SerializeField] private LottieTextDocumentKeyframe[] documents =
             Array.Empty<LottieTextDocumentKeyframe>();
         [SerializeField] private LottieTextAnimatorPlan[] animators =
@@ -143,10 +178,13 @@ namespace BabyCheese.Lottie
         public int SourceArraySlot => sourceArraySlot;
         public int LayerIndex => layerIndex;
         public string LayerName => layerName ?? string.Empty;
+        /// <summary>Shared keys intentionally update every dynamic layer mapped to that key.</summary>
         public string DynamicTextKey => dynamicTextKey ?? string.Empty;
         public bool SupportsDynamicText => dynamicText;
         public ReadOnlySpan<LottieTextDocumentKeyframe> Documents => documents;
         public ReadOnlySpan<LottieTextAnimatorPlan> Animators => animators;
+        internal string SyntheticFontId => syntheticFontId ?? string.Empty;
+        internal bool RequiresRuntimeGeneration => runtimeGenerated;
 
         internal LottieTextLayerPlan(
             int importedCompositionSlot,
@@ -156,7 +194,9 @@ namespace BabyCheese.Lottie
             string importedDynamicTextKey,
             bool importedDynamicText,
             LottieTextDocumentKeyframe[] importedDocuments,
-            LottieTextAnimatorPlan[] importedAnimators)
+            LottieTextAnimatorPlan[] importedAnimators,
+            string importedSyntheticFontId = null,
+            bool importedRuntimeGenerated = false)
         {
             compositionSlot = importedCompositionSlot;
             sourceArraySlot = importedSourceArraySlot;
@@ -166,6 +206,8 @@ namespace BabyCheese.Lottie
             dynamicText = importedDynamicText;
             documents = importedDocuments ?? Array.Empty<LottieTextDocumentKeyframe>();
             animators = importedAnimators ?? Array.Empty<LottieTextAnimatorPlan>();
+            syntheticFontId = importedSyntheticFontId ?? string.Empty;
+            runtimeGenerated = importedRuntimeGenerated;
         }
 
         public LottieTextDocumentKeyframe DocumentAt(float frame)
@@ -197,6 +239,9 @@ namespace BabyCheese.Lottie
         [SerializeField] private Vector2 boxPosition;
         [SerializeField] private Vector2 boxSize;
         [SerializeField] private LottieTextBakedRun[] shapedRuns;
+        [SerializeField] private string resolvedFontId;
+        [SerializeField] private string language;
+        [SerializeField] private string runtimeTextMarker;
 
         public readonly float Frame => frame;
         public readonly string Text => text ?? string.Empty;
@@ -214,6 +259,9 @@ namespace BabyCheese.Lottie
         public readonly Vector2 BoxSize => boxSize;
         public readonly ReadOnlySpan<LottieTextBakedRun> ShapedRuns =>
             shapedRuns ?? Array.Empty<LottieTextBakedRun>();
+        public readonly string ResolvedFontId => resolvedFontId ?? string.Empty;
+        public readonly string Language => language ?? string.Empty;
+        internal readonly string RuntimeTextMarker => runtimeTextMarker ?? string.Empty;
 
         internal LottieTextDocumentKeyframe(
             float importedFrame,
@@ -230,7 +278,10 @@ namespace BabyCheese.Lottie
             bool importedStrokeOverFill,
             Vector2 importedBoxPosition,
             Vector2 importedBoxSize,
-            LottieTextBakedRun[] importedShapedRuns = null)
+            LottieTextBakedRun[] importedShapedRuns = null,
+            string importedResolvedFontId = null,
+            string importedLanguage = null,
+            string importedRuntimeTextMarker = null)
         {
             frame = importedFrame;
             text = importedText ?? string.Empty;
@@ -247,6 +298,9 @@ namespace BabyCheese.Lottie
             boxPosition = importedBoxPosition;
             boxSize = importedBoxSize;
             shapedRuns = importedShapedRuns ?? Array.Empty<LottieTextBakedRun>();
+            resolvedFontId = importedResolvedFontId ?? importedFontId ?? string.Empty;
+            language = importedLanguage ?? string.Empty;
+            runtimeTextMarker = importedRuntimeTextMarker ?? string.Empty;
         }
     }
 

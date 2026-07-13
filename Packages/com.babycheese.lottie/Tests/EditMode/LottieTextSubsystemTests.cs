@@ -17,7 +17,8 @@ namespace BabyCheese.Lottie.Tests
     public sealed class LottieTextSubsystemTests
     {
         private const string StaticProbePath = "Assets/__BabyCheeseStaticTextProbe.lottie";
-        private const string DynamicProbePath = "Assets/__BabyCheeseDynamicTextProbe.tgs";
+        private const string DynamicProbePath = "Assets/__BabyCheeseDynamicTextProbe.lottie";
+        private const string ExpressionProbePath = "Assets/__BabyCheeseExpressionTextProbe.tgs";
         private const string FontMapProbePath = "Assets/__BabyCheeseTextFontMap.asset";
 
         [TearDown]
@@ -27,8 +28,11 @@ namespace BabyCheese.Lottie.Tests
                 AssetDatabase.DeleteAsset(StaticProbePath);
             if (File.Exists(DynamicProbePath))
                 AssetDatabase.DeleteAsset(DynamicProbePath);
+            if (File.Exists(ExpressionProbePath))
+                AssetDatabase.DeleteAsset(ExpressionProbePath);
             if (File.Exists(FontMapProbePath))
                 AssetDatabase.DeleteAsset(FontMapProbePath);
+            GoldenTestAsset.DeleteGeneratedFixture();
         }
 
         [Test]
@@ -63,6 +67,19 @@ namespace BabyCheese.Lottie.Tests
                     Is.True,
                     emptyDiagnostic);
                 Assert.That(empty, Is.Empty);
+
+                Assert.That(
+                    LottieTextLayout.TryShapeWithFallback(
+                        "first\u0003second",
+                        72,
+                        LottieTextDirection.Auto,
+                        string.Empty,
+                        fonts,
+                        out LottieShapedRun[] paragraphRuns,
+                        out string paragraphDiagnostic),
+                    Is.True,
+                    paragraphDiagnostic);
+                Assert.That(paragraphRuns, Is.Not.Empty);
 
                 Assert.That(
                     fonts[0].TryShape(
@@ -217,6 +234,32 @@ namespace BabyCheese.Lottie.Tests
                     subsetDiagnostic);
                 Assert.That(subsetBytes.Length, Is.LessThan(definition.Bytes.Length));
                 Assert.That(
+                    LottieTextPlanBaker.TryReadSfntNameIds(
+                        definition.Bytes,
+                        0,
+                        out HashSet<ushort> originalNameIds,
+                        out string originalNameDiagnostic),
+                    Is.True,
+                    originalNameDiagnostic);
+                Assert.That(
+                    LottieTextPlanBaker.TryReadSfntNameIds(
+                        subsetBytes,
+                        0,
+                        out HashSet<ushort> subsetNameIds,
+                        out string subsetNameDiagnostic),
+                    Is.True,
+                    subsetNameDiagnostic);
+                foreach (ushort requiredNameId in new ushort[] { 0, 13, 14 })
+                {
+                    if (originalNameIds.Contains(requiredNameId))
+                    {
+                        Assert.That(
+                            subsetNameIds.Contains(requiredNameId),
+                            Is.True,
+                            $"Subset dropped source name-table record {requiredNameId}.");
+                    }
+                }
+                Assert.That(
                     LottieNativeFont.TryCreate(
                         subsetBytes,
                         0,
@@ -276,6 +319,248 @@ namespace BabyCheese.Lottie.Tests
                 first.Plan.Fonts.ToArray().Select(font => font.Bytes.Length),
                 second.Plan.Fonts.ToArray().Select(font => font.Bytes.Length));
             Assert.That(root["chars"], Is.Null, "The source tree must remain owned by the caller.");
+        }
+
+        [TestCase("office")]
+        [TestCase("السلام عليكم")]
+        [TestCase("नमस्ते दुनिया")]
+        public void StaticRewriteRefusesSelectiveCharactersForNonBijectiveShaping(string text)
+        {
+            JObject root = BuildTextFixture(text);
+            AddSelectorAnimator(root, 2, 1, 0f, 1f, "Selective characters");
+
+            LottieTextBakeResult bake = LottieTextPlanBaker.Bake(
+                "selector-clusters",
+                root,
+                Array.Empty<LottieContainerResource>());
+
+            Assert.That(bake.StaticRewriteFailed, Is.True, Join(bake.Plan.Diagnostics));
+            Assert.That(bake.RequiresDedicatedRuntimeText, Is.True, Join(bake.Plan.Diagnostics));
+            Assert.That(
+                Join(bake.Plan.Diagnostics),
+                Does.Contain("Selective text animator 'Selective characters'")
+                    .And.Contain("based on Characters")
+                    .And.Contain("local-glyph rewrite was refused"));
+            Assert.That(
+                bake.RenderRoot["layers"]?[0]?["t"]?["d"]?["k"]?[0]?["s"]?
+                    .Value<string>("t"),
+                Is.EqualTo(text));
+            Assert.That(((JArray)bake.RenderRoot["chars"]).Count, Is.Zero);
+        }
+
+        [Test]
+        public void StaticRewritePreservesUniformFullRangeAnimatorAcrossComplexClusters()
+        {
+            const string text = "office مرحبا नमस्ते 汉🙂";
+            JObject root = BuildTextFixture(text);
+            AddSelectorAnimator(root, 1, 3, 0f, 100f, "Uniform words");
+
+            LottieTextBakeResult bake = LottieTextPlanBaker.Bake(
+                "uniform-selector-clusters",
+                root,
+                Array.Empty<LottieContainerResource>());
+
+            Assert.That(bake.Plan.IsComplete, Is.True, Join(bake.Plan.Diagnostics));
+            Assert.That(bake.StaticRewriteFailed, Is.False, Join(bake.Plan.Diagnostics));
+            Assert.That(bake.RequiresDedicatedRuntimeText, Is.False, Join(bake.Plan.Diagnostics));
+            Assert.That(
+                bake.RenderRoot["layers"]?[0]?["t"]?["d"]?["k"]?[0]?["s"]?
+                    .Value<string>("t"),
+                Is.Not.EqualTo(text));
+        }
+
+        [Test]
+        public void StaticRewriteAllowsIndicIndexWordsButRefusesRtlWordReordering()
+        {
+            JObject indic = BuildTextFixture("नमस्ते दुनिया");
+            AddSelectorAnimator(indic, 2, 3, 1f, 2f, "Second word");
+            LottieTextBakeResult indicBake = LottieTextPlanBaker.Bake(
+                "indic-index-words",
+                indic,
+                Array.Empty<LottieContainerResource>());
+
+            Assert.That(indicBake.StaticRewriteFailed, Is.False, Join(indicBake.Plan.Diagnostics));
+            Assert.That(
+                indicBake.RequiresDedicatedRuntimeText,
+                Is.False,
+                Join(indicBake.Plan.Diagnostics));
+
+            JObject arabic = BuildTextFixture("السلام عليكم");
+            AddSelectorAnimator(arabic, 2, 3, 0f, 1f, "First word");
+            LottieTextBakeResult arabicBake = LottieTextPlanBaker.Bake(
+                "arabic-index-words",
+                arabic,
+                Array.Empty<LottieContainerResource>());
+
+            Assert.That(arabicBake.StaticRewriteFailed, Is.True, Join(arabicBake.Plan.Diagnostics));
+            Assert.That(
+                Join(arabicBake.Plan.Diagnostics),
+                Does.Contain("based on Words")
+                    .And.Contain("maps to synthetic unit"));
+        }
+
+        [Test]
+        public void StaticRewriteRefusesPercentageWordAndLineGlyphDenominators()
+        {
+            JObject words = BuildTextFixture("office two");
+            AddSelectorAnimator(words, 1, 3, 0f, 50f, "Half the words");
+            LottieTextBakeResult wordBake = LottieTextPlanBaker.Bake(
+                "percentage-words",
+                words,
+                Array.Empty<LottieContainerResource>());
+
+            Assert.That(wordBake.StaticRewriteFailed, Is.True, Join(wordBake.Plan.Diagnostics));
+            Assert.That(
+                Join(wordBake.Plan.Diagnostics),
+                Does.Contain("based on Words with Percentage units")
+                    .And.Contain("authored selector units"));
+
+            JObject lines = BuildTextFixture("office\rनमस्ते");
+            AddSelectorAnimator(lines, 1, 4, 0f, 50f, "First line");
+            LottieTextBakeResult lineBake = LottieTextPlanBaker.Bake(
+                "percentage-lines",
+                lines,
+                Array.Empty<LottieContainerResource>());
+
+            Assert.That(lineBake.StaticRewriteFailed, Is.True, Join(lineBake.Plan.Diagnostics));
+            Assert.That(
+                Join(lineBake.Plan.Diagnostics),
+                Does.Contain("based on Lines with Percentage units")
+                    .And.Contain("authored selector units"));
+        }
+
+        [Test]
+        public void StaticRewriteAllowsIndexLinesAcrossComplexClusters()
+        {
+            JObject root = BuildTextFixture("office\rनमस्ते");
+            AddSelectorAnimator(root, 2, 4, 0f, 1f, "First line");
+
+            LottieTextBakeResult bake = LottieTextPlanBaker.Bake(
+                "index-lines",
+                root,
+                Array.Empty<LottieContainerResource>());
+
+            Assert.That(bake.Plan.IsComplete, Is.True, Join(bake.Plan.Diagnostics));
+            Assert.That(bake.StaticRewriteFailed, Is.False, Join(bake.Plan.Diagnostics));
+            Assert.That(bake.RequiresDedicatedRuntimeText, Is.False, Join(bake.Plan.Diagnostics));
+        }
+
+        [Test]
+        public void UnavailableNativeTextAbiRetainsSourceAndFallsBackWithoutPretendingParity()
+        {
+            JObject root = BuildTextFixture("office مرحبا नमस्ते");
+            LottieTextBakeResult bake = LottieTextPlanBaker.Bake(
+                "unavailable-text",
+                root,
+                Array.Empty<LottieContainerResource>(),
+                nativeTextAvailable: false);
+
+            Assert.That(bake.Plan.IsComplete, Is.False);
+            Assert.That(bake.Plan.NativePreparationUnavailable, Is.True);
+            Assert.That(bake.Plan.HasText, Is.False);
+            Assert.That(bake.Plan.Fonts.Length, Is.Zero);
+            Assert.That(bake.Plan.HasRuntimeTemplate, Is.False);
+            Assert.That(bake.RequiresDedicatedRuntimeText, Is.False);
+            Assert.That(bake.StaticRewriteFailed, Is.False);
+            Assert.That(
+                Join(bake.Plan.Diagnostics),
+                Does.Contain("native text ABI is unavailable")
+                    .And.Contain("native playback is disabled")
+                    .And.Contain("managed mesh-able subset"));
+            Assert.That(JToken.DeepEquals(root, bake.RenderRoot), Is.True);
+            Assert.That(bake.RenderRoot, Is.Not.SameAs(root));
+
+#if !UNITY_EDITOR_OSX
+            Assert.That(LottieTextNative.IsSupportedPlatform, Is.False);
+#endif
+
+            var frame = new LottieBakedMeshFrame(
+                new[] { Vector3.zero, Vector3.right, Vector3.up },
+                new Color32[] { Color.white, Color.white, Color.white },
+                new[] { 0, 1, 2 },
+                new Bounds(
+                    new Vector3(0.5f, 0.5f, 0f),
+                    new Vector3(1f, 1f, 0f)));
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            asset.name = "Text ABI unavailable";
+            asset.SetImportedData(
+                "unavailable-text",
+                "Unavailable Text",
+                "5.12.2",
+                512,
+                256,
+                30f,
+                0f,
+                60f,
+                RenderPath.Native,
+                LottieFeature.Text,
+                "Native: text.",
+                Join(bake.Plan.Diagnostics),
+                LottieBakedIrWriter.Write(new[] { frame }),
+                Encoding.UTF8.GetBytes(bake.RenderRoot.ToString(Formatting.None)),
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                Array.Empty<LottieTheme>(),
+                Array.Empty<LottieBinding>(),
+                Array.Empty<byte>(),
+                bake.Plan);
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+
+            var renderObject = new GameObject("Unavailable Native Text Fallback");
+            renderObject.SetActive(false);
+            try
+            {
+                var renderer = renderObject.AddComponent<LottieRenderer>();
+                renderer.BackendPreference = LottieBackendPreference.Native;
+                renderer.Asset = asset;
+#if UNITY_EDITOR_OSX
+                LogAssert.Expect(
+                    LogType.Warning,
+                    "Lottie asset 'Text ABI unavailable' requires the native path for Text, but " +
+                    "native text preprocessing was unavailable when this asset variant was " +
+                    "imported. Reimport it in an editor where the BabyCheese native text ABI " +
+                    "is packaged; until then only the managed mesh-able subset can render. " +
+                    "Rendering the baked mesh-able subset; parity features are skipped.");
+#else
+                LogAssert.Expect(
+                    LogType.Warning,
+                    "Lottie asset 'Text ABI unavailable' requires the native path for Text, but " +
+                    "no ThorVG binary is available for this platform. Rendering the baked " +
+                    "mesh-able subset; parity features are skipped.");
+#endif
+                renderObject.SetActive(true);
+
+                Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Mesh));
+                Assert.That(renderer.OutputTexture, Is.Null);
+                Assert.That(renderer.VertexCount, Is.GreaterThan(0));
+                LogAssert.NoUnexpectedReceived();
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(renderObject);
+                UnityEngine.Object.DestroyImmediate(asset);
+            }
+        }
+
+        [Test]
+        public void UnavailableNativeTextAbiDoesNotMaskMalformedTextSource()
+        {
+            JObject root = BuildTextFixture("Hello");
+            root["layers"]?[0]?["t"]?["d"]?["k"]?.Remove();
+
+            LottieTextBakeResult bake = LottieTextPlanBaker.Bake(
+                "malformed-unavailable-text",
+                root,
+                Array.Empty<LottieContainerResource>(),
+                nativeTextAvailable: false);
+
+            Assert.That(bake.Plan.IsComplete, Is.False);
+            Assert.That(bake.Plan.NativePreparationUnavailable, Is.False);
+            Assert.That(
+                Join(bake.Plan.Diagnostics),
+                Does.Contain("has no supported text-document keys")
+                    .And.Contain("native text ABI is unavailable"));
         }
 
         [Test]
@@ -339,12 +624,20 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
-        public void ImporterRejectsConfiguredDynamicTextWithActionableDiagnostic()
+        public void ImporterBuildsDynamicMultilayerThemeTemplatesAndRendererReloadsText()
         {
+            const string manifest =
+                "{\"version\":\"2\",\"initial\":{\"animation\":\"fixture\"}," +
+                "\"animations\":[{\"id\":\"fixture\",\"themes\":[\"night\"]}]," +
+                "\"themes\":[{\"id\":\"night\",\"name\":\"Night\"}]}";
+            JObject dynamicRoot = BuildDynamicTextFixture();
             File.WriteAllBytes(
                 DynamicProbePath,
-                Gzip(Encoding.UTF8.GetBytes(
-                    BuildTextFixture("Hello مرحبا").ToString(Formatting.None))));
+                CreateArchive(
+                    ("manifest.json", Encoding.UTF8.GetBytes(manifest)),
+                    ("a/fixture.json", Encoding.UTF8.GetBytes(
+                        dynamicRoot.ToString(Formatting.None))),
+                    ("t/night.json", Encoding.UTF8.GetBytes("{\"rules\":[]}"))));
             AssetDatabase.ImportAsset(
                 DynamicProbePath,
                 ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
@@ -360,20 +653,297 @@ namespace BabyCheese.Lottie.Tests
             var importerSerialized = new SerializedObject(importer);
             importerSerialized.FindProperty("fontMap").objectReferenceValue = map;
             importerSerialized.ApplyModifiedPropertiesWithoutUndo();
-            const string expectedDiagnostic =
-                "Animation 'animation' text layer 'Text' is configured as dynamic under key " +
-                "'Text', but the dedicated HarfBuzz runtime text compositor is not available. " +
-                "Remove this layer from the Lottie Font Map's dynamic text entries (or disable " +
-                "Mark All Text Dynamic) and reimport a static value.";
-            LogAssert.Expect(LogType.Error, expectedDiagnostic);
             importer.SaveAndReimport();
 
-            LottieAsset rejected = AssetDatabase.LoadAssetAtPath<LottieAsset>(DynamicProbePath);
-            Assert.That(rejected, Is.Not.Null);
-            Assert.That(rejected.IsValid, Is.False);
-            Assert.That(rejected.ImportDiagnostic, Is.EqualTo(expectedDiagnostic));
-            StringAssert.Contains("dedicated HarfBuzz runtime text compositor", rejected.ImportDiagnostic);
-            StringAssert.Contains("disable Mark All Text Dynamic", rejected.ImportDiagnostic);
+            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(DynamicProbePath);
+            Assert.That(asset, Is.Not.Null);
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            Assert.That(asset.Bindings.Length, Is.EqualTo(1));
+            Assert.That(asset.Bindings[0].Id, Is.EqualTo("Text"));
+            Assert.That(asset.Bindings[0].ValueKind, Is.EqualTo(LottieBindingValueKind.Text));
+            AssertDynamicTextPlan(asset.TextPlan, 2, "Text");
+            Assert.That(
+                asset.TextPlan.Layers.ToArray().All(layer => layer.Documents.Length == 2),
+                Is.True);
+            Assert.That(
+                asset.TextPlan.Layers.ToArray().All(layer => layer.Animators.Length == 1),
+                Is.True);
+            Assert.That(asset.Themes.Length, Is.EqualTo(1));
+            AssertDynamicTextPlan(asset.Themes[0].TextPlan, 2, "Text");
+
+            const string mixed = "office (مرحبا) नमस्ते 汉🙂";
+            AssertRuntimeTemplateMaterializes(
+                asset.TextPlan,
+                asset.SourceJsonUtf8,
+                mixed);
+            AssertRuntimeTemplateMaterializes(
+                asset.Themes[0].TextPlan,
+                asset.Themes[0].SourceJsonUtf8,
+                mixed);
+
+#if UNITY_EDITOR_OSX
+            var renderObject = new GameObject("Dynamic Text ThorVG Test");
+            try
+            {
+                var renderer = renderObject.AddComponent<LottieRenderer>();
+                renderer.BackendPreference = LottieBackendPreference.Native;
+                renderer.Asset = asset;
+                Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+                Assert.That(renderer.OutputTexture, Is.TypeOf<Texture2D>());
+                renderer.SeekSeconds(0.75f);
+                renderer.Play();
+                Assert.That(renderer.SetTheme("night"), Is.True);
+                Assert.That(renderer.TimeSeconds, Is.EqualTo(0.75f).Within(0.0001f));
+                Assert.That(renderer.IsPlaying, Is.True);
+                Assert.That(renderer.TrySetText("Text", null), Is.False);
+                Assert.That(renderer.TrySetText("Text", "\ud800"), Is.False);
+                Assert.That(renderer.TrySetText("missing", mixed), Is.False);
+
+                Assert.That(renderer.TrySetText("Text", mixed), Is.True);
+                Assert.That(renderer.ActiveThemeId, Is.EqualTo("night"));
+                Assert.That(renderer.TimeSeconds, Is.EqualTo(0.75f).Within(0.0001f));
+                Assert.That(renderer.IsPlaying, Is.True);
+                Assert.That(renderer.BuildNativeBindingSlotJson(), Is.Empty,
+                    "Raw complex text must never be sent through ThorVG's slot/SFNT path.");
+                Assert.That(
+                    ((Texture2D)renderer.OutputTexture).GetPixels32().Any(pixel => pixel.a != 0),
+                    Is.True,
+                    "Runtime-shaped mixed-direction text rendered a blank native texture.");
+
+                Assert.That(renderer.TrySetText("Text", string.Empty), Is.True);
+                Assert.That(renderer.ResetBinding("Text"), Is.True);
+                Assert.That(renderer.TrySetText("Text", "مرحبا 汉🙂"), Is.True);
+                renderer.ResetBindings();
+                Assert.That(renderer.TimeSeconds, Is.EqualTo(0.75f).Within(0.0001f));
+                Assert.That(renderer.IsPlaying, Is.True);
+                Assert.That(renderer.ActiveThemeId, Is.EqualTo("night"));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(renderObject);
+            }
+#endif
+        }
+
+        [Test]
+        public void ImporterMapsSourceTextExpressionToDedicatedRuntimeText()
+        {
+            JObject root = BuildTextFixture("Expression fallback مرحبا");
+            var documentProperty = (JObject)root["layers"]?[0]?["t"]?["d"];
+            Assert.That(documentProperty, Is.Not.Null);
+            documentProperty["x"] = "sourceText";
+            File.WriteAllBytes(
+                ExpressionProbePath,
+                Gzip(Encoding.UTF8.GetBytes(root.ToString(Formatting.None))));
+            AssetDatabase.ImportAsset(
+                ExpressionProbePath,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(ExpressionProbePath);
+            Assert.That(asset, Is.Not.Null);
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            Assert.That(asset.Bindings.Length, Is.EqualTo(1));
+            Assert.That(asset.Bindings[0].Id, Is.EqualTo("animation:$/layers/0/t/d"));
+            Assert.That(asset.Bindings[0].PropertyPath, Is.EqualTo("$/layers/0/t/d"));
+            Assert.That(asset.Bindings[0].ValueKind, Is.EqualTo(LottieBindingValueKind.Text));
+            Assert.That(asset.Bindings[0].TextFallback, Is.EqualTo("Expression fallback مرحبا"));
+            AssertDynamicTextPlan(asset.TextPlan, 1, asset.Bindings[0].Id);
+            AssertRuntimeTemplateMaterializes(
+                asset.TextPlan,
+                asset.SourceJsonUtf8,
+                "office (مرحبا) नमस्ते 汉🙂");
+            Assert.That(
+                Encoding.UTF8.GetString(asset.SourceJsonUtf8.ToArray()),
+                Does.Not.Contain("\"slots\""),
+                "Dedicated runtime text must not create a ThorVG raw-value slot.");
+        }
+
+        [Test]
+        public void StaticRewriteSupportsMoreThan124AnimatorGlyphsWithPuaSelectors()
+        {
+            string text = string.Concat(
+                Enumerable.Range(0, 130).Select(index => (char)(0x4e00 + index)));
+            JObject root = BuildTextFixture(text);
+            root["w"] = 4096;
+            root["h"] = 256;
+            JObject layer = (JObject)root["layers"]?[0];
+            JObject document = (JObject)layer?["t"]?["d"]?["k"]?[0]?["s"];
+            Assert.That(layer, Is.Not.Null);
+            Assert.That(document, Is.Not.Null);
+            layer["ks"]["p"]["k"] = new JArray(20, 128, 0);
+            document["s"] = 24;
+            document["lh"] = 30;
+            layer["t"]["a"] = new JArray(
+                new JObject
+                {
+                    ["nm"] = "Last glyph red",
+                    ["s"] = new JObject
+                    {
+                        ["r"] = 2,
+                        ["b"] = 1,
+                        ["sh"] = 1,
+                        ["s"] = new JObject { ["a"] = 0, ["k"] = 129 },
+                        ["e"] = new JObject { ["a"] = 0, ["k"] = 130 },
+                        ["o"] = new JObject { ["a"] = 0, ["k"] = 0 },
+                        ["a"] = new JObject { ["a"] = 0, ["k"] = 100 }
+                    },
+                    ["a"] = new JObject
+                    {
+                        ["fc"] = new JObject
+                        {
+                            ["a"] = 0,
+                            ["k"] = new JArray(1, 0, 0)
+                        }
+                    }
+                });
+
+            LottieTextBakeResult bake = LottieTextPlanBaker.Bake(
+                "fixture",
+                root,
+                Array.Empty<LottieContainerResource>());
+            Assert.That(bake.Plan.IsComplete, Is.True, Join(bake.Plan.Diagnostics));
+            Assert.That(bake.StaticRewriteFailed, Is.False, Join(bake.Plan.Diagnostics));
+            Assert.That(bake.RequiresDedicatedRuntimeText, Is.False, Join(bake.Plan.Diagnostics));
+            Assert.That(bake.Plan.Layers[0].Animators.Length, Is.EqualTo(1));
+            string rewritten = bake.RenderRoot["layers"]?[0]?["t"]?["d"]?["k"]?[0]?["s"]?
+                .Value<string>("t");
+            Assert.That(rewritten, Is.Not.Null);
+            List<uint> selectors = ReadScalars(rewritten);
+            Assert.That(selectors.Count, Is.EqualTo(130));
+            Assert.That(
+                selectors.All(IsPrivateUseScalar),
+                Is.True,
+                "Every non-space static glyph selector must use private-use Unicode.");
+            Assert.That(((JArray)bake.RenderRoot["chars"]).Count, Is.EqualTo(130));
+            Assert.That(
+                bake.RenderRoot["layers"]?[0]?["t"]?["a"]?[0]?["s"]?.Value<int>("r"),
+                Is.EqualTo(2));
+
+#if UNITY_EDITOR_OSX
+            LottieAsset golden = GoldenTestAsset.LoadValid(out _);
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            var renderObject = new GameObject("Large Static Text Selector Test");
+            try
+            {
+                asset.SetImportedData(
+                    "large-text-selector",
+                    "Large Text Selector",
+                    "5.12.2",
+                    4096,
+                    256,
+                    30f,
+                    0f,
+                    60f,
+                    RenderPath.Native,
+                    LottieFeature.Text,
+                    "text",
+                    string.Empty,
+                    golden.BakedIr.ToArray(),
+                    Encoding.UTF8.GetBytes(bake.RenderRoot.ToString(Formatting.None)),
+                    Array.Empty<LottieMarker>(),
+                    Array.Empty<LottieLayerRouteInfo>(),
+                    string.Empty,
+                    Array.Empty<LottieTheme>(),
+                    Array.Empty<LottieBinding>(),
+                    Array.Empty<byte>(),
+                    bake.Plan);
+                Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+
+                var renderer = renderObject.AddComponent<LottieRenderer>();
+                renderer.BackendPreference = LottieBackendPreference.Native;
+                renderer.Asset = asset;
+                Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+                var texture = renderer.OutputTexture as Texture2D;
+                Assert.That(texture, Is.Not.Null);
+                Color32[] pixels = texture.GetPixels32();
+                int opaqueMinimumX = int.MaxValue;
+                int opaqueMaximumX = int.MinValue;
+                int redMinimumX = int.MaxValue;
+                for (var index = 0; index < pixels.Length; index++)
+                {
+                    Color32 pixel = pixels[index];
+                    if (pixel.a == 0)
+                        continue;
+                    int x = index % texture.width;
+                    opaqueMinimumX = Math.Min(opaqueMinimumX, x);
+                    opaqueMaximumX = Math.Max(opaqueMaximumX, x);
+                    if (pixel.r > pixel.g + 24 && pixel.r > pixel.b + 24)
+                        redMinimumX = Math.Min(redMinimumX, x);
+                }
+                Assert.That(opaqueMaximumX, Is.GreaterThan(opaqueMinimumX));
+                Assert.That(redMinimumX, Is.LessThan(int.MaxValue),
+                    "The index selector did not color any rendered glyph red.");
+                Assert.That(
+                    redMinimumX,
+                    Is.GreaterThan(opaqueMinimumX +
+                        (opaqueMaximumX - opaqueMinimumX) * 0.8f),
+                    "The index selector did not target the final glyph by Unicode codepoint.");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(renderObject);
+                UnityEngine.Object.DestroyImmediate(asset);
+            }
+#endif
+        }
+
+        [Test]
+        public void StaticSyntheticGlyphMetricsRejectNonFiniteBoundaryValues()
+        {
+            Assert.That(
+                LottieSyntheticGlyphWriter.TryValidateFiniteShapedMetrics(
+                    10f,
+                    1f,
+                    -2f,
+                    1f,
+                    out string validDiagnostic),
+                Is.True,
+                validDiagnostic);
+            Assert.That(
+                LottieSyntheticGlyphWriter.TryValidateFiniteShapedMetrics(
+                    float.NaN,
+                    0f,
+                    0f,
+                    1f,
+                    out string shapedDiagnostic),
+                Is.False);
+            Assert.That(
+                shapedDiagnostic,
+                Is.EqualTo("HarfBuzz produced a non-finite glyph advance or offset."));
+            Assert.That(
+                LottieSyntheticGlyphWriter.TryValidateFiniteShapedMetrics(
+                    float.MaxValue,
+                    0f,
+                    0f,
+                    100f,
+                    out string overflowDiagnostic),
+                Is.False);
+            Assert.That(overflowDiagnostic, Is.EqualTo(shapedDiagnostic));
+
+            Assert.That(
+                LottieSyntheticGlyphWriter.TryTransformFiniteOutlineCoordinate(
+                    float.PositiveInfinity,
+                    0f,
+                    0f,
+                    0f,
+                    1f,
+                    out _,
+                    out string outlineDiagnostic),
+                Is.False);
+            Assert.That(
+                outlineDiagnostic,
+                Is.EqualTo("FreeType produced a non-finite glyph coordinate."));
+            Assert.That(
+                LottieSyntheticGlyphWriter.TryTransformFiniteOutlineCoordinate(
+                    float.MaxValue,
+                    0f,
+                    float.MaxValue,
+                    0f,
+                    2f,
+                    out _,
+                    out string outlineOverflowDiagnostic),
+                Is.False);
+            Assert.That(outlineOverflowDiagnostic, Is.EqualTo(outlineDiagnostic));
         }
 
 #if UNITY_EDITOR_OSX
@@ -387,9 +957,7 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(bake.Plan.IsComplete, Is.True, Join(bake.Plan.Diagnostics));
             Assert.That(bake.RequiresDedicatedRuntimeText, Is.False, Join(bake.Plan.Diagnostics));
 
-            const string goldenPath = "Assets/TestLottie/Juggling ball.lottie";
-            LottieAsset golden = AssetDatabase.LoadAssetAtPath<LottieAsset>(goldenPath);
-            Assert.That(golden, Is.Not.Null, $"Golden asset was not found at '{goldenPath}'.");
+            LottieAsset golden = GoldenTestAsset.LoadValid(out _);
             var asset = ScriptableObject.CreateInstance<LottieAsset>();
             var renderObject = new GameObject("Static Complex Text ThorVG Test");
             try
@@ -428,6 +996,7 @@ namespace BabyCheese.Lottie.Tests
                     pixels.Any(pixel => pixel.a != 0),
                     Is.True,
                     "ThorVG accepted the rewritten Lottie but rendered a blank text frame.");
+                LogAssert.NoUnexpectedReceived();
             }
             finally
             {
@@ -458,6 +1027,92 @@ namespace BabyCheese.Lottie.Tests
                 Assert.That(result.Plan.Fonts.Length, Is.EqualTo(5));
                 Assert.That(result.Plan.Fonts.ToArray().All(font => !font.IsSubsetted), Is.True);
                 Assert.That(result.Plan.Fonts.ToArray().All(font => font.SupportsDynamicText), Is.True);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(map);
+            }
+        }
+
+        [Test]
+        public void RuntimeTemplateRejectsMalformedInputsAndAcceptsFallbackAndEmptyText()
+        {
+            var map = ScriptableObject.CreateInstance<LottieFontMapAsset>();
+            try
+            {
+                var serialized = new SerializedObject(map);
+                serialized.FindProperty("markAllTextDynamic").boolValue = true;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                LottieTextBakeResult bake = LottieTextPlanBaker.Bake(
+                    "fixture",
+                    BuildTextFixture("Fallback"),
+                    Array.Empty<LottieContainerResource>(),
+                    map);
+                Assert.That(bake.Plan.IsComplete, Is.True, Join(bake.Plan.Diagnostics));
+                Assert.That(
+                    LottieRuntimeText.TryCreate(
+                        bake.Plan,
+                        out LottieRuntimeText runtimeText,
+                        out string createDiagnostic),
+                    Is.True,
+                    createDiagnostic);
+                using (runtimeText)
+                {
+                    byte[] source = Encoding.UTF8.GetBytes(
+                        bake.RenderRoot.ToString(Formatting.None));
+                    Assert.That(
+                        runtimeText.TryBuild(
+                            source,
+                            null,
+                            out byte[] fallbackJson,
+                            out string fallbackDiagnostic),
+                        Is.True,
+                        fallbackDiagnostic);
+                    Assert.That(() => JObject.Parse(Encoding.UTF8.GetString(fallbackJson)),
+                        Throws.Nothing);
+
+                    Assert.That(
+                        runtimeText.TryBuild(
+                            source,
+                            new[] { string.Empty },
+                            out byte[] emptyJson,
+                            out string emptyDiagnostic),
+                        Is.True,
+                        emptyDiagnostic);
+                    Assert.That(() => JObject.Parse(Encoding.UTF8.GetString(emptyJson)),
+                        Throws.Nothing);
+
+                    Assert.That(
+                        runtimeText.TryBuild(
+                            source,
+                            Array.Empty<string>(),
+                            out _,
+                            out string countDiagnostic),
+                        Is.False);
+                    Assert.That(countDiagnostic, Does.Contain("override count"));
+
+                    byte[] malformedUtf8 = { 0xff, 0xfe, 0xfd };
+                    Assert.That(
+                        runtimeText.TryBuild(
+                            malformedUtf8,
+                            null,
+                            out _,
+                            out string utf8Diagnostic),
+                        Is.False);
+                    Assert.That(utf8Diagnostic, Does.Contain("not UTF-8"));
+
+                    string missingMarker = Encoding.UTF8.GetString(source).Replace(
+                        "\"" + bake.Plan.RuntimeFontMarker + "\"",
+                        "{}");
+                    Assert.That(
+                        runtimeText.TryBuild(
+                            Encoding.UTF8.GetBytes(missingMarker),
+                            null,
+                            out _,
+                            out string markerDiagnostic),
+                        Is.False);
+                    Assert.That(markerDiagnostic, Does.Contain("font list"));
+                }
             }
             finally
             {
@@ -543,6 +1198,218 @@ namespace BabyCheese.Lottie.Tests
                 "\"j\":0,\"tr\":0,\"lh\":76.8,\"ls\":0,\"fc\":[1,1,1],\"sc\":[0,0,0],\"sw\":0,\"of\":false}}]}," +
                 "\"a\":[]}}]}"
             );
+        }
+
+        private static void AddSelectorAnimator(
+            JObject root,
+            int units,
+            int basedOn,
+            float start,
+            float end,
+            string name)
+        {
+            JObject layer = (JObject)root["layers"]?[0];
+            Assert.That(layer, Is.Not.Null);
+            layer["t"]["a"] = new JArray(
+                new JObject
+                {
+                    ["nm"] = name,
+                    ["s"] = new JObject
+                    {
+                        ["r"] = units,
+                        ["b"] = basedOn,
+                        ["sh"] = 1,
+                        ["rn"] = 0,
+                        ["s"] = new JObject { ["a"] = 0, ["k"] = start },
+                        ["e"] = new JObject { ["a"] = 0, ["k"] = end },
+                        ["o"] = new JObject { ["a"] = 0, ["k"] = 0 },
+                        ["a"] = new JObject { ["a"] = 0, ["k"] = 100 }
+                    },
+                    ["a"] = new JObject
+                    {
+                        ["o"] = new JObject { ["a"] = 0, ["k"] = 50 }
+                    }
+                });
+        }
+
+        private static JObject BuildDynamicTextFixture()
+        {
+            JObject root = BuildTextFixture("Fallback مرحبا");
+            JObject layer = (JObject)root["layers"]?[0];
+            JArray documents = (JArray)layer?["t"]?["d"]?["k"];
+            Assert.That(layer, Is.Not.Null);
+            Assert.That(documents, Is.Not.Null);
+            var secondDocument = (JObject)documents[0].DeepClone();
+            secondDocument["t"] = 30;
+            secondDocument["s"]["t"] = "Second नमस्ते";
+            documents.Add(secondDocument);
+            layer["t"]["a"] = new JArray(
+                new JObject
+                {
+                    ["nm"] = "Character fade",
+                    ["s"] = new JObject
+                    {
+                        ["r"] = 1,
+                        ["b"] = 1,
+                        ["sh"] = 1,
+                        ["s"] = new JObject { ["a"] = 0, ["k"] = 0 },
+                        ["e"] = new JObject { ["a"] = 0, ["k"] = 100 },
+                        ["a"] = new JObject { ["a"] = 0, ["k"] = 100 }
+                    },
+                    ["a"] = new JObject
+                    {
+                        ["o"] = new JObject { ["a"] = 0, ["k"] = 85 }
+                    }
+                });
+
+            var secondLayer = (JObject)layer.DeepClone();
+            secondLayer["ind"] = 2;
+            secondLayer["ks"]["p"]["k"] = new JArray(48, 220, 0);
+            ((JArray)root["layers"]).Add(secondLayer);
+            return root;
+        }
+
+        private static void AssertDynamicTextPlan(
+            LottieTextPlan plan,
+            int expectedLayers,
+            string dynamicKey)
+        {
+            Assert.That(plan, Is.Not.Null);
+            Assert.That(plan.IsComplete, Is.True, Join(plan.Diagnostics));
+            Assert.That(plan.HasDynamicText, Is.True);
+            Assert.That(plan.HasRuntimeTemplate, Is.True);
+            Assert.That(plan.Layers.Length, Is.EqualTo(expectedLayers));
+            Assert.That(plan.Fonts.Length, Is.GreaterThanOrEqualTo(4));
+            Assert.That(plan.Fonts.ToArray().All(font => font.Bytes.Length > 0), Is.True);
+            Assert.That(plan.Fonts.ToArray().All(font => !font.IsSubsetted), Is.True);
+            Assert.That(plan.Fonts.ToArray().All(font => font.SupportsDynamicText), Is.True);
+            ReadOnlySpan<LottieTextLayerPlan> layers = plan.Layers;
+            for (var index = 0; index < layers.Length; index++)
+            {
+                Assert.That(layers[index], Is.Not.Null);
+                Assert.That(layers[index].SupportsDynamicText, Is.True);
+                Assert.That(layers[index].RequiresRuntimeGeneration, Is.True);
+                Assert.That(layers[index].DynamicTextKey, Is.EqualTo(dynamicKey));
+                Assert.That(layers[index].Documents.Length, Is.GreaterThan(0));
+            }
+        }
+
+        private static void AssertRuntimeTemplateMaterializes(
+            LottieTextPlan plan,
+            ReadOnlySpan<byte> sourceTemplate,
+            string text)
+        {
+            Assert.That(
+                LottieRuntimeText.TryCreate(
+                    plan,
+                    out LottieRuntimeText runtimeText,
+                    out string createDiagnostic),
+                Is.True,
+                createDiagnostic);
+            byte[] generated;
+            using (runtimeText)
+            {
+                var overrides = new string[plan.Layers.Length];
+                ReadOnlySpan<LottieTextLayerPlan> layers = plan.Layers;
+                for (var index = 0; index < layers.Length; index++)
+                {
+                    if (layers[index] != null && layers[index].RequiresRuntimeGeneration)
+                        overrides[index] = text;
+                }
+                Assert.That(
+                    runtimeText.TryBuild(
+                        sourceTemplate,
+                        overrides,
+                        out generated,
+                        out string buildDiagnostic),
+                    Is.True,
+                    buildDiagnostic);
+            }
+
+            string json = Encoding.UTF8.GetString(generated);
+            Assert.That(json, Does.Not.Contain(plan.RuntimeFontMarker));
+            Assert.That(json, Does.Not.Contain(plan.RuntimeGlyphMarker));
+            ReadOnlySpan<LottieTextLayerPlan> planLayers = plan.Layers;
+            for (var layerIndex = 0; layerIndex < planLayers.Length; layerIndex++)
+            {
+                ReadOnlySpan<LottieTextDocumentKeyframe> documents =
+                    planLayers[layerIndex].Documents;
+                for (var documentIndex = 0; documentIndex < documents.Length; documentIndex++)
+                    Assert.That(json, Does.Not.Contain(documents[documentIndex].RuntimeTextMarker));
+            }
+
+            JObject root = JObject.Parse(json);
+            var fontList = (JArray)root["fonts"]?["list"];
+            var characters = root["chars"] as JArray;
+            Assert.That(fontList, Is.Not.Null.And.Not.Empty);
+            Assert.That(characters, Is.Not.Null.And.Not.Empty);
+            Assert.That(fontList.All(item => item is JObject), Is.True,
+                "Runtime font-list marker did not materialize into JSON objects.");
+            Assert.That(characters.All(item => item is JObject), Is.True,
+                "Runtime glyph marker did not materialize into JSON objects.");
+            Assert.That(
+                characters.OfType<JObject>().Any(character =>
+                    character["data"]?["shapes"] is JArray shapes && shapes.Count != 0),
+                Is.True,
+                "Runtime template contains no drawable local-glyph outlines.");
+
+            for (var layerIndex = 0; layerIndex < planLayers.Length; layerIndex++)
+            {
+                LottieTextLayerPlan layerPlan = planLayers[layerIndex];
+                JArray layers = GetCompositionLayers(root, layerPlan.CompositionSlot);
+                Assert.That(layers, Is.Not.Null);
+                Assert.That(layerPlan.SourceArraySlot, Is.InRange(0, layers.Count - 1));
+                JObject layer = layers[layerPlan.SourceArraySlot] as JObject;
+                JArray documents = layer?["t"]?["d"]?["k"] as JArray;
+                Assert.That(documents, Is.Not.Null);
+                Assert.That(documents.Count, Is.EqualTo(layerPlan.Documents.Length));
+                Assert.That((layer?["t"]?["a"] as JArray)?.Count ?? 0,
+                    Is.EqualTo(layerPlan.Animators.Length));
+                for (var documentIndex = 0; documentIndex < documents.Count; documentIndex++)
+                {
+                    string rewritten = documents[documentIndex]?["s"]?.Value<string>("t");
+                    Assert.That(rewritten, Is.Not.Null.And.Not.Empty);
+                    Assert.That(rewritten, Is.Not.EqualTo(text),
+                        "Raw complex text reached the ThorVG source document.");
+                    Assert.That(ReadScalars(rewritten).Count, Is.GreaterThan(0));
+                }
+            }
+        }
+
+        private static JArray GetCompositionLayers(JObject root, int compositionSlot)
+        {
+            if (compositionSlot == 0)
+                return root["layers"] as JArray;
+            if (root["assets"] is not JArray assets)
+                return null;
+            var currentSlot = 1;
+            for (var index = 0; index < assets.Count; index++)
+            {
+                if (assets[index]?["layers"] is not JArray layers)
+                    continue;
+                if (currentSlot == compositionSlot)
+                    return layers;
+                currentSlot++;
+            }
+            return null;
+        }
+
+        private static List<uint> ReadScalars(string text)
+        {
+            var result = new List<uint>();
+            for (var index = 0; index < text.Length;)
+            {
+                LottieUnicode.ReadScalar(text, index, out uint scalar, out int width);
+                result.Add(scalar);
+                index += width;
+            }
+            return result;
+        }
+
+        private static bool IsPrivateUseScalar(uint value)
+        {
+            return value >= 0xe000u && value <= 0xf8ffu ||
+                   value >= 0xf0000u && value <= 0x10fffdu;
         }
 
         private static void AssertStaticTextPlan(LottieTextPlan plan, string text)

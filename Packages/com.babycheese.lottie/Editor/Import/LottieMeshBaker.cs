@@ -17,8 +17,13 @@ namespace BabyCheese.Lottie.Editor
         private readonly JArray layers;
         private readonly Dictionary<int, JObject> layersByIndex = new Dictionary<int, JObject>();
         private readonly List<string> warnings = new List<string>();
+        private readonly List<LottieBakedGradient> fragmentGradients =
+            new List<LottieBakedGradient>();
         private readonly int width;
         private readonly int height;
+        private List<LottieBakedGradient> activeGradients;
+        private Dictionary<List<Vector3>, List<LottieBakedGradientVertex>> activeGradientVertices;
+        private HashSet<List<Vector3>> activeCpuGradientDestinations;
         private bool sawSupportedAlphaMatte;
         private bool sawUnsupportedTrackMatte;
 
@@ -85,79 +90,118 @@ namespace BabyCheese.Lottie.Editor
         {
             var vertices = new List<Vector3>(1024);
             var colors = new List<Color32>(1024);
+            var gradientVertices = new List<LottieBakedGradientVertex>(1024);
             var layerOwners = new List<int>(1024);
             var triangles = new List<int>(2048);
+            activeGradients = new List<LottieBakedGradient>();
+            activeGradientVertices =
+                new Dictionary<List<Vector3>, List<LottieBakedGradientVertex>>();
+            activeCpuGradientDestinations = new HashSet<List<Vector3>>();
+            RegisterGradientDestination(vertices, gradientVertices, false);
 
-            // Lottie stores the front-most layer first. Emit back-to-front for alpha blending.
-            for (var i = layers.Count - 1; i >= 0; i--)
+            try
             {
-                if (layers[i] is not JObject layer)
+                // Lottie stores the front-most layer first. Emit back-to-front for alpha blending.
+                for (var i = layers.Count - 1; i >= 0; i--)
                 {
-                    AddWarning("Managed mesh bake skipped a malformed layer payload.");
-                    continue;
-                }
-                if (layer.Value<bool?>("hd") == true)
-                    continue;
-                ReportUnsupportedLayerFallback(layer);
-                if ((layer.Value<int?>("td") ?? 0) != 0)
-                    continue; // A matte provider is not directly visible.
+                    if (layers[i] is not JObject layer)
+                    {
+                        AddWarning("Managed mesh bake skipped a malformed layer payload.");
+                        continue;
+                    }
+                    if (layer.Value<bool?>("hd") == true)
+                        continue;
+                    ReportUnsupportedLayerFallback(layer);
+                    if ((layer.Value<int?>("td") ?? 0) != 0)
+                        continue; // A matte provider is not directly visible.
 
-                int matteType = ReadIntegerOrDefault(layer["tt"], 0);
-                JObject matteLayer = i > 0 ? layers[i - 1] as JObject : null;
-                bool supportedAlphaMatte = matteType == 1 &&
-                                           matteLayer != null &&
-                                           IsInteger(matteLayer["ty"], 4) &&
-                                           matteLayer["shapes"] is JArray;
-                if (matteType != 0 && !supportedAlphaMatte)
-                    sawUnsupportedTrackMatte = true;
-                if (supportedAlphaMatte)
-                {
-                    sawSupportedAlphaMatte = true;
-                    var contentVertices = new List<Vector3>();
-                    var contentColors = new List<Color32>();
-                    var contentTriangles = new List<int>();
-                    var matteVertices = new List<Vector3>();
-                    var matteColors = new List<Color32>();
-                    var matteTriangles = new List<int>();
-                    RenderShapeLayer(
-                        layer,
-                        compositionFrame,
-                        contentVertices,
-                        contentColors,
-                        contentTriangles);
-                    RenderShapeLayer(
-                        matteLayer,
-                        compositionFrame,
-                        matteVertices,
-                        matteColors,
-                        matteTriangles);
-                    int firstClippedVertex = vertices.Count;
-                    AppendAlphaMatte(
-                        contentVertices,
-                        contentColors,
-                        contentTriangles,
-                        matteVertices,
-                        matteColors,
-                        matteTriangles,
-                        vertices,
-                        colors,
-                        triangles);
-                    AppendLayerOwners(layerOwners, vertices.Count - firstClippedVertex, -1);
-                    continue;
+                    int matteType = ReadIntegerOrDefault(layer["tt"], 0);
+                    JObject matteLayer = i > 0 ? layers[i - 1] as JObject : null;
+                    bool supportedAlphaMatte = matteType == 1 &&
+                                               matteLayer != null &&
+                                               IsInteger(matteLayer["ty"], 4) &&
+                                               matteLayer["shapes"] is JArray;
+                    if (matteType != 0 && !supportedAlphaMatte)
+                        sawUnsupportedTrackMatte = true;
+                    if (supportedAlphaMatte)
+                    {
+                        sawSupportedAlphaMatte = true;
+                        var contentVertices = new List<Vector3>();
+                        var contentColors = new List<Color32>();
+                        var contentGradientVertices = new List<LottieBakedGradientVertex>();
+                        var contentTriangles = new List<int>();
+                        var matteVertices = new List<Vector3>();
+                        var matteColors = new List<Color32>();
+                        var matteGradientVertices = new List<LottieBakedGradientVertex>();
+                        var matteTriangles = new List<int>();
+                        RegisterGradientDestination(
+                            contentVertices,
+                            contentGradientVertices,
+                            false);
+                        RegisterGradientDestination(
+                            matteVertices,
+                            matteGradientVertices,
+                            true);
+                        RenderShapeLayer(
+                            layer,
+                            compositionFrame,
+                            contentVertices,
+                            contentColors,
+                            contentTriangles);
+                        RenderShapeLayer(
+                            matteLayer,
+                            compositionFrame,
+                            matteVertices,
+                            matteColors,
+                            matteTriangles);
+                        int firstClippedVertex = vertices.Count;
+                        AppendAlphaMatte(
+                            contentVertices,
+                            contentColors,
+                            contentGradientVertices,
+                            contentTriangles,
+                            matteVertices,
+                            matteColors,
+                            matteTriangles,
+                            vertices,
+                            colors,
+                            gradientVertices,
+                            triangles);
+                        AppendLayerOwners(layerOwners, vertices.Count - firstClippedVertex, -1);
+                        continue;
+                    }
+
+                    int firstLayerVertex = vertices.Count;
+                    RenderShapeLayer(layer, compositionFrame, vertices, colors, triangles);
+                    int owner = HasDefaultLayerTimingChain(layer) ? i : -1;
+                    AppendLayerOwners(layerOwners, vertices.Count - firstLayerVertex, owner);
                 }
 
-                int firstLayerVertex = vertices.Count;
-                RenderShapeLayer(layer, compositionFrame, vertices, colors, triangles);
-                int owner = HasDefaultLayerTimingChain(layer) ? i : -1;
-                AppendLayerOwners(layerOwners, vertices.Count - firstLayerVertex, owner);
+                return new LottieBakedMeshFrame(
+                    vertices.ToArray(),
+                    colors.ToArray(),
+                    layerOwners.ToArray(),
+                    gradientVertices.ToArray(),
+                    activeGradients.ToArray(),
+                    triangles.ToArray(),
+                    CalculateBounds(vertices));
             }
+            finally
+            {
+                activeCpuGradientDestinations = null;
+                activeGradientVertices = null;
+                activeGradients = null;
+            }
+        }
 
-            return new LottieBakedMeshFrame(
-                vertices.ToArray(),
-                colors.ToArray(),
-                layerOwners.ToArray(),
-                triangles.ToArray(),
-                CalculateBounds(vertices));
+        private void RegisterGradientDestination(
+            List<Vector3> vertices,
+            List<LottieBakedGradientVertex> gradientVertices,
+            bool evaluateOnCpu)
+        {
+            activeGradientVertices.Add(vertices, gradientVertices);
+            if (evaluateOnCpu)
+                activeCpuGradientDestinations.Add(vertices);
         }
 
         private static void AppendLayerOwners(List<int> destination, int count, int owner)
@@ -262,12 +306,14 @@ namespace BabyCheese.Lottie.Editor
         private static void AppendAlphaMatte(
             List<Vector3> contentVertices,
             List<Color32> contentColors,
+            List<LottieBakedGradientVertex> contentGradientVertices,
             List<int> contentTriangles,
             List<Vector3> matteVertices,
             List<Color32> matteColors,
             List<int> matteTriangles,
             List<Vector3> destinationVertices,
             List<Color32> destinationColors,
+            List<LottieBakedGradientVertex> destinationGradientVertices,
             List<int> destinationTriangles)
         {
             if (contentTriangles.Count < 3 || matteTriangles.Count < 3)
@@ -282,9 +328,18 @@ namespace BabyCheese.Lottie.Editor
                 int contentC = contentTriangles[contentIndex + 2];
                 var sourceTriangle = new List<MatteClipVertex>(3)
                 {
-                    new MatteClipVertex(contentVertices[contentA], contentColors[contentA]),
-                    new MatteClipVertex(contentVertices[contentB], contentColors[contentB]),
-                    new MatteClipVertex(contentVertices[contentC], contentColors[contentC])
+                    new MatteClipVertex(
+                        contentVertices[contentA],
+                        contentColors[contentA],
+                        contentGradientVertices[contentA]),
+                    new MatteClipVertex(
+                        contentVertices[contentB],
+                        contentColors[contentB],
+                        contentGradientVertices[contentB]),
+                    new MatteClipVertex(
+                        contentVertices[contentC],
+                        contentColors[contentC],
+                        contentGradientVertices[contentC])
                 };
 
                 for (var matteIndex = 0;
@@ -324,6 +379,9 @@ namespace BabyCheese.Lottie.Editor
                             byte.MaxValue);
                         destinationVertices.Add(vertex.Position);
                         destinationColors.Add(color);
+                        // Alpha-matte coverage is baked into the clipped vertex alpha. Keep the
+                        // existing CPU-sampled gradient fallback for this parity-only composition.
+                        destinationGradientVertices.Add(LottieBakedGradientVertex.None);
                     }
 
                     for (var fanIndex = 1; fanIndex + 1 < clipped.Count; fanIndex++)
@@ -401,9 +459,20 @@ namespace BabyCheese.Lottie.Editor
                 : 0f;
             progress = Mathf.Clamp01(progress);
             Color color = Color.LerpUnclamped((Color)start.Color, (Color)end.Color, progress);
+            if (start.Gradient.Selector != end.Gradient.Selector)
+            {
+                throw new InvalidOperationException(
+                    "A managed gradient triangle contained inconsistent gradient selectors.");
+            }
             return new MatteClipVertex(
                 Vector3.LerpUnclamped(start.Position, end.Position, progress),
-                (Color32)color);
+                (Color32)color,
+                new LottieBakedGradientVertex(
+                    Vector2.LerpUnclamped(
+                        start.Gradient.Coordinate,
+                        end.Gradient.Coordinate,
+                        progress),
+                    start.Gradient.Selector));
         }
 
         private static float SampleTriangleAlpha(
@@ -920,7 +989,7 @@ namespace BabyCheese.Lottie.Editor
                 if (token is not JObject item)
                     continue;
                 string name = item.Value<string>("n");
-                float value = Mathf.Max(0f, EvaluateScalar(item["v"] as JObject, frame, 0f));
+                float value = EvaluateScalar(item["v"] as JObject, frame, 0f);
                 if (name == "o")
                     offset = value;
                 else if (name is "d" or "g" || string.IsNullOrEmpty(name))
@@ -929,6 +998,11 @@ namespace BabyCheese.Lottie.Editor
 
             if (pattern.Count == 0)
                 return new List<PolylineSample>(1) { new PolylineSample(points, closed) };
+            for (var index = 0; index < pattern.Count; index++)
+            {
+                if (pattern[index] < 0f)
+                    return new List<PolylineSample>(1) { new PolylineSample(points, closed) };
+            }
             if ((pattern.Count & 1) != 0)
             {
                 int originalCount = pattern.Count;
@@ -941,7 +1015,7 @@ namespace BabyCheese.Lottie.Editor
                 patternLength += pattern[index];
             float pathLength = GetPolylineLength(points, closed);
             if (patternLength <= 0.00001f || pathLength <= 0.00001f)
-                return new List<PolylineSample>();
+                return new List<PolylineSample>(1) { new PolylineSample(points, closed) };
 
             float phase = Mathf.Repeat(offset, patternLength);
             var patternIndex = 0;
@@ -1318,8 +1392,22 @@ namespace BabyCheese.Lottie.Editor
             List<Vector3> vertices,
             List<Color32> colors)
         {
+            if (activeGradientVertices == null ||
+                !activeGradientVertices.TryGetValue(
+                    vertices,
+                    out List<LottieBakedGradientVertex> gradientVertices))
+            {
+                throw new InvalidOperationException(
+                    "Managed mesh baking did not register its gradient vertex destination.");
+            }
+
             vertices.Add(ToUnityPoint(matrix.MultiplyPoint3x4(point)));
+            bool evaluateOnCpu = activeCpuGradientDestinations.Contains(vertices) ||
+                                 !paint.UsesFragmentGradient;
             colors.Add(paint.Evaluate(point));
+            gradientVertices.Add(evaluateOnCpu
+                ? LottieBakedGradientVertex.None
+                : paint.CreateGradientVertex(point));
         }
 
         private static bool TryLineIntersection(
@@ -1811,15 +1899,173 @@ namespace BabyCheese.Lottie.Editor
 
             Vector4 startValue = EvaluateVector(paint["s"] as JObject, frame, Vector4.zero);
             Vector4 endValue = EvaluateVector(paint["e"] as JObject, frame, new Vector4(100f, 0f));
+            bool radial = IsInteger(paint["t"], 2);
+            Vector2 start = new Vector2(startValue.x, startValue.y);
+            Vector2 end = new Vector2(endValue.x, endValue.y);
+            Vector2 focalPoint = radial
+                ? EvaluateRadialFocalPoint(paint, frame, start, end)
+                : Vector2.zero;
+            var selector = 0;
+            if (colorStopCount <= LottieBakedIr.MaximumGradientStops &&
+                opacityStopCount <= LottieBakedIr.MaximumGradientStops)
+            {
+                var bakedColorStops = new LottieBakedGradientColorStop[colorStopCount];
+                for (var stopIndex = 0; stopIndex < colorStopCount; stopIndex++)
+                {
+                    bakedColorStops[stopIndex] = new LottieBakedGradientColorStop(
+                        colorOffsets[stopIndex],
+                        (Color32)colorValues[stopIndex]);
+                }
+                int bakedOpacityCount = Mathf.Max(1, opacityStopCount);
+                var bakedOpacityStops = new LottieBakedGradientOpacityStop[bakedOpacityCount];
+                if (opacityStopCount == 0)
+                {
+                    bakedOpacityStops[0] = new LottieBakedGradientOpacityStop(
+                        0f,
+                        ToByte(paintOpacity));
+                }
+                else
+                {
+                    for (var stopIndex = 0; stopIndex < opacityStopCount; stopIndex++)
+                    {
+                        bakedOpacityStops[stopIndex] = new LottieBakedGradientOpacityStop(
+                            opacityOffsets[stopIndex],
+                            ToByte(opacityValues[stopIndex] * paintOpacity));
+                    }
+                }
+
+                var bakedGradient = new LottieBakedGradient(
+                    focalPoint,
+                    bakedColorStops,
+                    bakedOpacityStops);
+                if (TryReserveFragmentGradient(bakedGradient))
+                {
+                    int gradientIndex = activeGradients.Count;
+                    activeGradients.Add(bakedGradient);
+                    selector = radial ? -(gradientIndex + 1) : gradientIndex + 1;
+                }
+            }
+            else
+            {
+                AddWarning(
+                    $"Managed mesh bake vertex-sampled a gradient with more than " +
+                    $"{LottieBakedIr.MaximumGradientStops} color or opacity stops; " +
+                    "select the native backend for exact rendering.");
+            }
             return PaintSample.Gradient(
-                new Vector2(startValue.x, startValue.y),
-                new Vector2(endValue.x, endValue.y),
-                IsInteger(paint["t"], 2),
+                start,
+                end,
+                radial,
+                focalPoint,
                 colorOffsets,
                 colorValues,
                 opacityOffsets,
                 opacityValues,
-                paintOpacity);
+                paintOpacity,
+                selector);
+        }
+
+        private bool TryReserveFragmentGradient(in LottieBakedGradient candidate)
+        {
+            for (var index = 0; index < fragmentGradients.Count; index++)
+            {
+                if (GradientEquals(fragmentGradients[index], candidate))
+                    return true;
+            }
+            if (fragmentGradients.Count >= LottieBakedIr.MaximumGradientCount)
+            {
+                AddWarning(
+                    $"Managed mesh bake vertex-sampled gradients after reaching the WebGL2-safe " +
+                    $"limit of {LottieBakedIr.MaximumGradientCount} unique stop rows; " +
+                    "select the native backend for exact rendering.");
+                return false;
+            }
+            fragmentGradients.Add(candidate);
+            return true;
+        }
+
+        private static bool GradientEquals(
+            in LottieBakedGradient first,
+            in LottieBakedGradient second)
+        {
+            if (LottieBakedIr.SingleToUInt32(first.FocalPoint.x) !=
+                    LottieBakedIr.SingleToUInt32(second.FocalPoint.x) ||
+                LottieBakedIr.SingleToUInt32(first.FocalPoint.y) !=
+                    LottieBakedIr.SingleToUInt32(second.FocalPoint.y) ||
+                first.ColorStops.Length != second.ColorStops.Length ||
+                first.OpacityStops.Length != second.OpacityStops.Length)
+            {
+                return false;
+            }
+            for (var index = 0; index < first.ColorStops.Length; index++)
+            {
+                LottieBakedGradientColorStop left = first.ColorStops[index];
+                LottieBakedGradientColorStop right = second.ColorStops[index];
+                if (LottieBakedIr.SingleToUInt32(left.Offset) !=
+                        LottieBakedIr.SingleToUInt32(right.Offset) ||
+                    !left.Color.Equals(right.Color))
+                {
+                    return false;
+                }
+            }
+            for (var index = 0; index < first.OpacityStops.Length; index++)
+            {
+                LottieBakedGradientOpacityStop left = first.OpacityStops[index];
+                LottieBakedGradientOpacityStop right = second.OpacityStops[index];
+                if (LottieBakedIr.SingleToUInt32(left.Offset) !=
+                        LottieBakedIr.SingleToUInt32(right.Offset) ||
+                    left.Opacity != right.Opacity)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static Vector2 EvaluateRadialFocalPoint(
+            JObject paint,
+            float frame,
+            Vector2 start,
+            Vector2 end)
+        {
+            Vector2 direction = end - start;
+            float radius = RadialGradientRadius(start, end);
+            if (radius < 0.02f)
+                return Vector2.zero;
+
+            float baseAngle = Mathf.Atan2(direction.y, direction.x);
+            float angle = baseAngle +
+                          EvaluateScalar(paint?["a"] as JObject, frame, 0f) *
+                          Mathf.Deg2Rad;
+            float distance = EvaluateScalar(paint?["h"] as JObject, frame, 0f) * 0.01f;
+            if (!IsFinite(angle) || !IsFinite(distance))
+                return Vector2.zero;
+
+            Vector2 focalPoint = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * distance;
+            float focalDistance = focalPoint.magnitude;
+            const float focalPrecision = 0.02f;
+            if (radius * (1f - focalDistance) < focalPrecision)
+            {
+                focalPoint *= (1f - focalPrecision) /
+                              Mathf.Max(focalDistance, focalPrecision);
+            }
+            return focalPoint;
+        }
+
+        private static float RadialGradientRadius(Vector2 start, Vector2 end)
+        {
+            Vector2 extent = end - start;
+            float width = Mathf.Abs(extent.x);
+            float height = Mathf.Abs(extent.y);
+            return Mathf.Max(width, height) + 0.375f * Mathf.Min(width, height);
+        }
+
+        private static byte ToByte(float value)
+        {
+            return (byte)Mathf.Clamp(
+                Mathf.RoundToInt(Mathf.Clamp01(value) * byte.MaxValue),
+                0,
+                byte.MaxValue);
         }
 
         private static float[] EvaluateNumberArray(JObject property, float frame)
@@ -2136,11 +2382,16 @@ namespace BabyCheese.Lottie.Editor
         {
             internal readonly Vector3 Position;
             internal readonly Color32 Color;
+            internal readonly LottieBakedGradientVertex Gradient;
 
-            internal MatteClipVertex(Vector3 position, Color32 color)
+            internal MatteClipVertex(
+                Vector3 position,
+                Color32 color,
+                LottieBakedGradientVertex gradient)
             {
                 Position = position;
                 Color = color;
+                Gradient = gradient;
             }
         }
 
@@ -2150,12 +2401,16 @@ namespace BabyCheese.Lottie.Editor
             private readonly bool radial;
             private readonly Vector2 start;
             private readonly Vector2 end;
+            private readonly Vector2 focalPoint;
             private readonly Color solid;
             private readonly float[] colorOffsets;
             private readonly Color[] colorValues;
             private readonly float[] opacityOffsets;
             private readonly float[] opacityValues;
             private readonly float opacity;
+            private readonly int selector;
+
+            internal bool UsesFragmentGradient => gradient && selector != 0;
 
             private PaintSample(Color color)
             {
@@ -2163,34 +2418,40 @@ namespace BabyCheese.Lottie.Editor
                 radial = false;
                 start = default;
                 end = default;
+                focalPoint = default;
                 solid = color;
                 colorOffsets = null;
                 colorValues = null;
                 opacityOffsets = null;
                 opacityValues = null;
                 opacity = 1f;
+                selector = 0;
             }
 
             private PaintSample(
                 Vector2 start,
                 Vector2 end,
                 bool radial,
+                Vector2 focalPoint,
                 float[] colorOffsets,
                 Color[] colorValues,
                 float[] opacityOffsets,
                 float[] opacityValues,
-                float opacity)
+                float opacity,
+                int selector)
             {
                 gradient = true;
                 this.radial = radial;
                 this.start = start;
                 this.end = end;
+                this.focalPoint = focalPoint;
                 solid = Color.white;
                 this.colorOffsets = colorOffsets;
                 this.colorValues = colorValues;
                 this.opacityOffsets = opacityOffsets;
                 this.opacityValues = opacityValues;
                 this.opacity = opacity;
+                this.selector = selector;
             }
 
             internal static PaintSample Solid(Color color)
@@ -2202,21 +2463,48 @@ namespace BabyCheese.Lottie.Editor
                 Vector2 start,
                 Vector2 end,
                 bool radial,
+                Vector2 focalPoint,
                 float[] colorOffsets,
                 Color[] colorValues,
                 float[] opacityOffsets,
                 float[] opacityValues,
-                float opacity)
+                float opacity,
+                int selector)
             {
                 return new PaintSample(
                     start,
                     end,
                     radial,
+                    focalPoint,
                     colorOffsets,
                     colorValues,
                     opacityOffsets,
                     opacityValues,
-                    opacity);
+                    opacity,
+                    selector);
+            }
+
+            internal LottieBakedGradientVertex CreateGradientVertex(Vector2 point)
+            {
+                if (!UsesFragmentGradient)
+                    return LottieBakedGradientVertex.None;
+                if (!radial)
+                {
+                    Vector2 direction = end - start;
+                    float lengthSquared = direction.sqrMagnitude;
+                    float progress = lengthSquared <= 0.000001f
+                        ? 0f
+                        : Vector2.Dot(point - start, direction) / lengthSquared;
+                    return new LottieBakedGradientVertex(
+                        new Vector2(progress, 0f),
+                        selector);
+                }
+
+                float radius = RadialGradientRadius(start, end);
+                Vector2 coordinate = radius < 0.02f
+                    ? Vector2.zero
+                    : (point - start) / radius;
+                return new LottieBakedGradientVertex(coordinate, selector);
             }
 
             internal Color32 Evaluate(Vector2 point)
@@ -2224,21 +2512,7 @@ namespace BabyCheese.Lottie.Editor
                 if (!gradient)
                     return (Color32)solid;
 
-                Vector2 direction = end - start;
-                float lengthSquared = direction.sqrMagnitude;
-                float progress;
-                if (lengthSquared <= 0.000001f)
-                {
-                    progress = 0f;
-                }
-                else if (radial)
-                {
-                    progress = Vector2.Distance(point, start) / Mathf.Sqrt(lengthSquared);
-                }
-                else
-                {
-                    progress = Vector2.Dot(point - start, direction) / lengthSquared;
-                }
+                float progress = GradientProgress(point);
                 progress = Mathf.Clamp01(progress);
 
                 Color color = SampleColor(colorOffsets, colorValues, progress);
@@ -2249,18 +2523,47 @@ namespace BabyCheese.Lottie.Editor
                 return (Color32)color;
             }
 
+            private float GradientProgress(Vector2 point)
+            {
+                Vector2 direction = end - start;
+                float lengthSquared = direction.sqrMagnitude;
+                if (!radial)
+                {
+                    return lengthSquared <= 0.000001f
+                        ? 0f
+                        : Vector2.Dot(point - start, direction) / lengthSquared;
+                }
+
+                float radius = RadialGradientRadius(start, end);
+                if (radius < 0.02f)
+                    return 0f;
+                Vector2 coordinate = (point - start) / radius;
+                Vector2 ray = coordinate - focalPoint;
+                float quadraticA = Vector2.Dot(ray, ray);
+                if (quadraticA <= 0.0000001f)
+                    return 0f;
+                float quadraticB = 2f * Vector2.Dot(focalPoint, ray);
+                float quadraticC = Vector2.Dot(focalPoint, focalPoint) - 1f;
+                float discriminant = quadraticB * quadraticB -
+                                     4f * quadraticA * quadraticC;
+                float intersection =
+                    (-quadraticB + Mathf.Sqrt(Mathf.Max(0f, discriminant))) /
+                    (2f * quadraticA);
+                return intersection > 0.0000001f ? 1f / intersection : 0f;
+            }
+
             private static Color SampleColor(float[] offsets, Color[] values, float progress)
             {
                 if (values == null || values.Length == 0)
                     return Color.white;
-                if (values.Length == 1 || progress <= offsets[0])
+                if (values.Length == 1 || progress < offsets[0])
                     return values[0];
                 for (var index = 1; index < values.Length; index++)
                 {
-                    if (progress > offsets[index])
+                    if (progress >= offsets[index])
                         continue;
                     float range = offsets[index] - offsets[index - 1];
-                    float local = range > 0.000001f
+                    float local = range > 0f
                         ? (progress - offsets[index - 1]) / range
                         : 1f;
                     return Color.LerpUnclamped(values[index - 1], values[index], local);
@@ -2272,14 +2575,14 @@ namespace BabyCheese.Lottie.Editor
             {
                 if (values == null || values.Length == 0)
                     return 1f;
-                if (values.Length == 1 || progress <= offsets[0])
+                if (values.Length == 1 || progress < offsets[0])
                     return values[0];
                 for (var index = 1; index < values.Length; index++)
                 {
-                    if (progress > offsets[index])
+                    if (progress >= offsets[index])
                         continue;
                     float range = offsets[index] - offsets[index - 1];
-                    float local = range > 0.000001f
+                    float local = range > 0f
                         ? (progress - offsets[index - 1]) / range
                         : 1f;
                     return Mathf.LerpUnclamped(values[index - 1], values[index], local);

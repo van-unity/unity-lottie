@@ -29,6 +29,7 @@ readonly PLATFORM_BUILD_ROOT="$BUILD_ROOT/macos"
 readonly OUTPUT_ROOT="$PLUGINS_ROOT/macOS"
 
 reset_build_directory "$PLATFORM_BUILD_ROOT"
+prepare_thorvg_source "$PLATFORM_BUILD_ROOT/thorvg-source"
 mkdir -p -- "$OUTPUT_ROOT"
 
 write_cross_file() {
@@ -127,5 +128,47 @@ for library in \
   "$OUTPUT_ROOT/libthorvg.dylib"; do
   "$CODESIGN_BIN" --force --sign - --timestamp=none "$library"
 done
+
+readonly TEXT_SELECTOR_CLUSTER_SMOKE="$PLATFORM_BUILD_ROOT/text-selector-cluster-smoke"
+"$CLANG_BIN" \
+  -std=c11 \
+  -arch "$(uname -m)" \
+  -isysroot "$SDK_PATH" \
+  "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
+  -I "$SCRIPT_DIR/text-native~" \
+  "$SCRIPT_DIR/smoke~/text_selector_cluster_smoke.c" \
+  "$OUTPUT_ROOT/libbabycheese-lottie-text.dylib" \
+  -Wl,-rpath,"$OUTPUT_ROOT" \
+  -o "$TEXT_SELECTOR_CLUSTER_SMOKE"
+"$TEXT_SELECTOR_CLUSTER_SMOKE" \
+  "$PACKAGE_ROOT/Editor/Fonts/Bundled/NotoSans-VF.ttf.bytes" \
+  "$PACKAGE_ROOT/Editor/Fonts/Bundled/NotoSansArabic-VF.ttf.bytes" \
+  "$PACKAGE_ROOT/Editor/Fonts/Bundled/NotoSansDevanagari-VF.ttf.bytes"
+
+readonly THORVG_UNICODE_SMOKE="$PLATFORM_BUILD_ROOT/thorvg-unicode-text-smoke"
+"$CLANGXX_BIN" \
+  -std=c++17 \
+  -arch "$(uname -m)" \
+  -isysroot "$SDK_PATH" \
+  "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
+  -I "$THORVG_BUILD_SOURCE/src/bindings/capi" \
+  "$SCRIPT_DIR/smoke~/thorvg_unicode_text_smoke.cpp" \
+  "$OUTPUT_ROOT/libthorvg.dylib" \
+  -Wl,-rpath,"$OUTPUT_ROOT" \
+  -o "$THORVG_UNICODE_SMOKE"
+"$THORVG_UNICODE_SMOKE"
+
+readonly THORVG_MERGE_PATHS_SMOKE="$PLATFORM_BUILD_ROOT/thorvg-merge-paths-smoke"
+"$CLANGXX_BIN" \
+  -std=c++17 \
+  -arch "$(uname -m)" \
+  -isysroot "$SDK_PATH" \
+  "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
+  -I "$THORVG_BUILD_SOURCE/src/bindings/capi" \
+  "$SCRIPT_DIR/smoke~/thorvg_merge_paths_smoke.cpp" \
+  "$OUTPUT_ROOT/libthorvg.dylib" \
+  -Wl,-rpath,"$OUTPUT_ROOT" \
+  -o "$THORVG_MERGE_PATHS_SMOKE"
+"$THORVG_MERGE_PATHS_SMOKE"
 
 log "macOS universal libraries were written to $OUTPUT_ROOT"
