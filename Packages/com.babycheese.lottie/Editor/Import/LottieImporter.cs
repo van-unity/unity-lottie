@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace BabyCheese.Lottie.Editor
 {
-    [ScriptedImporter(2, new[] { "tgs", "lottie" }, new[] { "json" })]
+    [ScriptedImporter(3, new[] { "tgs", "lottie" }, new[] { "json" })]
     internal sealed class LottieImporter : ScriptedImporter
     {
         public override void OnImportAsset(AssetImportContext context)
@@ -41,7 +41,8 @@ namespace BabyCheese.Lottie.Editor
                 var root = JObject.Parse(Encoding.UTF8.GetString(animation.JsonUtf8));
                 var capability = LottieCapabilityAnalysis.Analyze(root);
                 var animationName = root.Value<string>("nm") ?? animation.Id;
-                var meshes = LottieMeshBaker.Bake(root, animationName, out var bakeDiagnostic);
+                var frames = LottieMeshBaker.Bake(root, out var bakeDiagnostic);
+                var bakedIr = LottieBakedIrWriter.Write(frames);
                 var markers = ReadMarkers(root);
                 var featureReport = BuildFeatureReport(root, capability);
                 var diagnostic = BuildDiagnostic(capability, bakeDiagnostic);
@@ -61,14 +62,13 @@ namespace BabyCheese.Lottie.Editor
                     capability.Features,
                     featureReport,
                     diagnostic,
-                    meshes,
+                    bakedIr,
                     animation.JsonUtf8,
-                    markers);
+                    markers,
+                    BuildLayerRoutes(capability));
 
                 var objectId = $"animation-{animationIndex:000}-{animation.Id}";
                 context.AddObjectToAsset(objectId, asset);
-                for (var frameIndex = 0; frameIndex < meshes.Length; frameIndex++)
-                    context.AddObjectToAsset($"{objectId}-frame-{frameIndex:0000}", meshes[frameIndex]);
                 imported.Add(animation.Id, asset);
 
                 Debug.Log(
@@ -114,7 +114,7 @@ namespace BabyCheese.Lottie.Editor
                 LottieFeature.None,
                 string.Empty,
                 diagnostic,
-                Array.Empty<Mesh>(),
+                Array.Empty<byte>(),
                 Array.Empty<byte>(),
                 Array.Empty<LottieMarker>());
             context.AddObjectToAsset("invalid-lottie", asset);
@@ -138,6 +138,24 @@ namespace BabyCheese.Lottie.Editor
                 markers[i] = new LottieMarker(name, time, duration);
             }
             return markers;
+        }
+
+        private static LottieLayerRouteInfo[] BuildLayerRoutes(LottieCapabilityResult capability)
+        {
+            var routes = capability.LayerRoutes;
+            var result = new LottieLayerRouteInfo[routes.Length];
+            for (var index = 0; index < routes.Length; index++)
+            {
+                var route = routes[index];
+                result[index] = new LottieLayerRouteInfo(
+                    route.CompositionSlot,
+                    route.SourceArraySlot,
+                    route.LayerName,
+                    route.LayerIndex,
+                    route.RenderPath,
+                    route.Features);
+            }
+            return result;
         }
 
         private static string BuildFeatureReport(JObject root, LottieCapabilityResult capability)

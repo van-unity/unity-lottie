@@ -78,6 +78,11 @@ namespace BabyCheese.Lottie.Tests
                 renderers[i] = renderer;
             }
 
+            var sharedFrameMesh = renderers[0].MeshFilter.sharedMesh;
+            Assert.That(sharedFrameMesh, Is.Not.Null);
+            for (var instance = 1; instance < renderers.Length; instance++)
+                Assert.That(renderers[instance].MeshFilter.sharedMesh, Is.SameAs(sharedFrameMesh));
+
             var stopwatch = Stopwatch.StartNew();
             var before = GC.GetAllocatedBytesForCurrentThread();
             for (var frame = 0; frame < managedAsset.BakedFrameCount; frame++)
@@ -113,6 +118,7 @@ namespace BabyCheese.Lottie.Tests
                 "\"s\":{\"a\":0,\"k\":[100,100]},\"r\":{\"a\":0,\"k\":0}," +
                 "\"o\":{\"a\":0,\"k\":100},\"sk\":{\"a\":0,\"k\":0},\"sa\":{\"a\":0,\"k\":0}}]}]," +
                 "\"ip\":0,\"op\":30,\"st\":0,\"bm\":0}]}";
+            var goldenAsset = LoadValidGoldenAsset();
             var asset = ScriptableObject.CreateInstance<LottieAsset>();
             asset.SetImportedData(
                 "straight-rgba",
@@ -127,7 +133,7 @@ namespace BabyCheese.Lottie.Tests
                 LottieFeature.None,
                 "test",
                 string.Empty,
-                Array.Empty<Mesh>(),
+                CloneBakedIr(goldenAsset),
                 Encoding.UTF8.GetBytes(json),
                 Array.Empty<LottieMarker>());
             var gameObject = new GameObject("Native Straight RGBA Test");
@@ -191,10 +197,6 @@ namespace BabyCheese.Lottie.Tests
 
         private static LottieAsset CreateManagedCopy(LottieAsset source)
         {
-            var frames = new Mesh[source.BakedFrameCount];
-            for (var i = 0; i < frames.Length; i++)
-                frames[i] = source.GetBakedFrame(i);
-
             var copy = ScriptableObject.CreateInstance<LottieAsset>();
             copy.SetImportedData(
                 source.AnimationId,
@@ -209,22 +211,15 @@ namespace BabyCheese.Lottie.Tests
                 LottieFeature.None,
                 "Managed performance-test copy",
                 string.Empty,
-                frames,
-                new byte[] { 1 },
+                CloneBakedIr(source),
+                CloneBytes(source.SourceJsonUtf8),
                 Array.Empty<LottieMarker>());
             return copy;
         }
 
-        private static LottieAsset CreateOneSecondManagedAsset(LottieMarker[] markers, int bakedFrameCount = 1)
+        private static LottieAsset CreateOneSecondManagedAsset(LottieMarker[] markers)
         {
-            var meshes = new Mesh[bakedFrameCount];
-            for (var i = 0; i < meshes.Length; i++)
-            {
-                var mesh = new Mesh { name = $"Playback Test Mesh {i}" };
-                mesh.vertices = new[] { Vector3.zero, Vector3.right, Vector3.up };
-                mesh.triangles = new[] { 0, 1, 2 };
-                meshes[i] = mesh;
-            }
+            var goldenAsset = LoadValidGoldenAsset();
             var asset = ScriptableObject.CreateInstance<LottieAsset>();
             asset.name = "Playback Test Asset";
             asset.SetImportedData(
@@ -240,17 +235,39 @@ namespace BabyCheese.Lottie.Tests
                 LottieFeature.None,
                 "test",
                 string.Empty,
-                meshes,
-                new byte[] { 1 },
+                CloneBakedIr(goldenAsset),
+                CloneBytes(goldenAsset.SourceJsonUtf8),
                 markers);
             return asset;
         }
 
         private static void DestroyOneSecondManagedAsset(LottieAsset asset)
         {
-            for (var i = 0; i < asset.BakedFrameCount; i++)
-                Object.Destroy(asset.GetBakedFrame(i));
             Object.Destroy(asset);
+        }
+
+        private static LottieAsset LoadValidGoldenAsset()
+        {
+            var asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(GoldenPath);
+            Assert.That(asset, Is.Not.Null, $"Golden Lottie asset was not found at '{GoldenPath}'.");
+            Assert.That(asset.IsValid, Is.True, "Golden Lottie asset did not contain valid imported data.");
+            Assert.That(asset.BakedIr.Length, Is.GreaterThan(0), "Golden Lottie asset did not contain baked IR.");
+            return asset;
+        }
+
+        private static byte[] CloneBakedIr(LottieAsset source)
+        {
+            Assert.That(source, Is.Not.Null);
+            Assert.That(source.IsValid, Is.True, "The source Lottie asset must be a valid import.");
+            Assert.That(source.BakedIr.Length, Is.GreaterThan(0), "The source Lottie asset has no baked IR.");
+            return CloneBytes(source.BakedIr);
+        }
+
+        private static byte[] CloneBytes(ReadOnlySpan<byte> source)
+        {
+            var clone = new byte[source.Length];
+            source.CopyTo(clone);
+            return clone;
         }
 
         private static bool HasVisiblePixels(Texture2D texture)
@@ -281,9 +298,7 @@ namespace BabyCheese.Lottie.Tests
         [UnityTest]
         public IEnumerator MarkerEventsFireWhenPlaybackCrossesMarkerTime()
         {
-            var mesh = new Mesh { name = "Marker Test Mesh" };
-            mesh.vertices = new[] { Vector3.zero, Vector3.right, Vector3.up };
-            mesh.triangles = new[] { 0, 1, 2 };
+            var goldenAsset = LoadValidGoldenAsset();
             var asset = ScriptableObject.CreateInstance<LottieAsset>();
             asset.SetImportedData(
                 "markers",
@@ -298,8 +313,8 @@ namespace BabyCheese.Lottie.Tests
                 LottieFeature.None,
                 "test",
                 string.Empty,
-                new[] { mesh },
-                new byte[] { 1 },
+                CloneBakedIr(goldenAsset),
+                CloneBytes(goldenAsset.SourceJsonUtf8),
                 new[] { new LottieMarker("middle", 0.5f, 0.1f) });
             var gameObject = new GameObject("Marker Playback Test");
             var renderer = gameObject.AddComponent<LottieRenderer>();
@@ -314,7 +329,6 @@ namespace BabyCheese.Lottie.Tests
             renderer.MarkerReached -= OnMarker;
             Object.Destroy(gameObject);
             Object.Destroy(asset);
-            Object.Destroy(mesh);
             yield return null;
 
             void OnMarker(LottieMarker marker)
@@ -494,18 +508,32 @@ namespace BabyCheese.Lottie.Tests
         [UnityTest]
         public IEnumerator OncePlaybackKeepsTheFinalManagedFrame()
         {
-            var asset = CreateOneSecondManagedAsset(Array.Empty<LottieMarker>(), 10);
+            var asset = CreateOneSecondManagedAsset(Array.Empty<LottieMarker>());
             var gameObject = new GameObject("Once Final Frame Playback Test");
             var renderer = gameObject.AddComponent<LottieRenderer>();
             renderer.Asset = asset;
             renderer.LoopMode = LottieLoopMode.Once;
+            var outputMesh = renderer.MeshFilter.sharedMesh;
+
+            Assert.That(outputMesh, Is.Not.Null);
+            Assert.That(outputMesh.vertexCount, Is.GreaterThan(0));
+
+            renderer.SeekSeconds(0.4f);
+            Assert.That(renderer.MeshFilter.sharedMesh, Is.SameAs(outputMesh));
+            Assert.That(outputMesh.vertexCount, Is.GreaterThan(0));
+            var properties = new MaterialPropertyBlock();
+            renderer.MeshRenderer.GetPropertyBlock(properties);
+            Assert.That(properties.GetFloat("_LottieUseFrameSelection"), Is.EqualTo(1f));
+            Assert.That(properties.GetFloat("_LottieFrame"), Is.EqualTo(4f));
+
             renderer.Play();
 
             renderer.Advance(2f);
 
             Assert.That(renderer.TimeSeconds, Is.EqualTo(1f).Within(0.00001f));
             Assert.That(renderer.IsPlaying, Is.False);
-            Assert.That(renderer.MeshFilter.sharedMesh, Is.SameAs(asset.GetBakedFrame(9)));
+            Assert.That(renderer.MeshFilter.sharedMesh, Is.SameAs(outputMesh));
+            Assert.That(outputMesh.vertexCount, Is.GreaterThan(0));
 
             Object.Destroy(gameObject);
             DestroyOneSecondManagedAsset(asset);

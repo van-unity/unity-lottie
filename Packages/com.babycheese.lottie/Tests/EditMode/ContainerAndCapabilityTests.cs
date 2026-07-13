@@ -395,11 +395,23 @@ namespace BabyCheese.Lottie.Tests
                 var imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
                 Assert.That(imported, Is.Not.Null);
                 Assert.That(imported.PreferredRenderPath, Is.EqualTo(RenderPath.Mesh));
-                Mesh mesh = imported.GetBakedFrame(0);
-                Assert.That(mesh, Is.Not.Null);
-                Assert.That(mesh.vertexCount, Is.GreaterThan(0));
-                foreach (Color32 color in mesh.colors32)
-                    Assert.That(color.a, Is.EqualTo(byte.MaxValue));
+                var arena = imported.AcquireGeometryArena();
+                try
+                {
+                    var frame = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 0);
+                    Assert.That(frame.VertexCount, Is.GreaterThan(0));
+                    var vertexDataOffset = arena.Header.VertexDataOffset + frame.VertexByteOffset;
+                    for (var vertexIndex = 0; vertexIndex < frame.VertexCount; vertexIndex++)
+                    {
+                        var alphaOffset = vertexDataOffset +
+                                          vertexIndex * LottieBakedIr.PackedVertexStride + 7;
+                        Assert.That(arena.Bytes[alphaOffset], Is.EqualTo(byte.MaxValue));
+                    }
+                }
+                finally
+                {
+                    imported.ReleaseGeometryArena(arena);
+                }
             }
             finally
             {
@@ -437,11 +449,24 @@ namespace BabyCheese.Lottie.Tests
                 var imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
                 Assert.That(imported, Is.Not.Null);
                 Assert.That(imported.PreferredRenderPath, Is.EqualTo(RenderPath.Mesh));
-                Mesh mesh = imported.GetBakedFrame(0);
-                int[] triangles = mesh.triangles;
-                Color32[] colors = mesh.colors32;
-                Color32 back = colors[triangles[0]];
-                Color32 front = colors[triangles[triangles.Length - 1]];
+                var arena = imported.AcquireGeometryArena();
+                Color32 back;
+                Color32 front;
+                try
+                {
+                    var frame = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 0);
+                    var indexDataOffset = arena.Header.IndexDataOffset + frame.IndexByteOffset;
+                    var firstVertex = LottieBakedIr.ReadUInt32(arena.Bytes, indexDataOffset);
+                    var lastVertex = LottieBakedIr.ReadUInt32(
+                        arena.Bytes,
+                        indexDataOffset + (frame.IndexCount - 1) * sizeof(uint));
+                    back = ReadPackedColor(arena, frame, firstVertex);
+                    front = ReadPackedColor(arena, frame, lastVertex);
+                }
+                finally
+                {
+                    imported.ReleaseGeometryArena(arena);
+                }
 
                 Assert.That(back.b, Is.EqualTo(byte.MaxValue));
                 Assert.That(back.r, Is.Zero);
@@ -456,6 +481,20 @@ namespace BabyCheese.Lottie.Tests
                     AssetDatabase.DeleteAsset(assetPath);
                 }
             }
+        }
+
+        private static Color32 ReadPackedColor(
+            LottieGeometryArena arena,
+            LottieBakedIrFrame frame,
+            uint vertexIndex)
+        {
+            var offset = arena.Header.VertexDataOffset + frame.VertexByteOffset +
+                         checked((int)vertexIndex * LottieBakedIr.PackedVertexStride) + 4;
+            return new Color32(
+                arena.Bytes[offset],
+                arena.Bytes[offset + 1],
+                arena.Bytes[offset + 2],
+                arena.Bytes[offset + 3]);
         }
 
         [Test]

@@ -6,26 +6,76 @@ using Newtonsoft.Json.Linq;
 
 namespace BabyCheese.Lottie.Editor
 {
+    internal readonly struct LottieLayerRoute
+    {
+        internal int CompositionSlot { get; }
+        internal int SourceArraySlot { get; }
+        internal string LayerName { get; }
+        internal int LayerIndex { get; }
+        internal RenderPath RenderPath { get; }
+        internal LottieFeature Features { get; }
+
+        internal LottieLayerRoute(
+            int compositionSlot,
+            int sourceArraySlot,
+            string layerName,
+            int layerIndex,
+            RenderPath renderPath,
+            LottieFeature features)
+        {
+            CompositionSlot = compositionSlot;
+            SourceArraySlot = sourceArraySlot;
+            LayerName = layerName ?? string.Empty;
+            LayerIndex = layerIndex;
+            RenderPath = renderPath;
+            Features = features;
+        }
+    }
+
     internal readonly struct LottieCapabilityResult
     {
+        private readonly LottieLayerRoute[] layerRoutes;
+
         internal RenderPath RenderPath { get; }
         internal LottieFeature Features { get; }
         internal string Summary { get; }
+        internal ReadOnlySpan<LottieLayerRoute> LayerRoutes =>
+            layerRoutes ?? Array.Empty<LottieLayerRoute>();
 
         internal LottieCapabilityResult(
             RenderPath renderPath,
             LottieFeature features,
             string summary)
+            : this(renderPath, features, summary, Array.Empty<LottieLayerRoute>())
+        {
+        }
+
+        internal LottieCapabilityResult(
+            RenderPath renderPath,
+            LottieFeature features,
+            string summary,
+            LottieLayerRoute[] layerRoutes)
         {
             RenderPath = renderPath;
             Features = features;
             Summary = summary;
+            this.layerRoutes = layerRoutes ?? Array.Empty<LottieLayerRoute>();
         }
     }
 
     internal static class LottieCapabilityAnalysis
     {
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+        private static readonly string[] ParentedTransformPropertyNames =
+        {
+            "a", "p", "s", "r", "rx", "ry", "rz", "sk", "sa", "or"
+        };
+        private const LottieFeature TransformRelevantFeatures =
+            LottieFeature.Expressions |
+            LottieFeature.ThreeDimensionalLayers |
+            LottieFeature.AutoOrient |
+            LottieFeature.UnsupportedLayerTypes |
+            LottieFeature.UnknownLayerTypes;
 
         internal static LottieCapabilityResult AnalyzeJson(byte[] jsonUtf8)
         {
@@ -102,7 +152,331 @@ namespace BabyCheese.Lottie.Editor
             RenderPath renderPath = features == LottieFeature.None
                 ? RenderPath.Mesh
                 : RenderPath.Native;
-            return new LottieCapabilityResult(renderPath, features, BuildSummary(features));
+            return new LottieCapabilityResult(
+                renderPath,
+                features,
+                BuildSummary(features),
+                AnalyzeLayerRoutes(root));
+        }
+
+        private static LottieLayerRoute[] AnalyzeLayerRoutes(JToken root)
+        {
+            if (root is not JObject rootObject)
+                return Array.Empty<LottieLayerRoute>();
+
+            var compositions = new List<CompositionRouteState>();
+            var compositionsById = new Dictionary<string, CompositionRouteState>(StringComparer.Ordinal);
+            compositions.Add(new CompositionRouteState(
+                0,
+                rootObject["layers"] as JArray));
+
+            if (rootObject["assets"] is JArray assets)
+            {
+                foreach (JToken token in assets)
+                {
+                    if (token is not JObject asset || asset["layers"] is not JArray layers)
+                        continue;
+
+                    string id = asset["id"]?.Type == JTokenType.String
+                        ? asset.Value<string>("id")
+                        : string.Empty;
+                    var composition = new CompositionRouteState(
+                        compositions.Count,
+                        layers);
+                    compositions.Add(composition);
+                    if (!string.IsNullOrEmpty(id) && !compositionsById.ContainsKey(id))
+                        compositionsById.Add(id, composition);
+                }
+            }
+
+            foreach (CompositionRouteState composition in compositions)
+            {
+                PropagateTrackMattePairs(composition);
+                PropagateParentTransformFeatures(composition);
+            }
+            PropagateNestedCompositionFeatures(compositions, compositionsById);
+
+            var routeCount = 0;
+            foreach (CompositionRouteState composition in compositions)
+                routeCount += composition.Layers.Length;
+
+            var routes = new LottieLayerRoute[routeCount];
+            var routeIndex = 0;
+            foreach (CompositionRouteState composition in compositions)
+            {
+                for (var sourceArraySlot = 0;
+                     sourceArraySlot < composition.Layers.Length;
+                     sourceArraySlot++)
+                {
+                    LayerRouteState layer = composition.Layers[sourceArraySlot];
+                    RenderPath renderPath = layer.Features == LottieFeature.None
+                        ? RenderPath.Mesh
+                        : RenderPath.Native;
+                    routes[routeIndex++] = new LottieLayerRoute(
+                        composition.Slot,
+                        sourceArraySlot,
+                        layer.Name,
+                        layer.Index,
+                        renderPath,
+                        layer.Features);
+                }
+            }
+            return routes;
+        }
+
+        private static void PropagateTrackMattePairs(CompositionRouteState composition)
+        {
+            for (var sourceArraySlot = 0;
+                 sourceArraySlot < composition.Layers.Length;
+                 sourceArraySlot++)
+            {
+                LayerRouteState layer = composition.Layers[sourceArraySlot];
+                if (layer.Source is not JObject source)
+                    continue;
+
+                if (IsNonZero(source["tt"]))
+                {
+                    layer.Features |= LottieFeature.TrackMattes;
+                    if (sourceArraySlot > 0)
+                    {
+                        composition.Layers[sourceArraySlot - 1].Features |=
+                            LottieFeature.TrackMattes;
+                    }
+                }
+
+                if (IsNonZero(source["td"]))
+                {
+                    layer.Features |= LottieFeature.TrackMattes;
+                    if (sourceArraySlot + 1 < composition.Layers.Length)
+                    {
+                        composition.Layers[sourceArraySlot + 1].Features |=
+                            LottieFeature.TrackMattes;
+                    }
+                }
+            }
+        }
+
+        private static void PropagateParentTransformFeatures(CompositionRouteState composition)
+        {
+            var layersByIndex = new Dictionary<int, LayerRouteState>();
+            foreach (LayerRouteState layer in composition.Layers)
+            {
+                if (layer.Index >= 0 && !layersByIndex.ContainsKey(layer.Index))
+                    layersByIndex.Add(layer.Index, layer);
+            }
+
+            bool changed;
+            do
+            {
+                changed = false;
+                foreach (LayerRouteState layer in composition.Layers)
+                {
+                    if (layer.Source is not JObject source ||
+                        source["parent"]?.Type != JTokenType.Integer ||
+                        !layersByIndex.TryGetValue(
+                            source.Value<int>("parent"),
+                            out LayerRouteState parent))
+                    {
+                        continue;
+                    }
+
+                    LottieFeature inherited = parent.TransformFeatures & TransformRelevantFeatures;
+                    LottieFeature transformFeatures = layer.TransformFeatures | inherited;
+                    LottieFeature features = layer.Features | inherited;
+                    if (transformFeatures == layer.TransformFeatures && features == layer.Features)
+                        continue;
+                    layer.TransformFeatures = transformFeatures;
+                    layer.Features = features;
+                    changed = true;
+                }
+            } while (changed);
+        }
+
+        private static void PropagateNestedCompositionFeatures(
+            List<CompositionRouteState> compositions,
+            Dictionary<string, CompositionRouteState> compositionsById)
+        {
+            bool changed;
+            do
+            {
+                changed = false;
+                foreach (CompositionRouteState composition in compositions)
+                {
+                    foreach (LayerRouteState layer in composition.Layers)
+                    {
+                        if (layer.Source is not JObject source ||
+                            !IsInteger(source["ty"], 0) ||
+                            source["refId"]?.Type != JTokenType.String ||
+                            !compositionsById.TryGetValue(
+                                source.Value<string>("refId"),
+                                out CompositionRouteState referencedComposition))
+                        {
+                            continue;
+                        }
+
+                        LottieFeature referencedFeatures = GetCompositionFeatures(referencedComposition);
+                        LottieFeature propagated = layer.Features | referencedFeatures;
+                        if (propagated == layer.Features)
+                            continue;
+                        layer.Features = propagated;
+                        changed = true;
+                    }
+                }
+            } while (changed);
+        }
+
+        private static LottieFeature GetCompositionFeatures(CompositionRouteState composition)
+        {
+            LottieFeature features = LottieFeature.None;
+            foreach (LayerRouteState layer in composition.Layers)
+                features |= layer.Features;
+            return features;
+        }
+
+        private static LottieFeature DetectLocalLayerFeatures(JToken token)
+        {
+            LottieFeature features = LottieFeature.None;
+            DetectLayerFeatures(token, ref features);
+            if (token is not JObject layer)
+                return features;
+
+            var pending = new Stack<JToken>();
+            pending.Push(layer);
+            while (pending.Count > 0)
+            {
+                JToken current = pending.Pop();
+                if (current is JObject item)
+                {
+                    if (IsHiddenNonMatte(item))
+                    {
+                        if ((item["ty"]?.Type == JTokenType.Integer || item["ind"] != null) &&
+                            item["ks"] != null)
+                        {
+                            pending.Push(item["ks"]);
+                        }
+                        continue;
+                    }
+
+                    DetectCrossCuttingFeatures(item, ref features);
+                    foreach (JProperty property in item.Properties())
+                    {
+                        if (property.Name is "layers" or "assets")
+                            continue;
+                        pending.Push(property.Value);
+                    }
+                    continue;
+                }
+
+                if (current is not JArray array)
+                    continue;
+                foreach (JToken child in array)
+                    pending.Push(child);
+            }
+            return features;
+        }
+
+        private static LottieFeature DetectLayerTransformFeatures(JToken token)
+        {
+            if (token is not JObject layer)
+                return LottieFeature.UnknownLayerTypes;
+
+            LottieFeature features;
+            if (layer["ty"]?.Type != JTokenType.Integer)
+            {
+                features = LottieFeature.UnknownLayerTypes;
+            }
+            else
+            {
+                int layerType = layer.Value<int>("ty");
+                features = layerType switch
+                {
+                    >= 0 and <= 5 => LottieFeature.None,
+                    >= 6 and <= 15 => LottieFeature.UnsupportedLayerTypes,
+                    _ => LottieFeature.UnknownLayerTypes
+                };
+            }
+            if (IsNonZero(layer["ddd"]) || IsInteger(layer["ty"], 13))
+                features |= LottieFeature.ThreeDimensionalLayers;
+            if (IsNonZero(layer["ao"]))
+                features |= LottieFeature.AutoOrient;
+
+            if (layer["ks"] is not JObject transforms)
+                return features;
+
+            var pending = new Stack<JToken>();
+            foreach (string propertyName in ParentedTransformPropertyNames)
+            {
+                if (transforms[propertyName] != null)
+                    pending.Push(transforms[propertyName]);
+            }
+            while (pending.Count > 0)
+            {
+                JToken current = pending.Pop();
+                if (current is JObject item)
+                {
+                    DetectCrossCuttingFeatures(item, ref features);
+                    foreach (JProperty property in item.Properties())
+                        pending.Push(property.Value);
+                    continue;
+                }
+
+                if (current is not JArray array)
+                    continue;
+                foreach (JToken child in array)
+                    pending.Push(child);
+            }
+            return features & TransformRelevantFeatures;
+        }
+
+        private sealed class CompositionRouteState
+        {
+            internal int Slot { get; }
+            internal LayerRouteState[] Layers { get; }
+
+            internal CompositionRouteState(int slot, JArray layers)
+            {
+                Slot = slot;
+                if (layers == null || layers.Count == 0)
+                {
+                    Layers = Array.Empty<LayerRouteState>();
+                    return;
+                }
+
+                Layers = new LayerRouteState[layers.Count];
+                for (var sourceArraySlot = 0; sourceArraySlot < layers.Count; sourceArraySlot++)
+                    Layers[sourceArraySlot] = new LayerRouteState(layers[sourceArraySlot]);
+            }
+        }
+
+        private sealed class LayerRouteState
+        {
+            internal JToken Source { get; }
+            internal string Name { get; }
+            internal int Index { get; }
+            internal LottieFeature Features { get; set; }
+            internal LottieFeature TransformFeatures { get; set; }
+
+            internal LayerRouteState(JToken source)
+            {
+                Source = source;
+                if (source is not JObject layer)
+                {
+                    Name = string.Empty;
+                    Index = -1;
+                    Features = DetectLocalLayerFeatures(source);
+                    TransformFeatures = DetectLayerTransformFeatures(source);
+                    return;
+                }
+
+                Name = layer["nm"]?.Type == JTokenType.String
+                    ? layer.Value<string>("nm")
+                    : string.Empty;
+                Index = layer["ind"]?.Type == JTokenType.Integer
+                    ? layer.Value<int>("ind")
+                    : -1;
+                Features = DetectLocalLayerFeatures(layer);
+                TransformFeatures = DetectLayerTransformFeatures(layer);
+            }
         }
 
         private static void DetectCrossCuttingFeatures(JObject item, ref LottieFeature features)
@@ -128,81 +502,84 @@ namespace BabyCheese.Lottie.Editor
         private static void DetectLayerFeatures(JArray layers, ref LottieFeature features)
         {
             foreach (JToken token in layers)
+                DetectLayerFeatures(token, ref features);
+        }
+
+        private static void DetectLayerFeatures(JToken token, ref LottieFeature features)
+        {
+            if (token is not JObject layer)
             {
-                if (token is not JObject layer)
-                {
+                features |= LottieFeature.UnknownLayerTypes;
+                return;
+            }
+
+            if (IsHiddenNonMatte(layer))
+            {
+                // Hidden layers can remain transform parents of visible content.
+                if (layer["ty"]?.Type != JTokenType.Integer)
                     features |= LottieFeature.UnknownLayerTypes;
-                    continue;
-                }
-
-                if (IsHiddenNonMatte(layer))
-                {
-                    // Hidden layers can remain transform parents of visible content.
-                    if (layer["ty"]?.Type != JTokenType.Integer)
-                        features |= LottieFeature.UnknownLayerTypes;
-                    if (IsNonZero(layer["ddd"]))
-                        features |= LottieFeature.ThreeDimensionalLayers;
-                    if (IsNonZero(layer["ao"]))
-                        features |= LottieFeature.AutoOrient;
-                    continue;
-                }
-
-                int? layerType = null;
-                JToken typeToken = layer["ty"];
-                if (typeToken?.Type != JTokenType.Integer)
-                {
-                    features |= LottieFeature.UnknownLayerTypes;
-                }
-                else
-                {
-                    layerType = typeToken.Value<int>();
-                    switch (layerType.Value)
-                    {
-                        case 0:
-                            features |= LottieFeature.Precompositions;
-                            break;
-                        case 1:
-                            features |= LottieFeature.SolidLayers;
-                            break;
-                        case 2:
-                            features |= LottieFeature.Images;
-                            break;
-                        case 3: // Null layers are supported as transform parents.
-                        case 4:
-                            break;
-                        case 5:
-                            features |= LottieFeature.Text;
-                            break;
-                        case >= 6 and <= 15:
-                            features |= LottieFeature.UnsupportedLayerTypes;
-                            break;
-                        default:
-                            features |= LottieFeature.UnknownLayerTypes;
-                            break;
-                    }
-
-                    if (layerType == 13)
-                        features |= LottieFeature.ThreeDimensionalLayers;
-                }
-
-                if (HasValue(layer["tm"]))
-                    features |= LottieFeature.TimeRemapping;
                 if (IsNonZero(layer["ddd"]))
                     features |= LottieFeature.ThreeDimensionalLayers;
                 if (IsNonZero(layer["ao"]))
                     features |= LottieFeature.AutoOrient;
-                if (IsNonZero(layer["mb"]))
-                    features |= LottieFeature.MotionBlur;
-                if (HasContent(layer["sy"]))
-                    features |= LottieFeature.LayerStyles;
-
-                if (layerType != 4)
-                    continue;
-                if (layer["shapes"] is JArray shapes)
-                    DetectShapeFeatures(shapes, false, ref features);
-                else
-                    features |= LottieFeature.MalformedShapePayloads;
+                return;
             }
+
+            int? layerType = null;
+            JToken typeToken = layer["ty"];
+            if (typeToken?.Type != JTokenType.Integer)
+            {
+                features |= LottieFeature.UnknownLayerTypes;
+            }
+            else
+            {
+                layerType = typeToken.Value<int>();
+                switch (layerType.Value)
+                {
+                    case 0:
+                        features |= LottieFeature.Precompositions;
+                        break;
+                    case 1:
+                        features |= LottieFeature.SolidLayers;
+                        break;
+                    case 2:
+                        features |= LottieFeature.Images;
+                        break;
+                    case 3: // Null layers are supported as transform parents.
+                    case 4:
+                        break;
+                    case 5:
+                        features |= LottieFeature.Text;
+                        break;
+                    case >= 6 and <= 15:
+                        features |= LottieFeature.UnsupportedLayerTypes;
+                        break;
+                    default:
+                        features |= LottieFeature.UnknownLayerTypes;
+                        break;
+                }
+
+                if (layerType == 13)
+                    features |= LottieFeature.ThreeDimensionalLayers;
+            }
+
+            if (HasValue(layer["tm"]))
+                features |= LottieFeature.TimeRemapping;
+            if (IsNonZero(layer["ddd"]))
+                features |= LottieFeature.ThreeDimensionalLayers;
+            if (IsNonZero(layer["ao"]))
+                features |= LottieFeature.AutoOrient;
+            if (IsNonZero(layer["mb"]))
+                features |= LottieFeature.MotionBlur;
+            if (HasContent(layer["sy"]))
+                features |= LottieFeature.LayerStyles;
+
+            if (layerType != 4)
+                return;
+            if (layer["shapes"] is JArray shapes)
+                DetectShapeFeatures(shapes, false, ref features);
+            else
+                features |= LottieFeature.MalformedShapePayloads;
         }
 
         private static void DetectShapeFeatures(

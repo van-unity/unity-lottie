@@ -82,9 +82,17 @@ namespace BabyCheese.Lottie
         [SerializeField] private LottieFeature nativeFeatures;
         [SerializeField, TextArea(2, 10)] private string featureReport;
         [SerializeField, TextArea(2, 10)] private string importDiagnostic;
-        [SerializeField] private Mesh[] bakedFrames = Array.Empty<Mesh>();
+        [SerializeField] private byte[] bakedIr = Array.Empty<byte>();
+        [SerializeField] private int bakedFrameCount;
+        [SerializeField] private int maximumBakedVertexCount;
+        [SerializeField] private int maximumBakedIndexCount;
         [SerializeField] private byte[] sourceJsonUtf8 = Array.Empty<byte>();
         [SerializeField] private LottieMarker[] markers = Array.Empty<LottieMarker>();
+        [SerializeField] private LottieLayerRouteInfo[] layerRoutes =
+            Array.Empty<LottieLayerRouteInfo>();
+
+        [NonSerialized] private LottieGeometryArena geometryArena;
+        [NonSerialized] private int geometryArenaLeaseCount;
 
         public bool IsValid => isValid;
         public string AnimationId => animationId;
@@ -100,19 +108,44 @@ namespace BabyCheese.Lottie
         public LottieFeature NativeFeatures => nativeFeatures;
         public string FeatureReport => featureReport;
         public string ImportDiagnostic => importDiagnostic;
-        public int BakedFrameCount => bakedFrames?.Length ?? 0;
+        public int BakedFrameCount => bakedFrameCount;
         public ReadOnlySpan<byte> SourceJsonUtf8 => sourceJsonUtf8;
         public ReadOnlySpan<LottieMarker> Markers => markers;
+        public ReadOnlySpan<LottieLayerRouteInfo> LayerRoutes => layerRoutes;
 
-        internal Mesh GetBakedFrame(int index)
+        internal ReadOnlySpan<byte> BakedIr => bakedIr;
+        internal int MaximumBakedVertexCount => maximumBakedVertexCount;
+        internal int MaximumBakedIndexCount => maximumBakedIndexCount;
+
+        internal LottieGeometryArena AcquireGeometryArena()
         {
-            if (bakedFrames == null || bakedFrames.Length == 0)
-                return null;
+            if (!isValid || bakedIr == null || bakedIr.Length == 0)
+                throw new InvalidOperationException("The Lottie asset has no valid baked IR. Reimport the source asset.");
 
-            index %= bakedFrames.Length;
-            if (index < 0)
-                index += bakedFrames.Length;
-            return bakedFrames[index];
+            if (geometryArena == null || !geometryArena.IsCreated)
+                geometryArena = new LottieGeometryArena(bakedIr);
+
+            geometryArenaLeaseCount++;
+            return geometryArena;
+        }
+
+        internal void ReleaseGeometryArena(LottieGeometryArena lease)
+        {
+            if (lease == null)
+                return;
+            if (geometryArena == null)
+                return;
+            if (!ReferenceEquals(geometryArena, lease))
+                throw new InvalidOperationException("A Lottie geometry arena was released by the wrong asset.");
+            if (geometryArenaLeaseCount <= 0)
+                throw new InvalidOperationException("The Lottie geometry arena lease count is corrupt.");
+
+            geometryArenaLeaseCount--;
+            if (geometryArenaLeaseCount != 0)
+                return;
+
+            geometryArena.Dispose();
+            geometryArena = null;
         }
 
         internal void SetImportedData(
@@ -128,10 +161,48 @@ namespace BabyCheese.Lottie
             LottieFeature importedNativeFeatures,
             string importedFeatureReport,
             string importedDiagnostic,
-            Mesh[] importedFrames,
+            byte[] importedBakedIr,
             byte[] importedJson,
             LottieMarker[] importedMarkers)
         {
+            SetImportedData(
+                importedAnimationId,
+                importedName,
+                importedVersion,
+                importedWidth,
+                importedHeight,
+                importedFrameRate,
+                importedInFrame,
+                importedOutFrame,
+                importedRenderPath,
+                importedNativeFeatures,
+                importedFeatureReport,
+                importedDiagnostic,
+                importedBakedIr,
+                importedJson,
+                importedMarkers,
+                Array.Empty<LottieLayerRouteInfo>());
+        }
+
+        internal void SetImportedData(
+            string importedAnimationId,
+            string importedName,
+            string importedVersion,
+            int importedWidth,
+            int importedHeight,
+            float importedFrameRate,
+            float importedInFrame,
+            float importedOutFrame,
+            RenderPath importedRenderPath,
+            LottieFeature importedNativeFeatures,
+            string importedFeatureReport,
+            string importedDiagnostic,
+            byte[] importedBakedIr,
+            byte[] importedJson,
+            LottieMarker[] importedMarkers,
+            LottieLayerRouteInfo[] importedLayerRoutes)
+        {
+            DisposeGeometryArena();
             animationId = importedAnimationId ?? string.Empty;
             animationName = importedName ?? importedAnimationId ?? name;
             sourceVersion = importedVersion ?? string.Empty;
@@ -144,11 +215,32 @@ namespace BabyCheese.Lottie
             nativeFeatures = importedNativeFeatures;
             featureReport = importedFeatureReport ?? string.Empty;
             importDiagnostic = importedDiagnostic ?? string.Empty;
-            bakedFrames = importedFrames ?? Array.Empty<Mesh>();
+            bakedIr = importedBakedIr ?? Array.Empty<byte>();
+            var validBakedIr = LottieBakedIr.TryReadHeader(
+                bakedIr,
+                out var bakedHeader,
+                out _);
+            bakedFrameCount = validBakedIr ? bakedHeader.FrameCount : 0;
+            maximumBakedVertexCount = validBakedIr ? bakedHeader.MaxVertexCount : 0;
+            maximumBakedIndexCount = validBakedIr ? bakedHeader.MaxIndexCount : 0;
             sourceJsonUtf8 = importedJson ?? Array.Empty<byte>();
             markers = importedMarkers ?? Array.Empty<LottieMarker>();
             SortMarkersByTime(markers);
-            isValid = width > 0 && height > 0 && frameRate > 0f && outFrame > inFrame && sourceJsonUtf8.Length > 0;
+            layerRoutes = importedLayerRoutes ?? Array.Empty<LottieLayerRouteInfo>();
+            isValid = width > 0 && height > 0 && frameRate > 0f && outFrame > inFrame &&
+                      sourceJsonUtf8.Length > 0 && validBakedIr;
+        }
+
+        private void OnDisable()
+        {
+            DisposeGeometryArena();
+        }
+
+        private void DisposeGeometryArena()
+        {
+            geometryArena?.Dispose();
+            geometryArena = null;
+            geometryArenaLeaseCount = 0;
         }
 
         private static void SortMarkersByTime(LottieMarker[] importedMarkers)

@@ -3,11 +3,10 @@ using System.Collections.Generic;
 using BabyCheese.Lottie;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace BabyCheese.Lottie.Editor
 {
-    /// <summary>Bakes Lottie shape layers into immutable, shared Unity meshes.</summary>
+    /// <summary>Bakes Lottie shape layers into deterministic frame geometry for the runtime IR.</summary>
     internal sealed class LottieMeshBaker
     {
         private const float PixelsPerUnit = 100f;
@@ -37,30 +36,32 @@ namespace BabyCheese.Lottie.Editor
             }
         }
 
-        internal static Mesh[] Bake(JObject composition, string animationName, out string diagnostic)
+        internal static LottieBakedMeshFrame[] Bake(
+            JObject composition,
+            out string diagnostic)
         {
             if (composition == null)
                 throw new ArgumentNullException(nameof(composition));
 
             var baker = new LottieMeshBaker(composition);
-            var frames = baker.BakeFrames(animationName);
+            var frames = baker.BakeFrames();
             diagnostic = string.Join("\n", baker.warnings);
             return frames;
         }
 
-        private Mesh[] BakeFrames(string animationName)
+        private LottieBakedMeshFrame[] BakeFrames()
         {
             var inFrame = composition.Value<float?>("ip") ?? 0f;
             var outFrame = composition.Value<float?>("op") ?? inFrame;
             var frameCount = Mathf.Max(0, Mathf.CeilToInt(outFrame - inFrame));
-            var frames = new Mesh[frameCount];
+            var frames = new LottieBakedMeshFrame[frameCount];
 
             for (var i = 0; i < frameCount; i++)
-                frames[i] = BakeFrame(inFrame + i, animationName, i);
+                frames[i] = BakeFrame(inFrame + i);
             return frames;
         }
 
-        private Mesh BakeFrame(float compositionFrame, string animationName, int frameIndex)
+        private LottieBakedMeshFrame BakeFrame(float compositionFrame)
         {
             var vertices = new List<Vector3>(1024);
             var colors = new List<Color32>(1024);
@@ -113,19 +114,29 @@ namespace BabyCheese.Lottie.Editor
                     triangles);
             }
 
-            var mesh = new Mesh
-            {
-                name = $"{animationName} Frame {frameIndex:0000}",
-                hideFlags = HideFlags.HideInHierarchy
-            };
-            if (vertices.Count > ushort.MaxValue)
-                mesh.indexFormat = IndexFormat.UInt32;
-            mesh.SetVertices(vertices);
-            mesh.SetColors(colors);
-            mesh.SetTriangles(triangles, 0, true);
+            return new LottieBakedMeshFrame(
+                vertices.ToArray(),
+                colors.ToArray(),
+                triangles.ToArray(),
+                CalculateBounds(vertices));
+        }
+
+        private static Bounds CalculateBounds(List<Vector3> vertices)
+        {
             if (vertices.Count == 0)
-                mesh.bounds = new Bounds(Vector3.zero, Vector3.zero);
-            return mesh;
+                return new Bounds(Vector3.zero, Vector3.zero);
+
+            var minimum = vertices[0];
+            var maximum = vertices[0];
+            for (var i = 1; i < vertices.Count; i++)
+            {
+                minimum = Vector3.Min(minimum, vertices[i]);
+                maximum = Vector3.Max(maximum, vertices[i]);
+            }
+
+            var bounds = new Bounds();
+            bounds.SetMinMax(minimum, maximum);
+            return bounds;
         }
 
         private void RenderItems(
