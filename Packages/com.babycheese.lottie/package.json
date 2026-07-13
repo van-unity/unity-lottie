@@ -1,0 +1,32 @@
+{
+  "name": "com.babycheese.lottie",
+  "version": "0.1.0",
+  "displayName": "Baby Cheese Lottie",
+  "description": "World-space Lottie import and playback for Unity 6 URP.",
+  "unity": "6000.0",
+  "author": {
+    "name": "Baby Cheese"
+  },
+  "dependencies": {
+    "com.unity.burst": "1.8.28",
+    "com.unity.collections": "2.6.2",
+    "com.unity.mathematics": "1.3.3",
+    "com.unity.nuget.newtonsoft-json": "3.2.1",
+    "com.unity.render-pipelines.universal": "17.3.0"
+  },
+  "keywords": [
+    "lottie",
+    "animation",
+    "world-space",
+    "urp"
+  ],
+  "license": "MIT",
+  "samples": [
+    {
+      "displayName": "World-Space Playback",
+      "description": "A world-space LottieRenderer setup.",
+      "path": "Samples~/WorldSpacePlayback"
+    }
+  ]
+}
+

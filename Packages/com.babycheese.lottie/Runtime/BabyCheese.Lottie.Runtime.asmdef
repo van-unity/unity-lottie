@@ -1,0 +1,14 @@
+{
+  "name": "BabyCheese.Lottie.Runtime",
+  "rootNamespace": "BabyCheese.Lottie",
+  "references": [
+    "Unity.Burst",
+    "Unity.Collections",
+    "Unity.Mathematics"
+  ],
+  "allowUnsafeCode": true,
+  "autoReferenced": true,
+  "overrideReferences": false,
+  "noEngineReferences": false
+}
+

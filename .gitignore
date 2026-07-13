@@ -1,0 +1,35 @@
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Ll]ogs/
+[Bb]uild/
+[Bb]uilds/
+[Uu]ser[Ss]ettings/
+[Mm]emory[Cc]aptures/
+[Rr]ecordings/
+.vs/
+.idea/
+.gradle/
+*.csproj
+*.sln
+*.apk
+*.aab
+*.unitypackage
+*.user
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+.DS_Store
+
+# Test and batchmode output
+*.xml
+*.log
+
+# Reproducible native-build working directories
+Packages/com.babycheese.lottie/Plugins/build/
+Packages/com.babycheese.lottie/Plugins/sources/
+

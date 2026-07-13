@@ -1,0 +1,13 @@
+{
+  "name": "BabyCheese.Lottie.Tests.PlayMode",
+  "rootNamespace": "BabyCheese.Lottie.Tests",
+  "references": [
+    "BabyCheese.Lottie.Runtime"
+  ],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "autoReferenced": false,
+  "overrideReferences": false,
+  "noEngineReferences": false
+}

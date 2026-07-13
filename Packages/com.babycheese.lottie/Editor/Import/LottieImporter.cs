@@ -1,0 +1,186 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using BabyCheese.Lottie;
+using Newtonsoft.Json.Linq;
+using UnityEditor.AssetImporters;
+using UnityEngine;
+
+namespace BabyCheese.Lottie.Editor
+{
+    [ScriptedImporter(1, new[] { "json", "tgs", "lottie" })]
+    internal sealed class LottieImporter : ScriptedImporter
+    {
+        public override void OnImportAsset(AssetImportContext context)
+        {
+            var sourceBytes = File.ReadAllBytes(context.assetPath);
+            var extension = Path.GetExtension(context.assetPath);
+            LottieContainerContent container;
+            try
+            {
+                container = LottieContainer.Read(extension, sourceBytes);
+            }
+            catch (FormatException exception)
+            {
+                if (string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase))
+                {
+                    ImportUnrelatedJson(context, sourceBytes);
+                    return;
+                }
+
+                ImportInvalidLottie(context, exception.Message);
+                return;
+            }
+
+            var imported = new Dictionary<string, LottieAsset>(StringComparer.Ordinal);
+            for (var animationIndex = 0; animationIndex < container.Animations.Count; animationIndex++)
+            {
+                var animation = container.Animations[animationIndex];
+                var root = JObject.Parse(Encoding.UTF8.GetString(animation.JsonUtf8));
+                var capability = LottieCapabilityAnalysis.Analyze(root);
+                var animationName = root.Value<string>("nm") ?? animation.Id;
+                var meshes = LottieMeshBaker.Bake(root, animationName, out var bakeDiagnostic);
+                var markers = ReadMarkers(root);
+                var featureReport = BuildFeatureReport(root, capability);
+                var diagnostic = BuildDiagnostic(capability, bakeDiagnostic);
+
+                var asset = ScriptableObject.CreateInstance<LottieAsset>();
+                asset.name = animationName;
+                asset.SetImportedData(
+                    animation.Id,
+                    animationName,
+                    root.Value<string>("v"),
+                    root.Value<int>("w"),
+                    root.Value<int>("h"),
+                    root.Value<float>("fr"),
+                    root.Value<float>("ip"),
+                    root.Value<float>("op"),
+                    capability.RenderPath,
+                    capability.Features,
+                    featureReport,
+                    diagnostic,
+                    meshes,
+                    animation.JsonUtf8,
+                    markers);
+
+                var objectId = $"animation-{animationIndex:000}-{animation.Id}";
+                context.AddObjectToAsset(objectId, asset);
+                for (var frameIndex = 0; frameIndex < meshes.Length; frameIndex++)
+                    context.AddObjectToAsset($"{objectId}-frame-{frameIndex:0000}", meshes[frameIndex]);
+                imported.Add(animation.Id, asset);
+
+                Debug.Log(
+                    $"Lottie import '{context.assetPath}' [{animation.Id}]: {featureReport}" +
+                    (string.IsNullOrEmpty(diagnostic) ? string.Empty : $" {diagnostic}"),
+                    asset);
+            }
+
+            if (!imported.TryGetValue(container.DefaultAnimationId, out var mainAsset))
+            {
+                ImportInvalidLottie(
+                    context,
+                    $"Container default animation '{container.DefaultAnimationId}' was not imported.");
+                return;
+            }
+            context.SetMainObject(mainAsset);
+        }
+
+        private static void ImportUnrelatedJson(AssetImportContext context, byte[] sourceBytes)
+        {
+            var text = new TextAsset(Encoding.UTF8.GetString(sourceBytes))
+            {
+                name = Path.GetFileNameWithoutExtension(context.assetPath)
+            };
+            context.AddObjectToAsset("text", text);
+            context.SetMainObject(text);
+        }
+
+        private static void ImportInvalidLottie(AssetImportContext context, string diagnostic)
+        {
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            asset.name = Path.GetFileNameWithoutExtension(context.assetPath);
+            asset.SetImportedData(
+                "invalid",
+                asset.name,
+                string.Empty,
+                0,
+                0,
+                0f,
+                0f,
+                0f,
+                RenderPath.Mesh,
+                LottieFeature.None,
+                string.Empty,
+                diagnostic,
+                Array.Empty<Mesh>(),
+                Array.Empty<byte>(),
+                Array.Empty<LottieMarker>());
+            context.AddObjectToAsset("invalid-lottie", asset);
+            context.SetMainObject(asset);
+            context.LogImportError(diagnostic);
+        }
+
+        private static LottieMarker[] ReadMarkers(JObject root)
+        {
+            if (root["markers"] is not JArray markerTokens || markerTokens.Count == 0)
+                return Array.Empty<LottieMarker>();
+            var frameRate = root.Value<float>("fr");
+            var inFrame = root.Value<float>("ip");
+            var markers = new LottieMarker[markerTokens.Count];
+            for (var i = 0; i < markerTokens.Count; i++)
+            {
+                var marker = markerTokens[i] as JObject;
+                var name = marker?.Value<string>("cm") ?? $"Marker {i + 1}";
+                var time = ((marker?.Value<float?>("tm") ?? inFrame) - inFrame) / frameRate;
+                var duration = (marker?.Value<float?>("dr") ?? 0f) / frameRate;
+                markers[i] = new LottieMarker(name, time, duration);
+            }
+            return markers;
+        }
+
+        private static string BuildFeatureReport(JObject root, LottieCapabilityResult capability)
+        {
+            var frameRate = root.Value<float>("fr");
+            var duration = (root.Value<float>("op") - root.Value<float>("ip")) / frameRate;
+            var layers = root["layers"] as JArray;
+            var shapeItems = CountShapeItems(layers);
+            return $"{root.Value<int>("w")}x{root.Value<int>("h")}, " +
+                   $"{frameRate:0.###} fps, {duration:0.###} s, " +
+                   $"{layers?.Count ?? 0} layers, {shapeItems} shape items. {capability.Summary}";
+        }
+
+        private static int CountShapeItems(JToken token)
+        {
+            if (token == null)
+                return 0;
+            var count = 0;
+            if (token is JObject item)
+            {
+                if (item["ty"]?.Type == JTokenType.String)
+                    count++;
+                foreach (var property in item.Properties())
+                    count += CountShapeItems(property.Value);
+                return count;
+            }
+            if (token is JArray array)
+            {
+                for (var i = 0; i < array.Count; i++)
+                    count += CountShapeItems(array[i]);
+            }
+            return count;
+        }
+
+        private static string BuildDiagnostic(LottieCapabilityResult capability, string bakeDiagnostic)
+        {
+            var skipped = capability.Features == LottieFeature.None
+                ? string.Empty
+                : $"Managed fallback skips parity compositing for: {capability.Features}.";
+            if (string.IsNullOrEmpty(bakeDiagnostic))
+                return skipped;
+            if (string.IsNullOrEmpty(skipped))
+                return bakeDiagnostic;
+            return skipped + " " + bakeDiagnostic;
+        }
+    }
+}

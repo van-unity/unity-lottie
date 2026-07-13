@@ -1,0 +1,32 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./Library/**)",
+      "Read(./Temp/**)",
+      "Read(./Obj/**)",
+      "Read(./Logs/**)",
+      "Read(./Build/**)",
+      "Read(./Builds/**)",
+      "Read(./UserSettings/**)",
+      "Read(./MemoryCaptures/**)",
+      "Read(./Recordings/**)",
+      "Read(./.vs/**)",
+      "Read(./.idea/**)",
+      "Read(./.gradle/**)",
+      "Read(./*.csproj)",
+      "Read(./*.sln)",
+      "Read(./*.user)",
+      "Read(./*.booproj)",
+      "Read(./*.pidb)",
+      "Read(./*.svd)",
+      "Read(./*.pdb)",
+      "Read(./*.mdb)",
+      "Read(./*.opendb)",
+      "Read(./*.VC.db)",
+      "Read(./*.apk)",
+      "Read(./*.aab)",
+      "Read(./*.unitypackage)",
+      "Read(./sysinfo.txt)"
+    ]
+  }
+}

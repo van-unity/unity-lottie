@@ -1,0 +1,14 @@
+{
+  "tool": "arqat",
+  "schemaVersion": 1,
+  "templateVersion": "0.2.1",
+  "installedAt": "2026-07-13T05:14:06.196713Z",
+  "files": [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "coding-standards.md",
+    ".geminiignore",
+    ".claude/settings.json"
+  ]
+}

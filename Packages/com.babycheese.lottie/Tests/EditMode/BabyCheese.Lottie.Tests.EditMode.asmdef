@@ -1,0 +1,19 @@
+{
+  "name": "BabyCheese.Lottie.Tests.EditMode",
+  "rootNamespace": "BabyCheese.Lottie.Tests",
+  "references": [
+    "BabyCheese.Lottie.Runtime",
+    "BabyCheese.Lottie.Editor",
+    "Unity.Collections",
+    "Unity.Mathematics"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "autoReferenced": false,
+  "overrideReferences": false,
+  "noEngineReferences": false
+}

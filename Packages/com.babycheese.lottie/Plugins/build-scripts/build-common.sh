@@ -1,0 +1,353 @@
+#!/usr/bin/env bash
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  printf 'build-common.sh is sourced by the platform build scripts; do not run it directly.\n' >&2
+  exit 64
+fi
+
+if [[ -n "${BABYCHEESE_LOTTIE_BUILD_COMMON_LOADED:-}" ]]; then
+  return 0
+fi
+readonly BABYCHEESE_LOTTIE_BUILD_COMMON_LOADED=1
+
+set -Eeuo pipefail
+IFS=$'\n\t'
+
+readonly BUILD_SCRIPTS_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+readonly PACKAGE_ROOT="$(cd -- "$BUILD_SCRIPTS_ROOT/../.." && pwd -P)"
+readonly PROJECT_ROOT="$(cd -- "$PACKAGE_ROOT/../.." && pwd -P)"
+readonly PLUGINS_ROOT="$PACKAGE_ROOT/Plugins"
+readonly SOURCES_ROOT="$PLUGINS_ROOT/sources"
+readonly BUILD_ROOT="$PLUGINS_ROOT/build"
+
+# These refs and commits were verified against the primary upstream repositories.
+readonly THORVG_VERSION="1.0.7"
+readonly THORVG_REF="v1.0.7"
+readonly THORVG_COMMIT="1eef89b3ae16e7a00ccc7d8fadb493cc27f56d26"
+readonly THORVG_REPOSITORY="https://github.com/thorvg/thorvg.git"
+readonly THORVG_SOURCE="$SOURCES_ROOT/thorvg"
+
+readonly HARFBUZZ_VERSION="14.2.1"
+readonly HARFBUZZ_REF="14.2.1"
+readonly HARFBUZZ_COMMIT="56feae4035bdd48f62ba2b8d8c16232d4d89b3a4"
+readonly HARFBUZZ_REPOSITORY="https://github.com/harfbuzz/harfbuzz.git"
+readonly HARFBUZZ_SOURCE="$SOURCES_ROOT/harfbuzz"
+
+readonly FREETYPE_VERSION="2.14.3"
+readonly FREETYPE_REF="VER-2-14-3"
+readonly FREETYPE_COMMIT="0a0221a1347e2f1e07c395263540026e9a0aa7c7"
+readonly FREETYPE_REPOSITORY="https://gitlab.freedesktop.org/freetype/freetype.git"
+readonly FREETYPE_SOURCE="$SOURCES_ROOT/freetype"
+
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+
+log() {
+  printf '==> %s\n' "$*"
+}
+
+resolve_executable() {
+  local override_name="$1"
+  local command_name="$2"
+  local install_hint="$3"
+  local override="${!override_name:-}"
+  local resolved=""
+
+  if [[ -n "$override" ]]; then
+    if [[ "$override" == */* ]]; then
+      [[ -x "$override" ]] || die "$override_name points to a non-executable path: $override"
+      resolved="$override"
+    else
+      resolved="$(command -v -- "$override" || true)"
+      [[ -n "$resolved" ]] || die "$override_name names '$override', but it is not on PATH"
+    fi
+  else
+    resolved="$(command -v -- "$command_name" || true)"
+    [[ -n "$resolved" ]] || die "$command_name was not found. $install_hint"
+  fi
+
+  printf '%s\n' "$resolved"
+}
+
+project_unity_version() {
+  local project_version_file="$PROJECT_ROOT/ProjectSettings/ProjectVersion.txt"
+  local version=""
+
+  [[ -f "$project_version_file" ]] || die "Unity version file not found: $project_version_file"
+  version="$(awk '/^m_EditorVersion: / { print $2; exit }' "$project_version_file")"
+  [[ -n "$version" ]] || die "Could not read m_EditorVersion from $project_version_file"
+  printf '%s\n' "$version"
+}
+
+resolve_unity_install_root() {
+  local root="${UNITY_ROOT:-}"
+  local version=""
+
+  if [[ -z "$root" ]]; then
+    version="$(project_unity_version)"
+    root="/Applications/Unity/Hub/Editor/$version"
+  fi
+
+  [[ -d "$root" ]] || die "Unity install root not found: $root. Set UNITY_ROOT to the editor's version directory."
+  printf '%s\n' "$root"
+}
+
+resolve_ninja() {
+  local override="${NINJA:-}"
+  local resolved=""
+  local unity_root=""
+  local candidate=""
+
+  if [[ -n "$override" ]]; then
+    NINJA="$override" resolve_executable NINJA ninja "Install Ninja or set NINJA to its executable."
+    return
+  fi
+
+  resolved="$(command -v ninja || true)"
+  if [[ -n "$resolved" ]]; then
+    printf '%s\n' "$resolved"
+    return
+  fi
+
+  unity_root="$(resolve_unity_install_root)"
+  for candidate in "$unity_root"/PlaybackEngines/AndroidPlayer/SDK/cmake/*/bin/ninja; do
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
+
+  die "ninja was not found. Install Ninja, set NINJA, or install Unity Android Build Support with SDK tools."
+}
+
+resolve_build_tools() {
+  MESON_BIN="$(resolve_executable MESON meson 'Install it with `brew install meson` or set MESON.')"
+  NINJA_BIN="$(resolve_ninja)"
+  PKG_CONFIG_BIN="$(resolve_executable PKG_CONFIG pkg-config 'Install pkgconf or set PKG_CONFIG.')"
+  readonly MESON_BIN NINJA_BIN PKG_CONFIG_BIN
+
+  export NINJA="$NINJA_BIN"
+  export PATH="$(dirname -- "$NINJA_BIN"):$PATH"
+
+  log "Meson: $MESON_BIN ($("$MESON_BIN" --version))"
+  log "Ninja: $NINJA_BIN ($("$NINJA_BIN" --version))"
+  log "pkg-config: $PKG_CONFIG_BIN ($("$PKG_CONFIG_BIN" --version))"
+}
+
+resolve_git_tool() {
+  if [[ -z "${GIT_BIN:-}" ]]; then
+    GIT_BIN="$(resolve_executable GIT git 'Install Git or set GIT to its executable.')"
+    readonly GIT_BIN
+  fi
+}
+
+require_macos_host() {
+  [[ "$(uname -s)" == "Darwin" ]] || die "This build requires macOS. Current host: $(uname -s)"
+}
+
+reset_build_directory() {
+  local directory="$1"
+
+  case "$directory/" in
+    "$BUILD_ROOT/"*) ;;
+    *) die "Refusing to reset a directory outside $BUILD_ROOT: $directory" ;;
+  esac
+
+  rm -rf -- "$directory"
+  mkdir -p -- "$directory"
+}
+
+assert_pinned_source() {
+  local name="$1"
+  local source_directory="$2"
+  local expected_commit="$3"
+  local actual_commit=""
+  local status=""
+
+  [[ -d "$source_directory/.git" ]] || die "$name source is missing. Run $BUILD_SCRIPTS_ROOT/fetch-sources.sh first."
+  actual_commit="$("$GIT_BIN" -C "$source_directory" rev-parse HEAD)"
+  [[ "$actual_commit" == "$expected_commit" ]] || die "$name is at $actual_commit, expected $expected_commit. Run fetch-sources.sh."
+  status="$("$GIT_BIN" -C "$source_directory" status --porcelain --untracked-files=normal)"
+  [[ -z "$status" ]] || die "$name source contains local changes. Preserve them elsewhere, then restore the pinned clean tree."
+}
+
+assert_all_sources() {
+  resolve_git_tool
+  assert_pinned_source "ThorVG" "$THORVG_SOURCE" "$THORVG_COMMIT"
+  assert_pinned_source "HarfBuzz" "$HARFBUZZ_SOURCE" "$HARFBUZZ_COMMIT"
+  assert_pinned_source "FreeType" "$FREETYPE_SOURCE" "$FREETYPE_COMMIT"
+}
+
+fetch_repository() {
+  local name="$1"
+  local repository="$2"
+  local ref="$3"
+  local expected_commit="$4"
+  local destination="$5"
+  local remote=""
+  local fetched_commit=""
+  local status=""
+
+  resolve_git_tool
+  mkdir -p -- "$SOURCES_ROOT"
+  if [[ ! -e "$destination" ]]; then
+    mkdir -p -- "$destination"
+    "$GIT_BIN" -C "$destination" init --quiet
+    "$GIT_BIN" -C "$destination" remote add origin "$repository"
+  else
+    [[ -d "$destination/.git" ]] || die "$destination exists but is not a Git worktree"
+    remote="$("$GIT_BIN" -C "$destination" remote get-url origin)"
+    [[ "$remote" == "$repository" ]] || die "$name origin is $remote, expected $repository"
+    status="$("$GIT_BIN" -C "$destination" status --porcelain --untracked-files=normal)"
+    [[ -z "$status" ]] || die "$name source contains local changes; refusing to replace them"
+  fi
+
+  log "Fetching $name $ref"
+  "$GIT_BIN" -C "$destination" fetch --depth=1 --no-tags origin "refs/tags/$ref"
+  fetched_commit="$("$GIT_BIN" -C "$destination" rev-parse 'FETCH_HEAD^{commit}')"
+  [[ "$fetched_commit" == "$expected_commit" ]] || die "$name tag $ref resolved to $fetched_commit, expected $expected_commit"
+  "$GIT_BIN" -C "$destination" checkout --detach "$expected_commit"
+  [[ "$("$GIT_BIN" -C "$destination" rev-parse HEAD)" == "$expected_commit" ]] || die "$name checkout verification failed"
+}
+
+build_freetype() {
+  local build_directory="$1"
+  local prefix="$2"
+  local cross_file="$3"
+  local library_type="$4"
+
+  reset_build_directory "$build_directory"
+  log "Configuring FreeType $FREETYPE_VERSION ($library_type)"
+  "$MESON_BIN" setup "$build_directory" "$FREETYPE_SOURCE" \
+    --cross-file "$cross_file" \
+    --prefix "$prefix" \
+    --libdir lib \
+    --buildtype release \
+    --strip \
+    --wrap-mode nodownload \
+    -Db_ndebug=true \
+    -Ddefault_library="$library_type" \
+    -Dbrotli=disabled \
+    -Dbzip2=disabled \
+    -Dharfbuzz=disabled \
+    -Dmmap=disabled \
+    -Dpng=disabled \
+    -Dtests=disabled \
+    -Dzlib=disabled
+  "$NINJA_BIN" -C "$build_directory"
+  "$MESON_BIN" install -C "$build_directory"
+}
+
+build_harfbuzz() {
+  local build_directory="$1"
+  local prefix="$2"
+  local cross_file="$3"
+  local library_type="$4"
+  local pkg_config_directories="$prefix/lib/pkgconfig:$prefix/share/pkgconfig"
+
+  reset_build_directory "$build_directory"
+  log "Configuring HarfBuzz $HARFBUZZ_VERSION ($library_type)"
+  PKG_CONFIG="$PKG_CONFIG_BIN" \
+  PKG_CONFIG_PATH="$pkg_config_directories" \
+  PKG_CONFIG_LIBDIR="$pkg_config_directories" \
+  "$MESON_BIN" setup "$build_directory" "$HARFBUZZ_SOURCE" \
+    --cross-file "$cross_file" \
+    --prefix "$prefix" \
+    --libdir lib \
+    --buildtype release \
+    --strip \
+    --wrap-mode nodownload \
+    -Db_ndebug=true \
+    -Ddefault_library="$library_type" \
+    -Dbenchmark=disabled \
+    -Dcairo=disabled \
+    -Dchafa=disabled \
+    -Dcoretext=disabled \
+    -Ddocs=disabled \
+    -Dfontations=disabled \
+    -Dfreetype=enabled \
+    -Dglib=disabled \
+    -Dgobject=disabled \
+    -Dgpu=disabled \
+    -Dgpu_demo=disabled \
+    -Dgraphite2=disabled \
+    -Dharfrust=disabled \
+    -Dicu=disabled \
+    -Dintrospection=disabled \
+    -Dkbts=disabled \
+    -Dpng=disabled \
+    -Draster=disabled \
+    -Dsubset=enabled \
+    -Dtests=disabled \
+    -Dutilities=disabled \
+    -Dvector=disabled \
+    -Dwasm=disabled \
+    -Dzlib=disabled
+  "$NINJA_BIN" -C "$build_directory"
+  "$MESON_BIN" install -C "$build_directory"
+}
+
+build_thorvg() {
+  local build_directory="$1"
+  local prefix="$2"
+  local cross_file="$3"
+  local library_type="$4"
+  local thread_support="$5"
+
+  reset_build_directory "$build_directory"
+  log "Configuring ThorVG $THORVG_VERSION ($library_type, threads=$thread_support)"
+  "$MESON_BIN" setup "$build_directory" "$THORVG_SOURCE" \
+    --cross-file "$cross_file" \
+    --prefix "$prefix" \
+    --libdir lib \
+    --buildtype release \
+    --strip \
+    --wrap-mode nodownload \
+    -Db_ndebug=true \
+    -Ddefault_library="$library_type" \
+    -Dbindings=capi \
+    -Dengines=cpu \
+    -Dextra= \
+    -Dfile=true \
+    -Dloaders=lottie,svg,png,jpg,webp \
+    -Dlog=false \
+    -Dpartial=true \
+    -Dsavers= \
+    -Dsimd=false \
+    -Dstatic=true \
+    -Dtests=false \
+    -Dthreads="$thread_support" \
+    -Dtools=
+  "$NINJA_BIN" -C "$build_directory"
+  "$MESON_BIN" install -C "$build_directory"
+}
+
+build_all_libraries() {
+  local variant_root="$1"
+  local cross_file="$2"
+  local library_type="$3"
+  local thread_support="$4"
+  local prefix="$variant_root/prefix"
+
+  mkdir -p -- "$prefix"
+  build_freetype "$variant_root/freetype" "$prefix" "$cross_file" "$library_type"
+  build_harfbuzz "$variant_root/harfbuzz" "$prefix" "$cross_file" "$library_type"
+  build_thorvg "$variant_root/thorvg" "$prefix" "$cross_file" "$library_type" "$thread_support"
+}
+
+require_artifact() {
+  local artifact="$1"
+  [[ -f "$artifact" ]] || die "Expected build artifact was not produced: $artifact"
+}
+
+copy_artifact() {
+  local source="$1"
+  local destination="$2"
+  local mode="$3"
+
+  require_artifact "$source"
+  mkdir -p -- "$(dirname -- "$destination")"
+  install -m "$mode" "$source" "$destination"
+}
