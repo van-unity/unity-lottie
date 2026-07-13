@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using BabyCheese.Lottie.Editor;
@@ -8,11 +10,27 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace BabyCheese.Lottie.Tests
 {
     public sealed class LottieTextSubsystemTests
     {
+        private const string StaticProbePath = "Assets/__BabyCheeseStaticTextProbe.lottie";
+        private const string DynamicProbePath = "Assets/__BabyCheeseDynamicTextProbe.tgs";
+        private const string FontMapProbePath = "Assets/__BabyCheeseTextFontMap.asset";
+
+        [TearDown]
+        public void DeleteImporterProbes()
+        {
+            if (File.Exists(StaticProbePath))
+                AssetDatabase.DeleteAsset(StaticProbePath);
+            if (File.Exists(DynamicProbePath))
+                AssetDatabase.DeleteAsset(DynamicProbePath);
+            if (File.Exists(FontMapProbePath))
+                AssetDatabase.DeleteAsset(FontMapProbePath);
+        }
+
         [Test]
         public void NativeTextShapesComplexScriptsBidiFallbackAndOutlines()
         {
@@ -260,6 +278,104 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(root["chars"], Is.Null, "The source tree must remain owned by the caller.");
         }
 
+        [Test]
+        public void ImporterPersistsStaticMultiscriptPlansForBaseAndThemeAndRendersNativeJson()
+        {
+            const string text = "office مرحبا नमस्ते 汉🙂";
+            const string manifest =
+                "{\"version\":\"2\",\"initial\":{\"animation\":\"fixture\"}," +
+                "\"animations\":[{\"id\":\"fixture\",\"themes\":[\"night\"]," +
+                "\"initialTheme\":\"night\"}]," +
+                "\"themes\":[{\"id\":\"night\",\"name\":\"Night\"}]}";
+            File.WriteAllBytes(
+                StaticProbePath,
+                CreateArchive(
+                    ("manifest.json", Encoding.UTF8.GetBytes(manifest)),
+                    ("a/fixture.json", Encoding.UTF8.GetBytes(
+                        BuildTextFixture(text).ToString(Formatting.None))),
+                    ("t/night.json", Encoding.UTF8.GetBytes("{\"rules\":[]}"))));
+            AssetDatabase.ImportAsset(
+                StaticProbePath,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(StaticProbePath);
+            Assert.That(asset, Is.Not.Null);
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            AssertStaticTextPlan(asset.TextPlan, text);
+            Assert.That(asset.Themes.Length, Is.EqualTo(1));
+            AssertStaticTextPlan(asset.Themes[0].TextPlan, text);
+            Assert.That(
+                asset.Themes[0].TextPlan.Layers[0].CompositionSlot,
+                Is.EqualTo(asset.TextPlan.Layers[0].CompositionSlot));
+            Assert.That(
+                asset.Themes[0].TextPlan.Layers[0].SourceArraySlot,
+                Is.EqualTo(asset.TextPlan.Layers[0].SourceArraySlot));
+
+            JObject nativeRoot = JObject.Parse(Encoding.UTF8.GetString(asset.SourceJsonUtf8));
+            JObject themedNativeRoot = JObject.Parse(
+                Encoding.UTF8.GetString(asset.Themes[0].SourceJsonUtf8));
+            AssertRewrittenNativeText(nativeRoot, text);
+            AssertRewrittenNativeText(themedNativeRoot, text);
+
+#if UNITY_EDITOR_OSX
+            var renderObject = new GameObject("Imported Static Text ThorVG Test");
+            try
+            {
+                var renderer = renderObject.AddComponent<LottieRenderer>();
+                renderer.BackendPreference = LottieBackendPreference.Native;
+                renderer.Asset = asset;
+                Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+                Assert.That(renderer.OutputTexture, Is.TypeOf<Texture2D>());
+                Assert.That(
+                    ((Texture2D)renderer.OutputTexture).GetPixels32().Any(pixel => pixel.a != 0),
+                    Is.True,
+                    "The importer-persisted rewritten native JSON rendered a blank frame.");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(renderObject);
+            }
+#endif
+        }
+
+        [Test]
+        public void ImporterRejectsConfiguredDynamicTextWithActionableDiagnostic()
+        {
+            File.WriteAllBytes(
+                DynamicProbePath,
+                Gzip(Encoding.UTF8.GetBytes(
+                    BuildTextFixture("Hello مرحبا").ToString(Formatting.None))));
+            AssetDatabase.ImportAsset(
+                DynamicProbePath,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+            var map = ScriptableObject.CreateInstance<LottieFontMapAsset>();
+            var mapSerialized = new SerializedObject(map);
+            mapSerialized.FindProperty("markAllTextDynamic").boolValue = true;
+            mapSerialized.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.CreateAsset(map, FontMapProbePath);
+
+            var importer = AssetImporter.GetAtPath(DynamicProbePath) as LottieImporter;
+            Assert.That(importer, Is.Not.Null);
+            var importerSerialized = new SerializedObject(importer);
+            importerSerialized.FindProperty("fontMap").objectReferenceValue = map;
+            importerSerialized.ApplyModifiedPropertiesWithoutUndo();
+            const string expectedDiagnostic =
+                "Animation 'animation' text layer 'Text' is configured as dynamic under key " +
+                "'Text', but the dedicated HarfBuzz runtime text compositor is not available. " +
+                "Remove this layer from the Lottie Font Map's dynamic text entries (or disable " +
+                "Mark All Text Dynamic) and reimport a static value.";
+            LogAssert.Expect(LogType.Error, expectedDiagnostic);
+            importer.SaveAndReimport();
+
+            LottieAsset rejected = AssetDatabase.LoadAssetAtPath<LottieAsset>(DynamicProbePath);
+            Assert.That(rejected, Is.Not.Null);
+            Assert.That(rejected.IsValid, Is.False);
+            Assert.That(rejected.ImportDiagnostic, Is.EqualTo(expectedDiagnostic));
+            StringAssert.Contains("dedicated HarfBuzz runtime text compositor", rejected.ImportDiagnostic);
+            StringAssert.Contains("disable Mark All Text Dynamic", rejected.ImportDiagnostic);
+        }
+
 #if UNITY_EDITOR_OSX
         [Test]
         public void StaticComplexBakeRendersNonBlankThroughThorVG()
@@ -293,7 +409,13 @@ namespace BabyCheese.Lottie.Tests
                     string.Empty,
                     golden.BakedIr.ToArray(),
                     Encoding.UTF8.GetBytes(bake.RenderRoot.ToString(Formatting.None)),
-                    Array.Empty<LottieMarker>());
+                    Array.Empty<LottieMarker>(),
+                    Array.Empty<LottieLayerRouteInfo>(),
+                    string.Empty,
+                    Array.Empty<LottieTheme>(),
+                    Array.Empty<LottieBinding>(),
+                    Array.Empty<byte>(),
+                    bake.Plan);
                 Assert.That(asset.IsValid, Is.True);
 
                 var renderer = renderObject.AddComponent<LottieRenderer>();
@@ -421,6 +543,65 @@ namespace BabyCheese.Lottie.Tests
                 "\"j\":0,\"tr\":0,\"lh\":76.8,\"ls\":0,\"fc\":[1,1,1],\"sc\":[0,0,0],\"sw\":0,\"of\":false}}]}," +
                 "\"a\":[]}}]}"
             );
+        }
+
+        private static void AssertStaticTextPlan(LottieTextPlan plan, string text)
+        {
+            Assert.That(plan, Is.Not.Null);
+            Assert.That(plan.IsComplete, Is.True, Join(plan.Diagnostics));
+            Assert.That(plan.HasText, Is.True);
+            Assert.That(plan.Layers.Length, Is.EqualTo(1));
+            Assert.That(plan.Layers[0].SupportsDynamicText, Is.False);
+            Assert.That(plan.Layers[0].Documents.Length, Is.EqualTo(1));
+            Assert.That(plan.Layers[0].Documents[0].Text, Is.EqualTo(text));
+            Assert.That(plan.Layers[0].Documents[0].ShapedRuns.Length, Is.GreaterThanOrEqualTo(4));
+            Assert.That(plan.Fonts.Length, Is.GreaterThanOrEqualTo(4));
+            Assert.That(plan.Fonts.ToArray().All(font => font.Bytes.Length > 0), Is.True);
+            Assert.That(plan.Fonts.ToArray().All(font => font.IsSubsetted), Is.True);
+        }
+
+        private static void AssertRewrittenNativeText(JObject root, string originalText)
+        {
+            string rewritten = root["layers"]?[0]?["t"]?["d"]?["k"]?[0]?["s"]?
+                .Value<string>("t");
+            Assert.That(rewritten, Is.Not.Null.And.Not.Empty);
+            Assert.That(rewritten, Is.Not.EqualTo(originalText));
+            Assert.That(root["chars"], Is.TypeOf<JArray>());
+            var characters = (JArray)root["chars"];
+            Assert.That(characters.Count, Is.GreaterThan(0));
+            Assert.That(
+                characters.OfType<JObject>().Any(character =>
+                    character["data"]?["shapes"] is JArray shapes && shapes.Count != 0),
+                Is.True,
+                "Rewritten native JSON contains no drawable local-glyph outlines.");
+        }
+
+        private static byte[] CreateArchive(params (string Path, byte[] Bytes)[] entries)
+        {
+            using var stream = new MemoryStream();
+            using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, true))
+            {
+                for (var index = 0; index < entries.Length; index++)
+                {
+                    ZipArchiveEntry entry = archive.CreateEntry(
+                        entries[index].Path,
+                        System.IO.Compression.CompressionLevel.Optimal);
+                    using Stream target = entry.Open();
+                    target.Write(entries[index].Bytes, 0, entries[index].Bytes.Length);
+                }
+            }
+            return stream.ToArray();
+        }
+
+        private static byte[] Gzip(byte[] source)
+        {
+            using var stream = new MemoryStream();
+            using (var gzip = new GZipStream(
+                       stream,
+                       System.IO.Compression.CompressionLevel.Optimal,
+                       true))
+                gzip.Write(source, 0, source.Length);
+            return stream.ToArray();
         }
 
         private static string Join(ReadOnlySpan<string> diagnostics)

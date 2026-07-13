@@ -122,6 +122,12 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(imported.HasTheme("Night"), Is.False);
             Assert.That(imported.Themes.Length, Is.EqualTo(1));
             Assert.That(imported.Themes[0].Id, Is.EqualTo("night"));
+            Assert.That(imported.TextPlan, Is.Not.Null);
+            Assert.That(imported.TextPlan.IsComplete, Is.True);
+            Assert.That(imported.TextPlan.HasText, Is.False);
+            Assert.That(imported.Themes[0].TextPlan, Is.Not.Null);
+            Assert.That(imported.Themes[0].TextPlan.IsComplete, Is.True);
+            Assert.That(imported.Themes[0].TextPlan.HasText, Is.False);
             Assert.That(imported.PropertyCount, Is.GreaterThan(0));
             Assert.That(imported.PropertyIr.Length, Is.GreaterThan(0));
             Assert.That(imported.Themes[0].PropertyIr.Length, Is.GreaterThan(0));

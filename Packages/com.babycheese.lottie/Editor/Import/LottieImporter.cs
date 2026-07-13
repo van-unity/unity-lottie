@@ -10,11 +10,26 @@ using UnityEngine;
 
 namespace BabyCheese.Lottie.Editor
 {
-    [ScriptedImporter(8, new[] { "tgs", "lottie" }, new[] { "json" })]
+    [ScriptedImporter(9, new[] { "tgs", "lottie" }, new[] { "json" })]
     internal sealed class LottieImporter : ScriptedImporter
     {
+        [SerializeField, Tooltip(
+            "Optional deterministic font mappings and dynamic-text declarations used while importing text layers.")]
+        private LottieFontMapAsset fontMap;
+
         public override void OnImportAsset(AssetImportContext context)
         {
+            if (fontMap != null)
+            {
+                string fontMapPath = AssetDatabase.GetAssetPath(fontMap);
+                if (!string.IsNullOrEmpty(fontMapPath))
+                {
+                    context.DependsOnSourceAsset(fontMapPath);
+                    string[] dependencies = AssetDatabase.GetDependencies(fontMapPath, false);
+                    for (var index = 0; index < dependencies.Length; index++)
+                        context.DependsOnSourceAsset(dependencies[index]);
+                }
+            }
             var sourceBytes = File.ReadAllBytes(context.assetPath);
             var extension = Path.GetExtension(context.assetPath);
             LottieContainerContent container;
@@ -62,6 +77,17 @@ namespace BabyCheese.Lottie.Editor
                         importedBindings,
                         out JObject root,
                         out string expressionDiagnostic);
+                    RejectRuntimeTextBindings(
+                        animation.Id,
+                        string.Empty,
+                        importedBindings,
+                        0);
+                    LottieTextBakeResult textBake = BakeStaticText(
+                        animation.Id,
+                        string.Empty,
+                        nativeRoot,
+                        container.Fonts,
+                        fontMap);
                     byte[] propertyIr = LottiePropertyIrWriter.Write(root);
                     if (!LottiePropertyIr.TryReadHeader(propertyIr, out _, out string propertyError))
                     {
@@ -80,6 +106,8 @@ namespace BabyCheese.Lottie.Editor
                         themeBake.Variants,
                         importedBindings,
                         propertyIr,
+                        container.Fonts,
+                        fontMap,
                         out string themeDiagnostic);
                     var markers = ReadMarkers(root);
                     var featureReport = BuildFeatureReport(root, capability);
@@ -89,7 +117,10 @@ namespace BabyCheese.Lottie.Editor
                         handledParityFeatures);
                     diagnostic = AppendDiagnostic(diagnostic, themeDiagnostic);
                     diagnostic = AppendDiagnostic(diagnostic, expressionDiagnostic);
-                    byte[] importedRuntimeJson = SerializeJson(nativeRoot);
+                    diagnostic = AppendDiagnostic(
+                        diagnostic,
+                        BuildTextDiagnostic(textBake.Plan));
+                    byte[] importedRuntimeJson = SerializeJson(textBake.RenderRoot);
 
                     var asset = ScriptableObject.CreateInstance<LottieAsset>();
                     asset.name = animationName;
@@ -113,7 +144,8 @@ namespace BabyCheese.Lottie.Editor
                         animation.InitialThemeId,
                         themes,
                         importedBindings.ToArray(),
-                        propertyIr);
+                        propertyIr,
+                        textBake.Plan);
 
                     imported.Add(animation.Id, asset);
                     importedInOrder.Add(asset);
@@ -240,6 +272,8 @@ namespace BabyCheese.Lottie.Editor
             IReadOnlyList<LottieThemeBakeVariant> variants,
             List<LottieBinding> importedBindings,
             byte[] baselinePropertyIr,
+            IReadOnlyList<LottieContainerResource> embeddedFonts,
+            LottieFontMapAsset fontMap,
             out string diagnostic)
         {
             if (variants.Count == 0)
@@ -253,12 +287,24 @@ namespace BabyCheese.Lottie.Editor
             for (var index = 0; index < variants.Count; index++)
             {
                 LottieThemeBakeVariant variant = variants[index];
+                int firstVariantBinding = importedBindings.Count;
                 JObject nativeRoot = BakeExpressionsAndBindings(
                     animationId,
                     variant.Root,
                     importedBindings,
                     out JObject managedRoot,
                     out string expressionDiagnostic);
+                RejectRuntimeTextBindings(
+                    animationId,
+                    variant.Id,
+                    importedBindings,
+                    firstVariantBinding);
+                LottieTextBakeResult textBake = BakeStaticText(
+                    animationId,
+                    variant.Id,
+                    nativeRoot,
+                    embeddedFonts,
+                    fontMap);
                 byte[] propertyIr = LottiePropertyIrWriter.Write(managedRoot);
                 if (!LottiePropertyIr.TryReadHeader(propertyIr, out _, out string propertyError))
                 {
@@ -280,11 +326,15 @@ namespace BabyCheese.Lottie.Editor
                 themes[index] = new LottieTheme(
                     variant.Id,
                     LottieBakedIrWriter.Write(frames),
-                    SerializeJson(nativeRoot),
-                    propertyIr);
+                    SerializeJson(textBake.RenderRoot),
+                    propertyIr,
+                    textBake.Plan);
                 string variantDiagnostic = AppendDiagnostic(
                     bakeDiagnostic,
                     expressionDiagnostic);
+                variantDiagnostic = AppendDiagnostic(
+                    variantDiagnostic,
+                    BuildTextDiagnostic(textBake.Plan));
                 if (!string.IsNullOrEmpty(variantDiagnostic))
                 {
                     if (diagnostics.Length > 0)
@@ -317,6 +367,83 @@ namespace BabyCheese.Lottie.Editor
             managedRoot = LottieThemeBaker.ResolveSlots((JObject)nativeRoot.DeepClone());
             diagnostic = BuildExpressionDiagnostic(result);
             return nativeRoot;
+        }
+
+        private static LottieTextBakeResult BakeStaticText(
+            string animationId,
+            string themeId,
+            JObject nativeRoot,
+            IReadOnlyList<LottieContainerResource> embeddedFonts,
+            LottieFontMapAsset fontMap)
+        {
+            LottieTextBakeResult result = LottieTextPlanBaker.Bake(
+                animationId,
+                nativeRoot,
+                embeddedFonts,
+                fontMap);
+            string context = string.IsNullOrEmpty(themeId)
+                ? $"Animation '{animationId}'"
+                : $"Animation '{animationId}' theme '{themeId}'";
+            string planDiagnostic = BuildTextDiagnostic(result.Plan);
+            if (!result.Plan.IsComplete)
+            {
+                throw new FormatException(
+                    $"{context} text shaping did not complete. {planDiagnostic}");
+            }
+
+            ReadOnlySpan<LottieTextLayerPlan> layers = result.Plan.Layers;
+            for (var index = 0; index < layers.Length; index++)
+            {
+                LottieTextLayerPlan layer = layers[index];
+                if (!layer.SupportsDynamicText)
+                    continue;
+                throw new FormatException(
+                    $"{context} text layer '{layer.LayerName}' is configured as dynamic under " +
+                    $"key '{layer.DynamicTextKey}', but the dedicated HarfBuzz runtime text " +
+                    "compositor is not available. Remove this layer from the Lottie Font Map's " +
+                    "dynamic text entries (or disable Mark All Text Dynamic) and reimport a " +
+                    "static value.");
+            }
+            if (result.RequiresDedicatedRuntimeText)
+            {
+                throw new FormatException(
+                    $"{context} contains static text that could not be converted into safe " +
+                    "ThorVG local glyphs, and the dedicated HarfBuzz runtime text compositor " +
+                    $"is not available. Simplify or split the text layer and reimport. {planDiagnostic}");
+            }
+            return result;
+        }
+
+        private static void RejectRuntimeTextBindings(
+            string animationId,
+            string themeId,
+            List<LottieBinding> bindings,
+            int firstBinding)
+        {
+            for (var index = firstBinding; index < bindings.Count; index++)
+            {
+                LottieBinding binding = bindings[index];
+                if (binding.ValueKind != LottieBindingValueKind.Text)
+                    continue;
+                string context = string.IsNullOrEmpty(themeId)
+                    ? $"Animation '{animationId}'"
+                    : $"Animation '{animationId}' theme '{themeId}'";
+                throw new FormatException(
+                    $"{context} contains runtime text binding '{binding.Id}' at " +
+                    $"'{binding.PropertyPath}', but the dedicated HarfBuzz runtime text " +
+                    "compositor is not available. Resolve the expression to static text before import.");
+            }
+        }
+
+        private static string BuildTextDiagnostic(LottieTextPlan plan)
+        {
+            if (plan == null || plan.Diagnostics.Length == 0)
+                return string.Empty;
+            var result = new StringBuilder("Text:");
+            ReadOnlySpan<string> diagnostics = plan.Diagnostics;
+            for (var index = 0; index < diagnostics.Length; index++)
+                result.Append(' ').Append(diagnostics[index]);
+            return result.ToString();
         }
 
         private static void AddBindings(

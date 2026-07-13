@@ -26,6 +26,9 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(asset.NativeFeatures, Is.EqualTo(LottieFeature.TrackMattes));
             Assert.That(asset.BakedFrameCount, Is.EqualTo(48));
             Assert.That(asset.PropertyCount, Is.EqualTo(480));
+            Assert.That(asset.TextPlan, Is.Not.Null);
+            Assert.That(asset.TextPlan.IsComplete, Is.True);
+            Assert.That(asset.TextPlan.HasText, Is.False);
             Assert.That(asset.BakedIr.Length, Is.GreaterThan(64));
             Assert.That(asset.LayerRoutes.Length, Is.EqualTo(6));
             Assert.That(asset.LayerRoutes[0].RenderPath, Is.EqualTo(RenderPath.Native));

@@ -72,6 +72,15 @@ namespace BabyCheese.Lottie
             diagnostics = bakeDiagnostics ?? Array.Empty<string>();
             isComplete = complete;
         }
+
+        internal static LottieTextPlan Empty()
+        {
+            return new LottieTextPlan(
+                Array.Empty<LottieTextFontPlan>(),
+                Array.Empty<LottieTextLayerPlan>(),
+                Array.Empty<string>(),
+                true);
+        }
     }
 
     [Serializable]

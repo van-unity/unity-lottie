@@ -74,8 +74,10 @@ namespace BabyCheese.Lottie
         [SerializeField] private byte[] bakedIr = Array.Empty<byte>();
         [SerializeField] private byte[] sourceJsonUtf8 = Array.Empty<byte>();
         [SerializeField] private byte[] propertyIr = Array.Empty<byte>();
+        [SerializeField] private LottieTextPlan textPlan = LottieTextPlan.Empty();
 
         public string Id => id;
+        public LottieTextPlan TextPlan => textPlan;
 
         internal ReadOnlySpan<byte> BakedIr => bakedIr;
         internal ReadOnlySpan<byte> SourceJsonUtf8 => sourceJsonUtf8;
@@ -97,11 +99,27 @@ namespace BabyCheese.Lottie
             byte[] importedBakedIr,
             byte[] importedSourceJson,
             byte[] importedPropertyIr)
+            : this(
+                importedId,
+                importedBakedIr,
+                importedSourceJson,
+                importedPropertyIr,
+                LottieTextPlan.Empty())
+        {
+        }
+
+        internal LottieTheme(
+            string importedId,
+            byte[] importedBakedIr,
+            byte[] importedSourceJson,
+            byte[] importedPropertyIr,
+            LottieTextPlan importedTextPlan)
         {
             id = importedId ?? string.Empty;
             bakedIr = importedBakedIr ?? Array.Empty<byte>();
             sourceJsonUtf8 = importedSourceJson ?? Array.Empty<byte>();
             propertyIr = importedPropertyIr ?? Array.Empty<byte>();
+            textPlan = importedTextPlan;
         }
     }
 
@@ -134,6 +152,7 @@ namespace BabyCheese.Lottie
         [SerializeField] private string initialThemeId;
         [SerializeField] private LottieTheme[] themes = Array.Empty<LottieTheme>();
         [SerializeField] private LottieBinding[] bindings = Array.Empty<LottieBinding>();
+        [SerializeField] private LottieTextPlan textPlan = LottieTextPlan.Empty();
 
         [NonSerialized] private LottieGeometryArena geometryArena;
         [NonSerialized] private int geometryArenaLeaseCount;
@@ -162,6 +181,7 @@ namespace BabyCheese.Lottie
         public string InitialThemeId => initialThemeId;
         public ReadOnlySpan<LottieTheme> Themes => themes;
         public ReadOnlySpan<LottieBinding> Bindings => bindings;
+        public LottieTextPlan TextPlan => textPlan;
 
         internal ReadOnlySpan<byte> BakedIr => bakedIr;
         internal ReadOnlySpan<byte> PropertyIr => propertyIr;
@@ -429,6 +449,53 @@ namespace BabyCheese.Lottie
             LottieBinding[] importedBindings,
             byte[] importedPropertyIr)
         {
+            SetImportedData(
+                importedAnimationId,
+                importedName,
+                importedVersion,
+                importedWidth,
+                importedHeight,
+                importedFrameRate,
+                importedInFrame,
+                importedOutFrame,
+                importedRenderPath,
+                importedNativeFeatures,
+                importedFeatureReport,
+                importedDiagnostic,
+                importedBakedIr,
+                importedJson,
+                importedMarkers,
+                importedLayerRoutes,
+                importedInitialThemeId,
+                importedThemes,
+                importedBindings,
+                importedPropertyIr,
+                LottieTextPlan.Empty());
+        }
+
+        internal void SetImportedData(
+            string importedAnimationId,
+            string importedName,
+            string importedVersion,
+            int importedWidth,
+            int importedHeight,
+            float importedFrameRate,
+            float importedInFrame,
+            float importedOutFrame,
+            RenderPath importedRenderPath,
+            LottieFeature importedNativeFeatures,
+            string importedFeatureReport,
+            string importedDiagnostic,
+            byte[] importedBakedIr,
+            byte[] importedJson,
+            LottieMarker[] importedMarkers,
+            LottieLayerRouteInfo[] importedLayerRoutes,
+            string importedInitialThemeId,
+            LottieTheme[] importedThemes,
+            LottieBinding[] importedBindings,
+            byte[] importedPropertyIr,
+            LottieTextPlan importedTextPlan)
+        {
             DisposeGeometryArena();
             animationId = importedAnimationId ?? string.Empty;
             animationName = importedName ?? importedAnimationId ?? name;
@@ -466,11 +533,19 @@ namespace BabyCheese.Lottie
             initialThemeId = importedInitialThemeId ?? string.Empty;
             themes = importedThemes ?? Array.Empty<LottieTheme>();
             bindings = importedBindings ?? Array.Empty<LottieBinding>();
-            bool validThemes = ValidateThemes(themes, initialThemeId, propertyIr);
+            textPlan = importedTextPlan;
+            bool validTextPlan = ValidateTextPlan(textPlan) &&
+                                 textPlan.HasText ==
+                                 ((nativeFeatures & LottieFeature.Text) != LottieFeature.None);
+            bool validThemes = ValidateThemes(
+                themes,
+                initialThemeId,
+                propertyIr,
+                textPlan);
             bool validBindings = ValidateBindings(bindings);
             isValid = width > 0 && height > 0 && frameRate > 0f && outFrame > inFrame &&
                       sourceJsonUtf8.Length > 0 && validBakedIr && validPropertyIr &&
-                      validThemes && validBindings;
+                      validThemes && validBindings && validTextPlan;
         }
 
         public bool HasTheme(string themeId)
@@ -531,14 +606,17 @@ namespace BabyCheese.Lottie
         private static bool ValidateThemes(
             LottieTheme[] importedThemes,
             string importedInitialThemeId,
-            ReadOnlySpan<byte> baselinePropertyIr)
+            ReadOnlySpan<byte> baselinePropertyIr,
+            LottieTextPlan baselineTextPlan)
         {
             for (var index = 0; index < importedThemes.Length; index++)
             {
                 LottieTheme theme = importedThemes[index];
                 if (theme == null || string.IsNullOrEmpty(theme.Id) ||
                     theme.SourceJsonUtf8.Length == 0 ||
-                    !LottieBakedIr.TryReadHeader(theme.BakedIr, out _, out _))
+                    !LottieBakedIr.TryReadHeader(theme.BakedIr, out _, out _) ||
+                    !ValidateTextPlan(theme.TextPlan) ||
+                    !AreTextPlanSchemasCompatible(baselineTextPlan, theme.TextPlan))
                 {
                     return false;
                 }
@@ -569,6 +647,67 @@ namespace BabyCheese.Lottie
                     return true;
             }
             return false;
+        }
+
+        private static bool ValidateTextPlan(LottieTextPlan plan)
+        {
+            if (plan == null || !plan.IsComplete)
+                return false;
+
+            ReadOnlySpan<LottieTextFontPlan> importedFonts = plan.Fonts;
+            for (var index = 0; index < importedFonts.Length; index++)
+            {
+                LottieTextFontPlan font = importedFonts[index];
+                if (font == null || string.IsNullOrEmpty(font.Id) || font.Bytes.Length == 0)
+                    return false;
+                for (var earlier = 0; earlier < index; earlier++)
+                {
+                    if (string.Equals(importedFonts[earlier].Id, font.Id, StringComparison.Ordinal))
+                        return false;
+                }
+            }
+
+            ReadOnlySpan<LottieTextLayerPlan> importedLayers = plan.Layers;
+            if (importedLayers.Length == 0)
+                return importedFonts.Length == 0;
+            for (var index = 0; index < importedLayers.Length; index++)
+            {
+                LottieTextLayerPlan layer = importedLayers[index];
+                if (layer == null || layer.SupportsDynamicText || layer.Documents.Length == 0)
+                    return false;
+                for (var earlier = 0; earlier < index; earlier++)
+                {
+                    LottieTextLayerPlan previous = importedLayers[earlier];
+                    if (previous.CompositionSlot == layer.CompositionSlot &&
+                        previous.SourceArraySlot == layer.SourceArraySlot)
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        private static bool AreTextPlanSchemasCompatible(
+            LottieTextPlan baseline,
+            LottieTextPlan candidate)
+        {
+            if (baseline == null || candidate == null)
+                return false;
+            ReadOnlySpan<LottieTextLayerPlan> baselineLayers = baseline.Layers;
+            ReadOnlySpan<LottieTextLayerPlan> candidateLayers = candidate.Layers;
+            if (baselineLayers.Length != candidateLayers.Length)
+                return false;
+            for (var index = 0; index < baselineLayers.Length; index++)
+            {
+                if (baselineLayers[index].CompositionSlot != candidateLayers[index].CompositionSlot ||
+                    baselineLayers[index].SourceArraySlot != candidateLayers[index].SourceArraySlot ||
+                    baselineLayers[index].LayerIndex != candidateLayers[index].LayerIndex)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private static bool ValidateBindings(LottieBinding[] importedBindings)
