@@ -63,6 +63,24 @@ build_all_libraries "$PLATFORM_BUILD_ROOT" "$CROSS_FILE" static false
 copy_artifact "$PREFIX/lib/libfreetype.a" "$OUTPUT_ROOT/libfreetype.a" 644
 copy_artifact "$PREFIX/lib/libharfbuzz.a" "$OUTPUT_ROOT/libharfbuzz.a" 644
 copy_artifact "$PREFIX/lib/libharfbuzz-subset.a" "$OUTPUT_ROOT/libharfbuzz-subset.a" 644
+copy_artifact "$PREFIX/lib/libSheenBidi.a" "$OUTPUT_ROOT/libsheenbidi.a" 644
 copy_artifact "$PREFIX/lib/libthorvg-1.a" "$OUTPUT_ROOT/libthorvg.a" 644
+
+# Unity imports one WebGL archive per enabled plugin. Fold the text ABI and its exact
+# implementation dependencies into one archive so the generated __Internal calls cannot be
+# discarded because a separately shipped dependency archive is disabled in the PluginImporter.
+readonly TEXT_AGGREGATE="$PLATFORM_BUILD_ROOT/libbabycheese-lottie-text.a"
+rm -f -- "$TEXT_AGGREGATE"
+"$EMAR_BIN" -M <<EOF
+CREATE $TEXT_AGGREGATE
+ADDLIB $PREFIX/lib/libbabycheese-lottie-text.a
+ADDLIB $PREFIX/lib/libSheenBidi.a
+ADDLIB $PREFIX/lib/libharfbuzz-subset.a
+ADDLIB $PREFIX/lib/libharfbuzz.a
+ADDLIB $PREFIX/lib/libfreetype.a
+SAVE
+END
+EOF
+copy_artifact "$TEXT_AGGREGATE" "$OUTPUT_ROOT/libbabycheese-lottie-text.a" 644
 
 log "WebGL static libraries were written to $OUTPUT_ROOT"

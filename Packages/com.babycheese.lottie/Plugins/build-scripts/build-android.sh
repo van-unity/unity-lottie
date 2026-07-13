@@ -53,7 +53,7 @@ rewrite_needed_family() {
 
   while IFS= read -r needed; do
     case "$needed" in
-      "$dependency_stem".so.*)
+      "$dependency_stem".so|"$dependency_stem".so.*)
         "$PATCHELF_BIN" --replace-needed "$needed" "$replacement" "$library"
         ;;
     esac
@@ -65,8 +65,8 @@ normalize_android_library() {
   local soname="$2"
 
   "$PATCHELF_BIN" --set-soname "$soname" "$library"
-  if "$PATCHELF_BIN" --print-needed "$library" | grep -Eq '^lib(freetype|harfbuzz)(-subset)?[.]so[.]'; then
-    die "$library still references a versioned project library after ELF normalization"
+  if "$PATCHELF_BIN" --print-needed "$library" | grep -Eq '^lib(freetype|harfbuzz)(-subset)?[.]so[.]|^libSheenBidi[.]so($|[.])'; then
+    die "$library still references a versioned or non-packaged project library after ELF normalization"
   fi
 }
 
@@ -112,24 +112,34 @@ EOF
   build_all_libraries "$variant_root" "$cross_file" shared true
 
   find "$output_directory" -maxdepth 1 -type f \
-    \( -name 'libfreetype.so.*' -o -name 'libharfbuzz.so.*' -o -name 'libharfbuzz-subset.so.*' -o -name 'libthorvg-1.so.*' \) \
+    \( -name 'libfreetype.so.*' -o -name 'libharfbuzz.so.*' -o -name 'libharfbuzz-subset.so.*' -o -name 'libSheenBidi.so.*' -o -name 'libbabycheese-lottie-text.so.*' -o -name 'libthorvg-1.so.*' \) \
     ! -name '*.meta' \
     -delete
   copy_artifact "$prefix/lib/libfreetype.so" "$output_directory/libfreetype.so" 755
   copy_artifact "$prefix/lib/libharfbuzz.so" "$output_directory/libharfbuzz.so" 755
   copy_artifact "$prefix/lib/libharfbuzz-subset.so" "$output_directory/libharfbuzz-subset.so" 755
+  copy_artifact "$prefix/lib/libSheenBidi.so" "$output_directory/libsheenbidi.so" 755
+  copy_artifact "$prefix/lib/libbabycheese-lottie-text.so" "$output_directory/libbabycheese-lottie-text.so" 755
   copy_artifact "$prefix/lib/libthorvg-1.so" "$output_directory/libthorvg.so" 755
 
   rewrite_needed_family "$output_directory/libharfbuzz.so" libfreetype libfreetype.so
   rewrite_needed_family "$output_directory/libharfbuzz-subset.so" libfreetype libfreetype.so
   rewrite_needed_family "$output_directory/libharfbuzz-subset.so" libharfbuzz libharfbuzz.so
+  rewrite_needed_family "$output_directory/libbabycheese-lottie-text.so" libfreetype libfreetype.so
+  rewrite_needed_family "$output_directory/libbabycheese-lottie-text.so" libharfbuzz libharfbuzz.so
+  rewrite_needed_family "$output_directory/libbabycheese-lottie-text.so" libharfbuzz-subset libharfbuzz-subset.so
+  rewrite_needed_family "$output_directory/libbabycheese-lottie-text.so" libSheenBidi libsheenbidi.so
   normalize_android_library "$output_directory/libfreetype.so" libfreetype.so
   normalize_android_library "$output_directory/libharfbuzz.so" libharfbuzz.so
   normalize_android_library "$output_directory/libharfbuzz-subset.so" libharfbuzz-subset.so
+  normalize_android_library "$output_directory/libsheenbidi.so" libsheenbidi.so
+  normalize_android_library "$output_directory/libbabycheese-lottie-text.so" libbabycheese-lottie-text.so
   normalize_android_library "$output_directory/libthorvg.so" libthorvg.so
   "$LLVM_STRIP" --strip-unneeded "$output_directory/libfreetype.so"
   "$LLVM_STRIP" --strip-unneeded "$output_directory/libharfbuzz.so"
   "$LLVM_STRIP" --strip-unneeded "$output_directory/libharfbuzz-subset.so"
+  "$LLVM_STRIP" --strip-unneeded "$output_directory/libsheenbidi.so"
+  "$LLVM_STRIP" --strip-unneeded "$output_directory/libbabycheese-lottie-text.so"
   "$LLVM_STRIP" --strip-unneeded "$output_directory/libthorvg.so"
 }
 

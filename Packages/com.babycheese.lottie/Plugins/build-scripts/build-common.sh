@@ -40,6 +40,13 @@ readonly FREETYPE_COMMIT="0a0221a1347e2f1e07c395263540026e9a0aa7c7"
 readonly FREETYPE_REPOSITORY="https://gitlab.freedesktop.org/freetype/freetype.git"
 readonly FREETYPE_SOURCE="$SOURCES_ROOT/freetype"
 
+readonly SHEENBIDI_VERSION="3.0.0"
+readonly SHEENBIDI_REF="v3.0.0"
+readonly SHEENBIDI_COMMIT="cfe430e7375a7845b679adae9d51dac6deaa8858"
+readonly SHEENBIDI_REPOSITORY="https://github.com/Tehreer/SheenBidi.git"
+readonly SHEENBIDI_SOURCE="$SOURCES_ROOT/sheenbidi"
+readonly TEXT_NATIVE_SOURCE="$BUILD_SCRIPTS_ROOT/text-native~"
+
 die() {
   printf 'error: %s\n' "$*" >&2
   exit 1
@@ -179,6 +186,7 @@ assert_all_sources() {
   assert_pinned_source "ThorVG" "$THORVG_SOURCE" "$THORVG_COMMIT"
   assert_pinned_source "HarfBuzz" "$HARFBUZZ_SOURCE" "$HARFBUZZ_COMMIT"
   assert_pinned_source "FreeType" "$FREETYPE_SOURCE" "$FREETYPE_COMMIT"
+  assert_pinned_source "SheenBidi" "$SHEENBIDI_SOURCE" "$SHEENBIDI_COMMIT"
 }
 
 prepare_static_thorvg_source() {
@@ -320,6 +328,30 @@ build_harfbuzz() {
   "$MESON_BIN" install -C "$build_directory"
 }
 
+build_sheenbidi() {
+  local build_directory="$1"
+  local prefix="$2"
+  local cross_file="$3"
+  local library_type="$4"
+
+  reset_build_directory "$build_directory"
+  log "Configuring SheenBidi $SHEENBIDI_VERSION ($library_type)"
+  "$MESON_BIN" setup "$build_directory" "$SHEENBIDI_SOURCE" \
+    --cross-file "$cross_file" \
+    --prefix "$prefix" \
+    --libdir lib \
+    --buildtype release \
+    --strip \
+    --wrap-mode nodownload \
+    -Db_ndebug=true \
+    -Ddefault_library="$library_type" \
+    -Dgenerator=disabled \
+    -Dtext_api=disabled \
+    -Dunity_mode=enabled
+  "$NINJA_BIN" -C "$build_directory"
+  "$MESON_BIN" install -C "$build_directory"
+}
+
 build_thorvg() {
   local build_directory="$1"
   local prefix="$2"
@@ -356,6 +388,31 @@ build_thorvg() {
   "$MESON_BIN" install -C "$build_directory"
 }
 
+build_text_native() {
+  local build_directory="$1"
+  local prefix="$2"
+  local cross_file="$3"
+  local library_type="$4"
+  local pkg_config_directories="$prefix/lib/pkgconfig:$prefix/share/pkgconfig"
+
+  reset_build_directory "$build_directory"
+  log "Configuring BabyCheese text ABI ($library_type)"
+  PKG_CONFIG="$PKG_CONFIG_BIN" \
+  PKG_CONFIG_PATH="$pkg_config_directories" \
+  PKG_CONFIG_LIBDIR="$pkg_config_directories" \
+  "$MESON_BIN" setup "$build_directory" "$TEXT_NATIVE_SOURCE" \
+    --cross-file "$cross_file" \
+    --prefix "$prefix" \
+    --libdir lib \
+    --buildtype release \
+    --strip \
+    --wrap-mode nodownload \
+    -Db_ndebug=true \
+    -Ddefault_library="$library_type"
+  "$NINJA_BIN" -C "$build_directory"
+  "$MESON_BIN" install -C "$build_directory"
+}
+
 build_all_libraries() {
   local variant_root="$1"
   local cross_file="$2"
@@ -366,6 +423,8 @@ build_all_libraries() {
   mkdir -p -- "$prefix"
   build_freetype "$variant_root/freetype" "$prefix" "$cross_file" "$library_type"
   build_harfbuzz "$variant_root/harfbuzz" "$prefix" "$cross_file" "$library_type"
+  build_sheenbidi "$variant_root/sheenbidi" "$prefix" "$cross_file" "$library_type"
+  build_text_native "$variant_root/text-native" "$prefix" "$cross_file" "$library_type"
   build_thorvg "$variant_root/thorvg" "$prefix" "$cross_file" "$library_type" "$thread_support"
 }
 

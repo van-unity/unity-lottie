@@ -11,5 +11,6 @@ resolve_git_tool
 fetch_repository "ThorVG" "$THORVG_REPOSITORY" "$THORVG_REF" "$THORVG_COMMIT" "$THORVG_SOURCE"
 fetch_repository "HarfBuzz" "$HARFBUZZ_REPOSITORY" "$HARFBUZZ_REF" "$HARFBUZZ_COMMIT" "$HARFBUZZ_SOURCE"
 fetch_repository "FreeType" "$FREETYPE_REPOSITORY" "$FREETYPE_REF" "$FREETYPE_COMMIT" "$FREETYPE_SOURCE"
+fetch_repository "SheenBidi" "$SHEENBIDI_REPOSITORY" "$SHEENBIDI_REF" "$SHEENBIDI_COMMIT" "$SHEENBIDI_SOURCE"
 
 log "Pinned sources are ready under $SOURCES_ROOT"

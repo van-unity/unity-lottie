@@ -106,16 +106,24 @@ write_cross_file x86_64 x86_64
 make_universal libfreetype.dylib lib/libfreetype.dylib
 make_universal libharfbuzz.dylib lib/libharfbuzz.dylib
 make_universal libharfbuzz-subset.dylib lib/libharfbuzz-subset.dylib
+make_universal libsheenbidi.dylib lib/libSheenBidi.dylib
+make_universal libbabycheese-lottie-text.dylib lib/libbabycheese-lottie-text.dylib
 make_universal libthorvg.dylib lib/libthorvg-1.dylib
 
 rewrite_dependency "$OUTPUT_ROOT/libharfbuzz.dylib" libfreetype @loader_path/libfreetype.dylib
 rewrite_dependency "$OUTPUT_ROOT/libharfbuzz-subset.dylib" libfreetype @loader_path/libfreetype.dylib
 rewrite_dependency "$OUTPUT_ROOT/libharfbuzz-subset.dylib" libharfbuzz @loader_path/libharfbuzz.dylib
+rewrite_dependency "$OUTPUT_ROOT/libbabycheese-lottie-text.dylib" libfreetype @loader_path/libfreetype.dylib
+rewrite_dependency "$OUTPUT_ROOT/libbabycheese-lottie-text.dylib" libharfbuzz @loader_path/libharfbuzz.dylib
+rewrite_dependency "$OUTPUT_ROOT/libbabycheese-lottie-text.dylib" libharfbuzz-subset @loader_path/libharfbuzz-subset.dylib
+rewrite_dependency "$OUTPUT_ROOT/libbabycheese-lottie-text.dylib" libSheenBidi @loader_path/libsheenbidi.dylib
 
 for library in \
   "$OUTPUT_ROOT/libfreetype.dylib" \
   "$OUTPUT_ROOT/libharfbuzz.dylib" \
   "$OUTPUT_ROOT/libharfbuzz-subset.dylib" \
+  "$OUTPUT_ROOT/libsheenbidi.dylib" \
+  "$OUTPUT_ROOT/libbabycheese-lottie-text.dylib" \
   "$OUTPUT_ROOT/libthorvg.dylib"; do
   "$CODESIGN_BIN" --force --sign - --timestamp=none "$library"
 done

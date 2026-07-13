@@ -79,14 +79,18 @@ create_aggregate_archive() {
   local freetype="$prefix/lib/libfreetype.a"
   local harfbuzz="$prefix/lib/libharfbuzz.a"
   local harfbuzz_subset="$prefix/lib/libharfbuzz-subset.a"
+  local sheenbidi="$prefix/lib/libSheenBidi.a"
+  local text_native="$prefix/lib/libbabycheese-lottie-text.a"
   local thorvg="$prefix/lib/libthorvg-1.a"
 
   require_artifact "$freetype"
   require_artifact "$harfbuzz"
   require_artifact "$harfbuzz_subset"
+  require_artifact "$sheenbidi"
+  require_artifact "$text_native"
   require_artifact "$thorvg"
   mkdir -p -- "$(dirname -- "$output")"
-  "$LIBTOOL_BIN" -static -o "$output" "$thorvg" "$harfbuzz_subset" "$harfbuzz" "$freetype"
+  "$LIBTOOL_BIN" -static -o "$output" "$thorvg" "$text_native" "$harfbuzz_subset" "$harfbuzz" "$freetype" "$sheenbidi"
 }
 
 create_xcframework() {

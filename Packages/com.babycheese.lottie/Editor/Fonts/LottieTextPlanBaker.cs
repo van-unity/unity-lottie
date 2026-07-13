@@ -1,0 +1,1248 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using Newtonsoft.Json.Linq;
+using UnityEngine;
+
+namespace BabyCheese.Lottie.Editor
+{
+    internal readonly struct LottieTextBakeResult
+    {
+        internal LottieTextPlan Plan { get; }
+        internal JObject RenderRoot { get; }
+        internal bool RequiresDedicatedRuntimeText { get; }
+
+        internal LottieTextBakeResult(
+            LottieTextPlan plan,
+            JObject renderRoot,
+            bool requiresDedicatedRuntimeText)
+        {
+            Plan = plan;
+            RenderRoot = renderRoot;
+            RequiresDedicatedRuntimeText = requiresDedicatedRuntimeText;
+        }
+    }
+
+    /// <summary>
+    /// Resolves and validates fonts, shapes every text-document keyframe, subsets static fonts,
+    /// and rewrites static documents into ThorVG local glyphs. The returned root is an owned clone.
+    /// </summary>
+    internal static class LottieTextPlanBaker
+    {
+        private const int DefaultPixelSize = 100;
+
+        internal static LottieTextBakeResult Bake(
+            string animationId,
+            JObject sourceRoot,
+            IReadOnlyList<LottieContainerResource> embeddedFonts,
+            LottieFontMapAsset fontMap = null)
+        {
+            if (sourceRoot == null)
+                throw new ArgumentNullException(nameof(sourceRoot));
+            embeddedFonts ??= Array.Empty<LottieContainerResource>();
+            string resolvedAnimationId = animationId ?? string.Empty;
+            var renderRoot = (JObject)sourceRoot.DeepClone();
+            List<LayerSource> textLayers = FindTextLayers(renderRoot);
+            if (textLayers.Count == 0)
+            {
+                return new LottieTextBakeResult(
+                    new LottieTextPlan(
+                        Array.Empty<LottieTextFontPlan>(),
+                        Array.Empty<LottieTextLayerPlan>(),
+                        Array.Empty<string>(),
+                        true),
+                    renderRoot,
+                    false);
+            }
+
+            var diagnostics = new List<string>();
+            var complete = true;
+            var requiresDedicatedRuntime = false;
+            List<FontRequest> requests = ParseFontRequests(renderRoot, diagnostics, ref complete);
+            var resolvedFonts = new List<ResolvedFont>();
+            var resolvedById = new Dictionary<string, ResolvedFont>(StringComparer.Ordinal);
+            var bundled = new List<ResolvedFont>();
+            try
+            {
+                for (var index = 0; index < requests.Count; index++)
+                {
+                    FontRequest request = requests[index];
+                    if (!TryResolveRequest(
+                            resolvedAnimationId,
+                            request,
+                            embeddedFonts,
+                            fontMap,
+                            out byte[] bytes,
+                            out int faceIndex,
+                            out string sourceReference,
+                            out LottieFontSource source,
+                            out string resolutionDiagnostic))
+                    {
+                        if (!string.IsNullOrEmpty(resolutionDiagnostic))
+                        {
+                            diagnostics.Add(
+                                $"Font '{request.Id}' mapping was not usable: " +
+                                resolutionDiagnostic);
+                        }
+                        diagnostics.Add(
+                            $"Font '{request.Id}' ({request.Family} {request.Style}) is not " +
+                            "embedded or developer-mapped; bundled Noto fallback will be used. " +
+                            "Assign it in a Lottie Font Map to preserve the authored typeface.");
+                        continue;
+                    }
+                    if (!TryCreateResolved(
+                            request.Id,
+                            request.Family,
+                            request.Style,
+                            sourceReference,
+                            source,
+                            bytes,
+                            faceIndex,
+                            out ResolvedFont resolved,
+                            out string nativeDiagnostic))
+                    {
+                        diagnostics.Add(
+                            $"Font '{request.Id}' from '{sourceReference}' is invalid: " +
+                            $"{nativeDiagnostic} Bundled Noto fallback will be used.");
+                        continue;
+                    }
+                    if (resolvedById.ContainsKey(resolved.Id))
+                    {
+                        resolved.Dispose();
+                        diagnostics.Add(
+                            $"Duplicate Lottie font id '{resolved.Id}' was ignored after its " +
+                            "first declaration.");
+                        continue;
+                    }
+                    resolvedFonts.Add(resolved);
+                    resolvedById.Add(resolved.Id, resolved);
+                }
+
+                IReadOnlyList<LottieBundledFont> bundledDefinitions;
+                try
+                {
+                    bundledDefinitions = LottieBundledNotoCatalog.Load();
+                }
+                catch (Exception exception) when (
+                    exception is InvalidDataException ||
+                    exception is DirectoryNotFoundException)
+                {
+                    diagnostics.Add(exception.Message);
+                    complete = false;
+                    return Finish(
+                        renderRoot,
+                        Array.Empty<LottieTextLayerPlan>(),
+                        diagnostics,
+                        complete,
+                        true);
+                }
+                for (var index = 0; index < bundledDefinitions.Count; index++)
+                {
+                    LottieBundledFont definition = bundledDefinitions[index];
+                    if (!TryCreateResolved(
+                            definition.Id,
+                            definition.Family,
+                            definition.Style,
+                            definition.SourceReference,
+                            LottieFontSource.BundledNoto,
+                            definition.Bytes,
+                            0,
+                            out ResolvedFont resolved,
+                            out string nativeDiagnostic))
+                    {
+                        diagnostics.Add(
+                            $"Bundled fallback '{definition.Family}' could not be loaded: " +
+                            nativeDiagnostic);
+                        complete = false;
+                        continue;
+                    }
+                    resolvedFonts.Add(resolved);
+                    resolvedById.Add(resolved.Id, resolved);
+                    bundled.Add(resolved);
+                }
+                if (bundled.Count == 0)
+                {
+                    diagnostics.Add("No bundled Noto fallback font could be loaded.");
+                    complete = false;
+                }
+
+                var usage = new Dictionary<ResolvedFont, FontUsage>();
+                var layerPlans = new List<LottieTextLayerPlan>();
+                var syntheticCharacters = renderRoot["chars"] as JArray ?? new JArray();
+                if (renderRoot["chars"] == null)
+                    renderRoot["chars"] = syntheticCharacters;
+                JObject fontsObject = renderRoot["fonts"] as JObject;
+                if (fontsObject == null)
+                {
+                    fontsObject = new JObject();
+                    renderRoot["fonts"] = fontsObject;
+                }
+                JArray renderFontList = fontsObject["list"] as JArray;
+                if (renderFontList == null)
+                {
+                    renderFontList = new JArray();
+                    fontsObject["list"] = renderFontList;
+                }
+
+                for (var layerNumber = 0; layerNumber < textLayers.Count; layerNumber++)
+                {
+                    LayerSource layer = textLayers[layerNumber];
+                    string layerName = ReadString(layer.Json["nm"]);
+                    int layerIndex = ReadInt(layer.Json["ind"], -1);
+                    string dynamicKey = string.Empty;
+                    bool dynamic = fontMap != null && fontMap.TryGetDynamicKey(
+                        layerName,
+                        layerIndex,
+                        out dynamicKey);
+
+                    List<DocumentSource> documents = ParseDocuments(
+                        layer,
+                        diagnostics,
+                        ref complete);
+                    LottieTextAnimatorPlan[] animators = ParseAnimators(
+                        layer.Json["t"]?["a"],
+                        diagnostics,
+                        layerName);
+                    var bakedDocuments = new List<BakedDocument>(documents.Count);
+                    for (var documentIndex = 0; documentIndex < documents.Count; documentIndex++)
+                    {
+                        DocumentSource document = documents[documentIndex];
+                        ResolvedFont primary = ResolvePrimary(
+                            document.FontId,
+                            requests,
+                            resolvedById,
+                            bundled);
+                        List<ResolvedFont> chain = BuildFallbackChain(primary, bundled);
+                        if (chain.Count == 0)
+                        {
+                            diagnostics.Add(
+                                $"Text layer '{layerName}' frame {document.Frame.ToString(CultureInfo.InvariantCulture)} " +
+                                "has no usable font fallback chain.");
+                            complete = false;
+                            bakedDocuments.Add(new BakedDocument(
+                                document,
+                                document.ToPlan(Array.Empty<LottieTextBakedRun>()),
+                                Array.Empty<ShapedRun>()));
+                            continue;
+                        }
+
+                        var nativeChain = new LottieNativeFont[chain.Count];
+                        for (var index = 0; index < chain.Count; index++)
+                            nativeChain[index] = chain[index].Native;
+                        int pixelSize = Mathf.Clamp(
+                            Mathf.RoundToInt(document.FontSize),
+                            1,
+                            16384);
+                        if (!LottieTextLayout.TryShapeWithFallback(
+                                document.Text,
+                                pixelSize,
+                                LottieTextDirection.Auto,
+                                document.Language,
+                                nativeChain,
+                                out LottieShapedRun[] runs,
+                                out string shapingDiagnostic))
+                        {
+                            diagnostics.Add(
+                                $"Text layer '{layerName}' frame {document.Frame.ToString(CultureInfo.InvariantCulture)} " +
+                                $"could not be shaped: {shapingDiagnostic}");
+                            complete = false;
+                            bakedDocuments.Add(new BakedDocument(
+                                document,
+                                document.ToPlan(Array.Empty<LottieTextBakedRun>()),
+                                Array.Empty<ShapedRun>()));
+                            continue;
+                        }
+
+                        var shaped = new ShapedRun[runs.Length];
+                        var planRuns = new LottieTextBakedRun[runs.Length];
+                        for (var runIndex = 0; runIndex < runs.Length; runIndex++)
+                        {
+                            ResolvedFont runFont = chain[runs[runIndex].FontIndex];
+                            shaped[runIndex] = new ShapedRun(runFont, runs[runIndex]);
+                            planRuns[runIndex] = new LottieTextBakedRun(runFont.Id, runs[runIndex]);
+                            FontUsage runUsage = GetUsage(usage, runFont);
+                            AddRunUsage(document.Text, runs[runIndex], runUsage);
+                        }
+                        if (dynamic)
+                        {
+                            for (var chainIndex = 0; chainIndex < chain.Count; chainIndex++)
+                                GetUsage(usage, chain[chainIndex]).Dynamic = true;
+                        }
+                        bakedDocuments.Add(new BakedDocument(
+                            document,
+                            document.ToPlan(planRuns),
+                            shaped));
+                    }
+
+                    if (dynamic)
+                    {
+                        requiresDedicatedRuntime = true;
+                        diagnostics.Add(
+                            $"Text layer '{layerName}' is dynamic under key '{dynamicKey}'. It " +
+                            "retains full fallback fonts and requires the dedicated HarfBuzz text " +
+                            "path at runtime; ThorVG's raw SFNT path is not complex-script safe.");
+                    }
+                    else if (!LottieSyntheticGlyphWriter.TryRewrite(
+                                 layer,
+                                 bakedDocuments,
+                                 renderFontList,
+                                 syntheticCharacters,
+                                 out string rewriteDiagnostic))
+                    {
+                        requiresDedicatedRuntime = true;
+                        diagnostics.Add(
+                            $"Static text layer '{layerName}' could not be rewritten for ThorVG " +
+                            $"local-glyph parity: {rewriteDiagnostic} The dedicated HarfBuzz text " +
+                            "path is required.");
+                    }
+
+                    var documentPlans = new LottieTextDocumentKeyframe[bakedDocuments.Count];
+                    for (var index = 0; index < bakedDocuments.Count; index++)
+                        documentPlans[index] = bakedDocuments[index].Plan;
+                    layerPlans.Add(new LottieTextLayerPlan(
+                        layer.CompositionSlot,
+                        layer.SourceArraySlot,
+                        layerIndex,
+                        layerName,
+                        dynamicKey,
+                        dynamic,
+                        documentPlans,
+                        animators));
+                }
+
+                PruneUnusedRenderFonts(renderRoot, renderFontList, syntheticCharacters);
+
+                LottieTextFontPlan[] fontPlans = BakeFontPlans(
+                    resolvedFonts,
+                    usage,
+                    diagnostics);
+                return new LottieTextBakeResult(
+                    new LottieTextPlan(
+                        fontPlans,
+                        layerPlans.ToArray(),
+                        diagnostics.ToArray(),
+                        complete),
+                    renderRoot,
+                    requiresDedicatedRuntime);
+            }
+            finally
+            {
+                for (var index = 0; index < resolvedFonts.Count; index++)
+                    resolvedFonts[index].Dispose();
+            }
+        }
+
+        private static LottieTextBakeResult Finish(
+            JObject renderRoot,
+            LottieTextLayerPlan[] layers,
+            List<string> diagnostics,
+            bool complete,
+            bool requiresDedicated)
+        {
+            return new LottieTextBakeResult(
+                new LottieTextPlan(
+                    Array.Empty<LottieTextFontPlan>(),
+                    layers,
+                    diagnostics.ToArray(),
+                    complete),
+                renderRoot,
+                requiresDedicated);
+        }
+
+        private static bool TryResolveRequest(
+            string animationId,
+            FontRequest request,
+            IReadOnlyList<LottieContainerResource> resources,
+            LottieFontMapAsset fontMap,
+            out byte[] bytes,
+            out int faceIndex,
+            out string sourceReference,
+            out LottieFontSource source,
+            out string diagnostic)
+        {
+            bytes = Array.Empty<byte>();
+            faceIndex = request.FaceIndex;
+            sourceReference = string.Empty;
+            source = LottieFontSource.Unresolved;
+            diagnostic = string.Empty;
+            if (!string.IsNullOrEmpty(request.InlineData))
+            {
+                if (!TryDecodeDataUri(request.InlineData, out bytes, out diagnostic))
+                    return false;
+                sourceReference = "embedded:data-uri";
+                source = LottieFontSource.Embedded;
+                return true;
+            }
+
+            int bestScore = -1;
+            var bestIndex = -1;
+            for (var index = 0; index < resources.Count; index++)
+            {
+                LottieContainerResource resource = resources[index];
+                if (!AppliesTo(resource, animationId))
+                    continue;
+                int score = ResourceMatchScore(resource, request);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestIndex = index;
+                }
+            }
+            if (bestIndex >= 0 && bestScore > 0)
+            {
+                LottieContainerResource resource = resources[bestIndex];
+                bytes = resource.Bytes;
+                sourceReference = $"dotlottie:{resource.Path}";
+                source = LottieFontSource.Embedded;
+                return true;
+            }
+
+            if (fontMap != null)
+            {
+                if (fontMap.TryResolve(
+                        request.Id,
+                        request.Family,
+                        request.Style,
+                        out LottieMappedFont mapped,
+                        out diagnostic))
+                {
+                    bytes = mapped.Bytes;
+                    faceIndex = mapped.FaceIndex;
+                    sourceReference = mapped.SourceReference;
+                    source = mapped.Source;
+                    return true;
+                }
+                if (!string.IsNullOrEmpty(diagnostic))
+                    return false;
+            }
+            return false;
+        }
+
+        private static bool TryCreateResolved(
+            string id,
+            string family,
+            string style,
+            string sourceReference,
+            LottieFontSource source,
+            byte[] bytes,
+            int faceIndex,
+            out ResolvedFont resolved,
+            out string diagnostic)
+        {
+            resolved = null;
+            if (!LottieNativeFont.TryCreate(bytes, faceIndex, out LottieNativeFont native, out diagnostic))
+                return false;
+            resolved = new ResolvedFont(
+                id,
+                family,
+                style,
+                sourceReference,
+                source,
+                bytes,
+                faceIndex,
+                native);
+            return true;
+        }
+
+        private static List<FontRequest> ParseFontRequests(
+            JObject root,
+            List<string> diagnostics,
+            ref bool complete)
+        {
+            var result = new List<FontRequest>();
+            if (root["fonts"]?["list"] is not JArray list)
+                return result;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var index = 0; index < list.Count; index++)
+            {
+                if (list[index] is not JObject font)
+                {
+                    diagnostics.Add($"Font declaration {index} must be an object.");
+                    complete = false;
+                    continue;
+                }
+                string id = ReadString(font["fName"]);
+                string family = ReadString(font["fFamily"]);
+                string style = ReadString(font["fStyle"]);
+                if (string.IsNullOrWhiteSpace(id))
+                    id = !string.IsNullOrWhiteSpace(family) ? family : $"font-{index}";
+                if (!seen.Add(id))
+                {
+                    diagnostics.Add($"Duplicate Lottie font id '{id}' was ignored.");
+                    continue;
+                }
+                string path = ReadString(font["fPath"]);
+                string inline = path.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                    ? path
+                    : ReadString(font["fData"] ?? font["data"]);
+                result.Add(new FontRequest(
+                    id,
+                    family,
+                    style,
+                    path,
+                    inline,
+                    Math.Max(0, ReadInt(font["faceIndex"], 0))));
+            }
+            return result;
+        }
+
+        private static List<LayerSource> FindTextLayers(JObject root)
+        {
+            var result = new List<LayerSource>();
+            AddTextLayers(root["layers"] as JArray, 0, result);
+            if (root["assets"] is JArray assets)
+            {
+                var compositionSlot = 1;
+                for (var index = 0; index < assets.Count; index++)
+                {
+                    if (assets[index] is JObject asset && asset["layers"] is JArray layers)
+                        AddTextLayers(layers, compositionSlot++, result);
+                }
+            }
+            return result;
+        }
+
+        private static void PruneUnusedRenderFonts(
+            JObject root,
+            JArray fontList,
+            JArray characters)
+        {
+            var usedNames = new HashSet<string>(StringComparer.Ordinal);
+            List<LayerSource> layers = FindTextLayers(root);
+            for (var layerIndex = 0; layerIndex < layers.Count; layerIndex++)
+            {
+                JToken keys = layers[layerIndex].Json["t"]?["d"]?["k"];
+                if (keys is JArray keyframes)
+                {
+                    for (var index = 0; index < keyframes.Count; index++)
+                    {
+                        if (keyframes[index] is JObject key && key["s"] is JObject document)
+                            usedNames.Add(ReadString(document["f"]));
+                    }
+                }
+                else if (keys is JObject staticKey)
+                {
+                    JObject document = staticKey["s"] as JObject ?? staticKey;
+                    usedNames.Add(ReadString(document["f"]));
+                }
+            }
+
+            var usedFaces = new HashSet<string>(StringComparer.Ordinal);
+            for (var index = fontList.Count - 1; index >= 0; index--)
+            {
+                if (fontList[index] is not JObject font)
+                {
+                    fontList.RemoveAt(index);
+                    continue;
+                }
+                string name = ReadString(font["fName"]);
+                if (!usedNames.Contains(name))
+                {
+                    fontList.RemoveAt(index);
+                    continue;
+                }
+                usedFaces.Add(
+                    ReadString(font["fFamily"]) + "\n" + ReadString(font["fStyle"]));
+            }
+            for (var index = characters.Count - 1; index >= 0; index--)
+            {
+                if (characters[index] is not JObject glyph ||
+                    !usedFaces.Contains(
+                        ReadString(glyph["fFamily"]) + "\n" + ReadString(glyph["style"])))
+                {
+                    characters.RemoveAt(index);
+                }
+            }
+        }
+
+        private static void AddTextLayers(
+            JArray layers,
+            int compositionSlot,
+            List<LayerSource> result)
+        {
+            if (layers == null)
+                return;
+            for (var index = 0; index < layers.Count; index++)
+            {
+                if (layers[index] is JObject layer && ReadInt(layer["ty"], -1) == 5)
+                    result.Add(new LayerSource(compositionSlot, index, layer));
+            }
+        }
+
+        private static List<DocumentSource> ParseDocuments(
+            LayerSource layer,
+            List<string> diagnostics,
+            ref bool complete)
+        {
+            var result = new List<DocumentSource>();
+            JToken keys = layer.Json["t"]?["d"]?["k"];
+            if (keys is JArray keyframes)
+            {
+                for (var index = 0; index < keyframes.Count; index++)
+                {
+                    if (keyframes[index] is not JObject keyframe)
+                    {
+                        diagnostics.Add(
+                            $"Text layer '{ReadString(layer.Json["nm"])}' document keyframe " +
+                            $"{index} must be an object.");
+                        complete = false;
+                        continue;
+                    }
+                    JObject document = keyframe["s"] as JObject;
+                    if (document == null && keyframe["t"]?.Type == JTokenType.String)
+                        document = keyframe;
+                    if (document == null)
+                    {
+                        diagnostics.Add(
+                            $"Text layer '{ReadString(layer.Json["nm"])}' document keyframe " +
+                            $"{index} has no document object 's'.");
+                        complete = false;
+                        continue;
+                    }
+                    result.Add(ParseDocument(
+                        ReadFloat(keyframe["t"], 0f),
+                        document));
+                }
+            }
+            else if (keys is JObject staticKey)
+            {
+                JObject document = staticKey["s"] as JObject ?? staticKey;
+                result.Add(ParseDocument(0f, document));
+            }
+            else
+            {
+                diagnostics.Add(
+                    $"Text layer '{ReadString(layer.Json["nm"])}' has no supported text-document keys.");
+                complete = false;
+            }
+            result.Sort((left, right) => left.Frame.CompareTo(right.Frame));
+            return result;
+        }
+
+        private static DocumentSource ParseDocument(float frame, JObject document)
+        {
+            float size = Math.Max(0.01f, ReadFloat(document["s"], DefaultPixelSize));
+            return new DocumentSource(
+                frame,
+                ReadString(document["t"]),
+                ReadString(document["f"]),
+                size,
+                ReadFloat(document["lh"], size * 1.2f),
+                ReadFloat(document["tr"], 0f),
+                ReadFloat(document["ls"], 0f),
+                ParseJustification(ReadInt(document["j"], 0)),
+                ReadColor(document["fc"], Color.black),
+                ReadColor(document["sc"], Color.clear),
+                ReadFloat(document["sw"], 0f),
+                ReadBool(document["of"], false),
+                ReadVector2(document["ps"]),
+                ReadVector2(document["sz"]),
+                ReadString(document["locale"] ?? document["lang"]),
+                document);
+        }
+
+        private static LottieTextAnimatorPlan[] ParseAnimators(
+            JToken token,
+            List<string> diagnostics,
+            string layerName)
+        {
+            if (token is not JArray array || array.Count == 0)
+                return Array.Empty<LottieTextAnimatorPlan>();
+            var result = new List<LottieTextAnimatorPlan>(array.Count);
+            for (var index = 0; index < array.Count; index++)
+            {
+                if (array[index] is not JObject animator || animator["s"] is not JObject selector)
+                {
+                    diagnostics.Add(
+                        $"Text layer '{layerName}' animator {index} has no range selector; it was ignored.");
+                    continue;
+                }
+                JObject properties = animator["a"] as JObject ?? new JObject();
+                var selectorPlan = new LottieTextSelectorPlan(
+                    EnumValue(ReadInt(selector["r"], 1), LottieTextSelectorUnits.Percentage),
+                    EnumValue(ReadInt(selector["b"], 1), LottieTextSelectorBasedOn.Characters),
+                    EnumValue(ReadInt(selector["sh"], 1), LottieTextSelectorShape.Square),
+                    ReadInt(selector["rn"], 0) != 0,
+                    ReadInt(selector["seed"], 0),
+                    ParseTrack(selector["s"], 1),
+                    ParseTrack(selector["e"], 1),
+                    ParseTrack(selector["o"], 1),
+                    ParseTrack(selector["a"], 1),
+                    ParseTrack(selector["sm"], 1),
+                    ParseTrack(selector["xe"], 1),
+                    ParseTrack(selector["ne"], 1));
+                result.Add(new LottieTextAnimatorPlan(
+                    ReadString(animator["nm"]),
+                    selectorPlan,
+                    ParseTrack(properties["p"], 3),
+                    ParseTrack(properties["s"], 3),
+                    ParseTrack(properties["r"], 1),
+                    ParseTrack(properties["o"], 1),
+                    ParseTrack(properties["fc"], 4),
+                    ParseTrack(properties["sc"], 4),
+                    ParseTrack(properties["sw"], 1),
+                    ParseTrack(properties["t"], 1)));
+            }
+            return result.ToArray();
+        }
+
+        private static LottieTextTrack ParseTrack(JToken property, int dimensions)
+        {
+            if (property == null || property.Type == JTokenType.Null)
+                return null;
+            JToken value = property is JObject objectProperty && objectProperty["k"] != null
+                ? objectProperty["k"]
+                : property;
+            if (value is JArray keyframes && keyframes.Count != 0 &&
+                keyframes[0] is JObject first && first["t"] != null)
+            {
+                var parsed = new LottieTextTrackKeyframe[keyframes.Count];
+                Vector4 previousEnd = Vector4.zero;
+                for (var index = 0; index < keyframes.Count; index++)
+                {
+                    JObject keyframe = keyframes[index] as JObject ?? new JObject();
+                    Vector4 start = keyframe["s"] != null
+                        ? ReadVector4(keyframe["s"])
+                        : previousEnd;
+                    if (keyframe["e"] != null)
+                        previousEnd = ReadVector4(keyframe["e"]);
+                    else
+                        previousEnd = start;
+                    Vector2 incoming = index == 0 || keyframes[index - 1] is not JObject previous
+                        ? new Vector2(1f, 1f)
+                        : ReadEase(previous["i"], new Vector2(1f, 1f));
+                    parsed[index] = new LottieTextTrackKeyframe(
+                        ReadFloat(keyframe["t"], index),
+                        start,
+                        ReadInt(keyframe["h"], 0) == 1,
+                        ReadEase(keyframe["o"], Vector2.zero),
+                        incoming);
+                }
+                return new LottieTextTrack(dimensions, parsed);
+            }
+            return new LottieTextTrack(
+                dimensions,
+                new[]
+                {
+                    new LottieTextTrackKeyframe(
+                        0f,
+                        ReadVector4(value),
+                        true,
+                        Vector2.zero,
+                        Vector2.one)
+                });
+        }
+
+        private static LottieTextFontPlan[] BakeFontPlans(
+            List<ResolvedFont> fonts,
+            Dictionary<ResolvedFont, FontUsage> usage,
+            List<string> diagnostics)
+        {
+            var result = new List<LottieTextFontPlan>();
+            for (var index = 0; index < fonts.Count; index++)
+            {
+                ResolvedFont font = fonts[index];
+                if (!usage.TryGetValue(font, out FontUsage used))
+                    continue;
+                byte[] output = font.Bytes;
+                var subsetted = false;
+                if (!used.Dynamic)
+                {
+                    uint[] codepoints = new uint[used.Codepoints.Count];
+                    used.Codepoints.CopyTo(codepoints);
+                    Array.Sort(codepoints);
+                    string subsetDiagnostic;
+                    string verifyDiagnostic = string.Empty;
+                    if (font.Native.TrySubset(
+                            codepoints,
+                            out byte[] subset,
+                            out subsetDiagnostic) &&
+                        VerifySubset(
+                            subset,
+                            font.FaceIndex,
+                            used.GlyphIds,
+                            out verifyDiagnostic))
+                    {
+                        output = subset;
+                        subsetted = true;
+                    }
+                    else
+                    {
+                        if (string.IsNullOrEmpty(subsetDiagnostic))
+                            subsetDiagnostic = verifyDiagnostic;
+                        diagnostics.Add(
+                            $"Font '{font.Id}' could not be safely subset ({subsetDiagnostic}); the " +
+                            "full font was retained so rendering remains correct.");
+                    }
+                }
+                result.Add(new LottieTextFontPlan(
+                    font.Id,
+                    font.Family,
+                    font.Style,
+                    font.SourceReference,
+                    font.Source,
+                    subsetted,
+                    used.Dynamic,
+                    output));
+            }
+            return result.ToArray();
+        }
+
+        private static bool VerifySubset(
+            byte[] bytes,
+            int faceIndex,
+            HashSet<uint> glyphIds,
+            out string diagnostic)
+        {
+            if (!LottieNativeFont.TryCreate(bytes, faceIndex, out LottieNativeFont subset, out diagnostic))
+                return false;
+            using (subset)
+            {
+                foreach (uint glyphId in glyphIds)
+                {
+                    if (!subset.TryGetOutline(
+                            glyphId,
+                            DefaultPixelSize,
+                            out _,
+                            out diagnostic))
+                    {
+                        return false;
+                    }
+                }
+            }
+            diagnostic = string.Empty;
+            return true;
+        }
+
+        private static FontUsage GetUsage(
+            Dictionary<ResolvedFont, FontUsage> usage,
+            ResolvedFont font)
+        {
+            if (!usage.TryGetValue(font, out FontUsage found))
+            {
+                found = new FontUsage();
+                usage.Add(font, found);
+            }
+            return found;
+        }
+
+        private static void AddRunUsage(
+            string text,
+            in LottieShapedRun run,
+            FontUsage usage)
+        {
+            int end = checked(run.TextOffset + run.TextLength);
+            for (int index = run.TextOffset; index < end;)
+            {
+                LottieUnicode.ReadScalar(text, index, out uint codepoint, out int width);
+                usage.Codepoints.Add(codepoint);
+                index += width;
+            }
+            ReadOnlySpan<LottieShapedGlyph> glyphs = run.Glyphs;
+            for (var index = 0; index < glyphs.Length; index++)
+                usage.GlyphIds.Add(glyphs[index].GlyphId);
+        }
+
+        private static ResolvedFont ResolvePrimary(
+            string id,
+            List<FontRequest> requests,
+            Dictionary<string, ResolvedFont> resolvedById,
+            List<ResolvedFont> bundled)
+        {
+            if (!string.IsNullOrEmpty(id) && resolvedById.TryGetValue(id, out ResolvedFont exact))
+                return exact;
+            for (var index = 0; index < requests.Count; index++)
+            {
+                FontRequest request = requests[index];
+                if ((string.Equals(request.Family, id, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(request.Id, id, StringComparison.OrdinalIgnoreCase)) &&
+                    resolvedById.TryGetValue(request.Id, out ResolvedFont matched))
+                {
+                    return matched;
+                }
+            }
+            return bundled.Count == 0 ? null : bundled[0];
+        }
+
+        private static List<ResolvedFont> BuildFallbackChain(
+            ResolvedFont primary,
+            List<ResolvedFont> bundled)
+        {
+            var result = new List<ResolvedFont>(bundled.Count + 1);
+            if (primary != null)
+                result.Add(primary);
+            for (var index = 0; index < bundled.Count; index++)
+            {
+                if (!ReferenceEquals(primary, bundled[index]))
+                    result.Add(bundled[index]);
+            }
+            return result;
+        }
+
+        private static int ResourceMatchScore(
+            LottieContainerResource resource,
+            FontRequest request)
+        {
+            string resourceId = NormalizePath(resource.Id);
+            string resourcePath = NormalizePath(resource.Path);
+            string requestedPath = NormalizePath(request.Path);
+            if (!string.IsNullOrEmpty(requestedPath))
+            {
+                if (string.Equals(resourceId, requestedPath, StringComparison.Ordinal))
+                    return 200;
+                if (resourcePath.EndsWith("/" + requestedPath, StringComparison.Ordinal) ||
+                    string.Equals(resourcePath, requestedPath, StringComparison.Ordinal))
+                {
+                    return 180;
+                }
+                if (string.Equals(
+                        Path.GetFileName(resourceId),
+                        Path.GetFileName(requestedPath),
+                        StringComparison.Ordinal))
+                {
+                    return 160;
+                }
+            }
+            if (string.Equals(resourceId, request.Id, StringComparison.Ordinal))
+                return 120;
+            string fileName = Path.GetFileNameWithoutExtension(resourceId);
+            if (string.Equals(fileName, request.Id, StringComparison.OrdinalIgnoreCase))
+                return 100;
+            return 0;
+        }
+
+        private static bool AppliesTo(LottieContainerResource resource, string animationId)
+        {
+            if (resource.AnimationIds.Count == 0 || string.IsNullOrEmpty(animationId))
+                return true;
+            for (var index = 0; index < resource.AnimationIds.Count; index++)
+            {
+                if (string.Equals(
+                        resource.AnimationIds[index],
+                        animationId,
+                        StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool TryDecodeDataUri(
+            string dataUri,
+            out byte[] bytes,
+            out string diagnostic)
+        {
+            bytes = Array.Empty<byte>();
+            diagnostic = string.Empty;
+            int comma = dataUri.IndexOf(',');
+            if (!dataUri.StartsWith("data:", StringComparison.OrdinalIgnoreCase) || comma < 0 ||
+                dataUri.IndexOf(";base64", 5, comma - 5, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                diagnostic = "Embedded font data must be a base64 data URI.";
+                return false;
+            }
+            try
+            {
+                bytes = Convert.FromBase64String(dataUri.Substring(comma + 1));
+            }
+            catch (FormatException exception)
+            {
+                diagnostic = $"Embedded font base64 is malformed: {exception.Message}";
+                return false;
+            }
+            if (bytes.Length == 0)
+            {
+                diagnostic = "Embedded font data is empty.";
+                return false;
+            }
+            return true;
+        }
+
+        private static string NormalizePath(string value)
+        {
+            return string.IsNullOrWhiteSpace(value)
+                ? string.Empty
+                : value.Trim().Replace('\\', '/').TrimStart('/');
+        }
+
+        private static LottieTextJustification ParseJustification(int value)
+        {
+            return value >= 0 && value <= 6
+                ? (LottieTextJustification)value
+                : LottieTextJustification.Left;
+        }
+
+        private static T EnumValue<T>(int value, T fallback) where T : struct, Enum
+        {
+            return Enum.IsDefined(typeof(T), value) ? (T)(object)value : fallback;
+        }
+
+        private static Vector2 ReadEase(JToken token, Vector2 fallback)
+        {
+            if (token is not JObject ease)
+                return fallback;
+            return new Vector2(
+                ReadFirstFloat(ease["x"], fallback.x),
+                ReadFirstFloat(ease["y"], fallback.y));
+        }
+
+        private static float ReadFirstFloat(JToken token, float fallback)
+        {
+            while (token is JArray array && array.Count != 0)
+                token = array[0];
+            return ReadFloat(token, fallback);
+        }
+
+        private static Vector2 ReadVector2(JToken token)
+        {
+            Vector4 value = ReadVector4(token);
+            return new Vector2(value.x, value.y);
+        }
+
+        private static Vector4 ReadVector4(JToken token)
+        {
+            while (token is JArray wrapper && wrapper.Count == 1 && wrapper[0] is JArray)
+                token = wrapper[0];
+            if (token is JArray values)
+            {
+                return new Vector4(
+                    ReadFloat(values.Count > 0 ? values[0] : null, 0f),
+                    ReadFloat(values.Count > 1 ? values[1] : null, 0f),
+                    ReadFloat(values.Count > 2 ? values[2] : null, 0f),
+                    ReadFloat(values.Count > 3 ? values[3] : null, 0f));
+            }
+            return new Vector4(ReadFloat(token, 0f), 0f, 0f, 0f);
+        }
+
+        private static Color ReadColor(JToken token, Color fallback)
+        {
+            if (token is not JArray values || values.Count < 3)
+                return fallback;
+            return new Color(
+                ReadFloat(values[0], fallback.r),
+                ReadFloat(values[1], fallback.g),
+                ReadFloat(values[2], fallback.b),
+                ReadFloat(values.Count > 3 ? values[3] : null, fallback.a));
+        }
+
+        private static string ReadString(JToken token)
+        {
+            return token?.Type == JTokenType.String ? token.Value<string>() ?? string.Empty : string.Empty;
+        }
+
+        private static int ReadInt(JToken token, int fallback)
+        {
+            return token?.Type is JTokenType.Integer or JTokenType.Float
+                ? token.Value<int>()
+                : fallback;
+        }
+
+        private static float ReadFloat(JToken token, float fallback)
+        {
+            if (token?.Type is not (JTokenType.Integer or JTokenType.Float))
+                return fallback;
+            float value = token.Value<float>();
+            return float.IsNaN(value) || float.IsInfinity(value) ? fallback : value;
+        }
+
+        private static bool ReadBool(JToken token, bool fallback)
+        {
+            if (token?.Type == JTokenType.Boolean)
+                return token.Value<bool>();
+            if (token?.Type == JTokenType.Integer)
+                return token.Value<int>() != 0;
+            return fallback;
+        }
+
+        internal sealed class ResolvedFont : IDisposable
+        {
+            internal string Id { get; }
+            internal string Family { get; }
+            internal string Style { get; }
+            internal string SourceReference { get; }
+            internal LottieFontSource Source { get; }
+            internal byte[] Bytes { get; }
+            internal int FaceIndex { get; }
+            internal LottieNativeFont Native { get; }
+
+            internal ResolvedFont(
+                string id,
+                string family,
+                string style,
+                string sourceReference,
+                LottieFontSource source,
+                byte[] bytes,
+                int faceIndex,
+                LottieNativeFont native)
+            {
+                Id = id;
+                Family = family;
+                Style = style;
+                SourceReference = sourceReference;
+                Source = source;
+                Bytes = bytes;
+                FaceIndex = faceIndex;
+                Native = native;
+            }
+
+            public void Dispose()
+            {
+                Native.Dispose();
+            }
+        }
+
+        internal readonly struct LayerSource
+        {
+            internal int CompositionSlot { get; }
+            internal int SourceArraySlot { get; }
+            internal JObject Json { get; }
+
+            internal LayerSource(int compositionSlot, int sourceArraySlot, JObject json)
+            {
+                CompositionSlot = compositionSlot;
+                SourceArraySlot = sourceArraySlot;
+                Json = json;
+            }
+        }
+
+        internal sealed class DocumentSource
+        {
+            internal float Frame { get; }
+            internal string Text { get; }
+            internal string FontId { get; }
+            internal float FontSize { get; }
+            internal string Language { get; }
+            internal JObject Json { get; }
+            private readonly float lineHeight;
+            private readonly float tracking;
+            private readonly float baselineShift;
+            private readonly LottieTextJustification justification;
+            private readonly Color fillColor;
+            private readonly Color strokeColor;
+            private readonly float strokeWidth;
+            private readonly bool strokeOverFill;
+            private readonly Vector2 boxPosition;
+            private readonly Vector2 boxSize;
+
+            internal DocumentSource(
+                float frame,
+                string text,
+                string fontId,
+                float fontSize,
+                float importedLineHeight,
+                float importedTracking,
+                float importedBaselineShift,
+                LottieTextJustification importedJustification,
+                Color importedFillColor,
+                Color importedStrokeColor,
+                float importedStrokeWidth,
+                bool importedStrokeOverFill,
+                Vector2 importedBoxPosition,
+                Vector2 importedBoxSize,
+                string language,
+                JObject json)
+            {
+                Frame = frame;
+                Text = text ?? string.Empty;
+                FontId = fontId ?? string.Empty;
+                FontSize = fontSize;
+                lineHeight = importedLineHeight;
+                tracking = importedTracking;
+                baselineShift = importedBaselineShift;
+                justification = importedJustification;
+                fillColor = importedFillColor;
+                strokeColor = importedStrokeColor;
+                strokeWidth = importedStrokeWidth;
+                strokeOverFill = importedStrokeOverFill;
+                boxPosition = importedBoxPosition;
+                boxSize = importedBoxSize;
+                Language = language ?? string.Empty;
+                Json = json;
+            }
+
+            internal LottieTextDocumentKeyframe ToPlan(LottieTextBakedRun[] runs)
+            {
+                return new LottieTextDocumentKeyframe(
+                    Frame,
+                    Text,
+                    FontId,
+                    FontSize,
+                    lineHeight,
+                    tracking,
+                    baselineShift,
+                    justification,
+                    fillColor,
+                    strokeColor,
+                    strokeWidth,
+                    strokeOverFill,
+                    boxPosition,
+                    boxSize,
+                    runs);
+            }
+        }
+
+        internal readonly struct ShapedRun
+        {
+            internal ResolvedFont Font { get; }
+            internal LottieShapedRun Run { get; }
+
+            internal ShapedRun(ResolvedFont font, in LottieShapedRun run)
+            {
+                Font = font;
+                Run = run;
+            }
+        }
+
+        internal readonly struct BakedDocument
+        {
+            internal DocumentSource Source { get; }
+            internal LottieTextDocumentKeyframe Plan { get; }
+            internal ShapedRun[] Runs { get; }
+
+            internal BakedDocument(
+                DocumentSource source,
+                LottieTextDocumentKeyframe plan,
+                ShapedRun[] runs)
+            {
+                Source = source;
+                Plan = plan;
+                Runs = runs;
+            }
+        }
+
+        private readonly struct FontRequest
+        {
+            internal string Id { get; }
+            internal string Family { get; }
+            internal string Style { get; }
+            internal string Path { get; }
+            internal string InlineData { get; }
+            internal int FaceIndex { get; }
+
+            internal FontRequest(
+                string id,
+                string family,
+                string style,
+                string path,
+                string inlineData,
+                int faceIndex)
+            {
+                Id = id;
+                Family = family;
+                Style = style;
+                Path = path ?? string.Empty;
+                InlineData = inlineData ?? string.Empty;
+                FaceIndex = faceIndex;
+            }
+        }
+
+        private sealed class FontUsage
+        {
+            internal HashSet<uint> Codepoints { get; } = new HashSet<uint>();
+            internal HashSet<uint> GlyphIds { get; } = new HashSet<uint>();
+            internal bool Dynamic { get; set; }
+        }
+    }
+}
