@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace BabyCheese.Lottie.Editor
 {
-    [ScriptedImporter(3, new[] { "tgs", "lottie" }, new[] { "json" })]
+    [ScriptedImporter(4, new[] { "tgs", "lottie" }, new[] { "json" })]
     internal sealed class LottieImporter : ScriptedImporter
     {
         public override void OnImportAsset(AssetImportContext context)
@@ -53,11 +53,17 @@ namespace BabyCheese.Lottie.Editor
                     var root = JObject.Parse(Encoding.UTF8.GetString(runtimeJson));
                     var capability = LottieCapabilityAnalysis.Analyze(root);
                     var animationName = root.Value<string>("nm") ?? animation.Id;
-                    var frames = LottieMeshBaker.Bake(root, out var bakeDiagnostic);
+                    var frames = LottieMeshBaker.Bake(
+                        root,
+                        out var bakeDiagnostic,
+                        out var handledParityFeatures);
                     var bakedIr = LottieBakedIrWriter.Write(frames);
                     var markers = ReadMarkers(root);
                     var featureReport = BuildFeatureReport(root, capability);
-                    var diagnostic = BuildDiagnostic(capability, bakeDiagnostic);
+                    var diagnostic = BuildDiagnostic(
+                        capability,
+                        bakeDiagnostic,
+                        handledParityFeatures);
 
                     var asset = ScriptableObject.CreateInstance<LottieAsset>();
                     asset.name = animationName;
@@ -231,11 +237,15 @@ namespace BabyCheese.Lottie.Editor
             return count;
         }
 
-        private static string BuildDiagnostic(LottieCapabilityResult capability, string bakeDiagnostic)
+        private static string BuildDiagnostic(
+            LottieCapabilityResult capability,
+            string bakeDiagnostic,
+            LottieFeature handledParityFeatures)
         {
-            var skipped = capability.Features == LottieFeature.None
+            LottieFeature skippedFeatures = capability.Features & ~handledParityFeatures;
+            var skipped = skippedFeatures == LottieFeature.None
                 ? string.Empty
-                : $"Managed fallback skips parity compositing for: {capability.Features}.";
+                : $"Managed fallback skips parity compositing for: {skippedFeatures}.";
             if (string.IsNullOrEmpty(bakeDiagnostic))
                 return skipped;
             if (string.IsNullOrEmpty(skipped))

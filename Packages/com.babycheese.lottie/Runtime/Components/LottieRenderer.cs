@@ -10,6 +10,13 @@ namespace BabyCheese.Lottie
         PingPong = 2
     }
 
+    public enum LottieBackendPreference
+    {
+        Auto = 0,
+        Managed = 1,
+        Native = 2
+    }
+
     [ExecuteAlways]
     [DisallowMultipleComponent]
     [RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
@@ -21,6 +28,7 @@ namespace BabyCheese.Lottie
         [SerializeField] private LottieAsset asset;
         [SerializeField] private bool playOnEnable = true;
         [SerializeField] private LottieLoopMode loopMode = LottieLoopMode.Loop;
+        [SerializeField] private LottieBackendPreference backendPreference;
         [SerializeField] private float speed = 1f;
         [SerializeField] private bool billboard;
         [SerializeField] private Material materialOverride;
@@ -74,6 +82,19 @@ namespace BabyCheese.Lottie
                     return;
                 loopMode = value;
                 playbackRevision++;
+            }
+        }
+        public LottieBackendPreference BackendPreference
+        {
+            get => backendPreference;
+            set
+            {
+                if (backendPreference == value)
+                    return;
+                backendPreference = value;
+                playbackRevision++;
+                if (isActiveAndEnabled)
+                    Prepare();
             }
         }
         public bool Billboard { get => billboard; set => billboard = value; }
@@ -317,7 +338,10 @@ namespace BabyCheese.Lottie
                 return;
 
             EnsureMaterial();
-            if (asset.PreferredRenderPath == RenderPath.Native)
+            bool tryNative = backendPreference != LottieBackendPreference.Managed &&
+                             (backendPreference == LottieBackendPreference.Native ||
+                              asset.PreferredRenderPath == RenderPath.Native);
+            if (tryNative)
             {
                 var native = new ThorVGBackend();
                 var nativeFailure = string.Empty;

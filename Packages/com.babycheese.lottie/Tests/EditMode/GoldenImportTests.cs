@@ -34,7 +34,12 @@ namespace BabyCheese.Lottie.Tests
                 Assert.That(importedObject, Is.Not.TypeOf<Mesh>(), "Frame meshes must not be imported as sub-assets.");
             StringAssert.Contains("156 shape items", asset.FeatureReport);
             StringAssert.Contains("track mattes", asset.FeatureReport);
-            StringAssert.Contains("TrackMattes", asset.ImportDiagnostic);
+            StringAssert.Contains(
+                "Managed fallback baked alpha shape track-matte composition.",
+                asset.ImportDiagnostic);
+            StringAssert.DoesNotContain(
+                "skips parity compositing for: TrackMattes",
+                asset.ImportDiagnostic);
         }
 
         [Test]

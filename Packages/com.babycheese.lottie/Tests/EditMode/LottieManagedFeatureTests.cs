@@ -153,6 +153,58 @@ namespace BabyCheese.Lottie.Tests
             }
         }
 
+        [Test]
+        public void AlphaShapeTrackMatteClipsManagedFallbackGeometry()
+        {
+            string matteShapes =
+                "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[100,100]}," +
+                "\"s\":{\"a\":0,\"k\":[80,80]},\"r\":{\"a\":0,\"k\":0}}," +
+                "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,1,1,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}," +
+                IdentityShapeTransform;
+            string contentShapes =
+                "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[100,100]}," +
+                "\"s\":{\"a\":0,\"k\":[160,160]},\"r\":{\"a\":0,\"k\":0}}," +
+                "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}," +
+                IdentityShapeTransform;
+            string json =
+                "{\"v\":\"5.12.1\",\"nm\":\"Alpha matte\",\"fr\":30," +
+                "\"ip\":0,\"op\":1,\"w\":200,\"h\":200,\"layers\":[" +
+                ShapeLayer(1, "\"td\":1,", matteShapes) + "," +
+                ShapeLayer(2, "\"tt\":1,", contentShapes) + "]}";
+
+            LottieAsset asset = Import(json);
+
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(asset.NativeFeatures, Is.EqualTo(LottieFeature.TrackMattes));
+            StringAssert.Contains("baked alpha shape track-matte", asset.ImportDiagnostic);
+            StringAssert.DoesNotContain("skips parity compositing", asset.ImportDiagnostic);
+            LottieGeometryArena arena = asset.AcquireGeometryArena();
+            try
+            {
+                LottieBakedIrFrame frame = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 0);
+                Assert.That(frame.VertexCount, Is.GreaterThanOrEqualTo(4));
+                Assert.That(frame.IndexCount, Is.GreaterThanOrEqualTo(6));
+                Assert.That(frame.Bounds.size.x, Is.EqualTo(0.8f).Within(0.001f));
+                Assert.That(frame.Bounds.size.y, Is.EqualTo(0.8f).Within(0.001f));
+                for (var vertexIndex = 0; vertexIndex < frame.VertexCount; vertexIndex++)
+                {
+                    int colorOffset = arena.Header.VertexDataOffset + frame.VertexByteOffset +
+                                      vertexIndex * LottieBakedIr.PackedVertexStride + 4;
+                    Assert.That(arena.Bytes[colorOffset], Is.EqualTo(byte.MaxValue));
+                    Assert.That(arena.Bytes[colorOffset + 1], Is.Zero);
+                    Assert.That(arena.Bytes[colorOffset + 2], Is.Zero);
+                    Assert.That(arena.Bytes[colorOffset + 3], Is.EqualTo(byte.MaxValue));
+                }
+            }
+            finally
+            {
+                asset.ReleaseGeometryArena(arena);
+            }
+        }
+
         private static LottieAsset Import(string json)
         {
             File.WriteAllText(ProbePath, json, new UTF8Encoding(false));
@@ -174,6 +226,16 @@ namespace BabyCheese.Lottie.Tests
                    "\"p\":{\"a\":0,\"k\":[0,0]},\"s\":{\"a\":0,\"k\":[100,100]}," +
                    "\"r\":{\"a\":0,\"k\":0},\"o\":{\"a\":0,\"k\":100}}," +
                    "\"shapes\":[" + shapes + "]}]}";
+        }
+
+        private static string ShapeLayer(int index, string matteProperty, string shapes)
+        {
+            return "{\"ty\":4,\"ind\":" + index + ",\"ip\":0,\"op\":1," +
+                   matteProperty +
+                   "\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]}," +
+                   "\"p\":{\"a\":0,\"k\":[0,0]},\"s\":{\"a\":0,\"k\":[100,100]}," +
+                   "\"r\":{\"a\":0,\"k\":0},\"o\":{\"a\":0,\"k\":100}}," +
+                   "\"shapes\":[" + shapes + "]}";
         }
 
         private static int ReadIndex(

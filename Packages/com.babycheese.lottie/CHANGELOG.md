@@ -27,6 +27,9 @@ parity.
   contours, linear/radial vertex gradients, trim paths, dashed strokes,
   butt/round/square caps, miter/round/bevel joins, animated miter limits, and
   rounded fractional polystars in the managed lane.
+- Managed alpha shape track-matte baking, including the golden animation's
+  matte pair, plus an explicit Auto/Managed/Native backend preference for
+  deterministic fallback testing and developer control.
 - World-space `LottieRenderer` playback, seeking, segments, markers, once/loop/
   ping-pong modes, sorting, material override, and billboard support. Playback
   accepts signed deltas and speed, preserves traversal direction across large

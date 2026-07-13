@@ -9,6 +9,7 @@ namespace BabyCheese.Lottie.Editor
         private SerializedProperty assetProperty;
         private SerializedProperty playOnEnableProperty;
         private SerializedProperty loopModeProperty;
+        private SerializedProperty backendPreferenceProperty;
         private SerializedProperty speedProperty;
         private SerializedProperty billboardProperty;
         private SerializedProperty materialOverrideProperty;
@@ -25,6 +26,7 @@ namespace BabyCheese.Lottie.Editor
             assetProperty = serializedObject.FindProperty("asset");
             playOnEnableProperty = serializedObject.FindProperty("playOnEnable");
             loopModeProperty = serializedObject.FindProperty("loopMode");
+            backendPreferenceProperty = serializedObject.FindProperty("backendPreference");
             speedProperty = serializedObject.FindProperty("speed");
             billboardProperty = serializedObject.FindProperty("billboard");
             materialOverrideProperty = serializedObject.FindProperty("materialOverride");
@@ -60,6 +62,7 @@ namespace BabyCheese.Lottie.Editor
             EditorGUILayout.PropertyField(assetProperty);
             EditorGUILayout.PropertyField(playOnEnableProperty);
             EditorGUILayout.PropertyField(loopModeProperty);
+            EditorGUILayout.PropertyField(backendPreferenceProperty);
             EditorGUILayout.PropertyField(speedProperty);
             EditorGUILayout.PropertyField(billboardProperty);
             EditorGUILayout.PropertyField(materialOverrideProperty);

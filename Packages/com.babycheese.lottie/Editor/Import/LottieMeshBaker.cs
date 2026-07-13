@@ -19,6 +19,8 @@ namespace BabyCheese.Lottie.Editor
         private readonly List<string> warnings = new List<string>();
         private readonly int width;
         private readonly int height;
+        private bool sawSupportedAlphaMatte;
+        private bool sawUnsupportedTrackMatte;
 
         private LottieMeshBaker(JObject composition)
         {
@@ -41,12 +43,29 @@ namespace BabyCheese.Lottie.Editor
             JObject composition,
             out string diagnostic)
         {
+            return Bake(composition, out diagnostic, out _);
+        }
+
+        internal static LottieBakedMeshFrame[] Bake(
+            JObject composition,
+            out string diagnostic,
+            out LottieFeature handledParityFeatures)
+        {
             if (composition == null)
                 throw new ArgumentNullException(nameof(composition));
 
             var baker = new LottieMeshBaker(composition);
             var frames = baker.BakeFrames();
+            if (baker.sawSupportedAlphaMatte)
+            {
+                baker.AddWarning(
+                    "Managed fallback baked alpha shape track-matte composition.");
+            }
             diagnostic = string.Join("\n", baker.warnings);
+            handledParityFeatures = baker.sawSupportedAlphaMatte &&
+                                    !baker.sawUnsupportedTrackMatte
+                ? LottieFeature.TrackMattes
+                : LottieFeature.None;
             return frames;
         }
 
@@ -81,39 +100,50 @@ namespace BabyCheese.Lottie.Editor
                 ReportUnsupportedLayerFallback(layer);
                 if ((layer.Value<int?>("td") ?? 0) != 0)
                     continue; // A matte provider is not directly visible.
-                if (compositionFrame < (layer.Value<float?>("ip") ?? float.MinValue) ||
-                    compositionFrame >= (layer.Value<float?>("op") ?? float.MaxValue))
-                    continue;
 
-                int? layerType = TryReadInteger(layer["ty"], out var parsedLayerType)
-                    ? parsedLayerType
-                    : null;
-                if (layerType == 3)
-                    continue; // Null layers only contribute through parent transforms.
-                if (layerType != 4)
+                int matteType = ReadIntegerOrDefault(layer["tt"], 0);
+                JObject matteLayer = i > 0 ? layers[i - 1] as JObject : null;
+                bool supportedAlphaMatte = matteType == 1 &&
+                                           matteLayer != null &&
+                                           IsInteger(matteLayer["ty"], 4) &&
+                                           matteLayer["shapes"] is JArray;
+                if (matteType != 0 && !supportedAlphaMatte)
+                    sawUnsupportedTrackMatte = true;
+                if (supportedAlphaMatte)
                 {
-                    AddWarning($"Managed mesh bake skipped layer type {layerType?.ToString() ?? "missing"}.");
+                    sawSupportedAlphaMatte = true;
+                    var contentVertices = new List<Vector3>();
+                    var contentColors = new List<Color32>();
+                    var contentTriangles = new List<int>();
+                    var matteVertices = new List<Vector3>();
+                    var matteColors = new List<Color32>();
+                    var matteTriangles = new List<int>();
+                    RenderShapeLayer(
+                        layer,
+                        compositionFrame,
+                        contentVertices,
+                        contentColors,
+                        contentTriangles);
+                    RenderShapeLayer(
+                        matteLayer,
+                        compositionFrame,
+                        matteVertices,
+                        matteColors,
+                        matteTriangles);
+                    AppendAlphaMatte(
+                        contentVertices,
+                        contentColors,
+                        contentTriangles,
+                        matteVertices,
+                        matteColors,
+                        matteTriangles,
+                        vertices,
+                        colors,
+                        triangles);
                     continue;
                 }
 
-                var matrix = EvaluateLayerWorldMatrix(layer, compositionFrame, 0, out var opacity);
-                var localFrame = LayerFrame(layer, compositionFrame);
-                if (layer["shapes"] is not JArray shapeItems)
-                {
-                    AddWarning("Managed mesh bake skipped a shape layer with a missing item array.");
-                    continue;
-                }
-                RenderItems(
-                    shapeItems,
-                    localFrame,
-                    matrix,
-                    opacity,
-                    null,
-                    null,
-                    null,
-                    vertices,
-                    colors,
-                    triangles);
+                RenderShapeLayer(layer, compositionFrame, vertices, colors, triangles);
             }
 
             return new LottieBakedMeshFrame(
@@ -121,6 +151,51 @@ namespace BabyCheese.Lottie.Editor
                 colors.ToArray(),
                 triangles.ToArray(),
                 CalculateBounds(vertices));
+        }
+
+        private void RenderShapeLayer(
+            JObject layer,
+            float compositionFrame,
+            List<Vector3> vertices,
+            List<Color32> colors,
+            List<int> triangles)
+        {
+            if (layer == null || layer.Value<bool?>("hd") == true ||
+                compositionFrame < (layer.Value<float?>("ip") ?? float.MinValue) ||
+                compositionFrame >= (layer.Value<float?>("op") ?? float.MaxValue))
+            {
+                return;
+            }
+
+            int? layerType = TryReadInteger(layer["ty"], out var parsedLayerType)
+                ? parsedLayerType
+                : null;
+            if (layerType == 3)
+                return;
+            if (layerType != 4)
+            {
+                AddWarning($"Managed mesh bake skipped layer type {layerType?.ToString() ?? "missing"}.");
+                return;
+            }
+
+            Matrix4x4 matrix = EvaluateLayerWorldMatrix(layer, compositionFrame, 0, out float opacity);
+            float localFrame = LayerFrame(layer, compositionFrame);
+            if (layer["shapes"] is not JArray shapeItems)
+            {
+                AddWarning("Managed mesh bake skipped a shape layer with a missing item array.");
+                return;
+            }
+            RenderItems(
+                shapeItems,
+                localFrame,
+                matrix,
+                opacity,
+                null,
+                null,
+                null,
+                vertices,
+                colors,
+                triangles);
         }
 
         private static Bounds CalculateBounds(List<Vector3> vertices)
@@ -139,6 +214,190 @@ namespace BabyCheese.Lottie.Editor
             var bounds = new Bounds();
             bounds.SetMinMax(minimum, maximum);
             return bounds;
+        }
+
+        private static void AppendAlphaMatte(
+            List<Vector3> contentVertices,
+            List<Color32> contentColors,
+            List<int> contentTriangles,
+            List<Vector3> matteVertices,
+            List<Color32> matteColors,
+            List<int> matteTriangles,
+            List<Vector3> destinationVertices,
+            List<Color32> destinationColors,
+            List<int> destinationTriangles)
+        {
+            if (contentTriangles.Count < 3 || matteTriangles.Count < 3)
+                return;
+
+            for (var contentIndex = 0;
+                 contentIndex + 2 < contentTriangles.Count;
+                 contentIndex += 3)
+            {
+                int contentA = contentTriangles[contentIndex];
+                int contentB = contentTriangles[contentIndex + 1];
+                int contentC = contentTriangles[contentIndex + 2];
+                var sourceTriangle = new List<MatteClipVertex>(3)
+                {
+                    new MatteClipVertex(contentVertices[contentA], contentColors[contentA]),
+                    new MatteClipVertex(contentVertices[contentB], contentColors[contentB]),
+                    new MatteClipVertex(contentVertices[contentC], contentColors[contentC])
+                };
+
+                for (var matteIndex = 0;
+                     matteIndex + 2 < matteTriangles.Count;
+                     matteIndex += 3)
+                {
+                    int matteA = matteTriangles[matteIndex];
+                    int matteB = matteTriangles[matteIndex + 1];
+                    int matteC = matteTriangles[matteIndex + 2];
+                    Vector3 first = matteVertices[matteA];
+                    Vector3 second = matteVertices[matteB];
+                    Vector3 third = matteVertices[matteC];
+                    List<MatteClipVertex> clipped = ClipToTriangle(
+                        sourceTriangle,
+                        first,
+                        second,
+                        third);
+                    if (clipped.Count < 3 || Mathf.Abs(SignedArea(clipped)) <= 0.00000001f)
+                        continue;
+
+                    var baseVertex = destinationVertices.Count;
+                    for (var vertexIndex = 0; vertexIndex < clipped.Count; vertexIndex++)
+                    {
+                        MatteClipVertex vertex = clipped[vertexIndex];
+                        float matteAlpha = SampleTriangleAlpha(
+                            vertex.Position,
+                            first,
+                            second,
+                            third,
+                            matteColors[matteA].a,
+                            matteColors[matteB].a,
+                            matteColors[matteC].a);
+                        Color32 color = vertex.Color;
+                        color.a = (byte)Mathf.Clamp(
+                            Mathf.RoundToInt(color.a * matteAlpha),
+                            0,
+                            byte.MaxValue);
+                        destinationVertices.Add(vertex.Position);
+                        destinationColors.Add(color);
+                    }
+
+                    for (var fanIndex = 1; fanIndex + 1 < clipped.Count; fanIndex++)
+                    {
+                        destinationTriangles.Add(baseVertex);
+                        destinationTriangles.Add(baseVertex + fanIndex);
+                        destinationTriangles.Add(baseVertex + fanIndex + 1);
+                    }
+                }
+            }
+        }
+
+        private static List<MatteClipVertex> ClipToTriangle(
+            List<MatteClipVertex> polygon,
+            Vector3 first,
+            Vector3 second,
+            Vector3 third)
+        {
+            float orientation = Cross(second - first, third - first);
+            if (Mathf.Abs(orientation) <= 0.00000001f)
+                return new List<MatteClipVertex>();
+
+            List<MatteClipVertex> result = polygon;
+            result = ClipToEdge(result, first, second, orientation);
+            result = ClipToEdge(result, second, third, orientation);
+            result = ClipToEdge(result, third, first, orientation);
+            return result;
+        }
+
+        private static List<MatteClipVertex> ClipToEdge(
+            List<MatteClipVertex> polygon,
+            Vector3 edgeStart,
+            Vector3 edgeEnd,
+            float orientation)
+        {
+            var result = new List<MatteClipVertex>(polygon.Count + 1);
+            if (polygon.Count == 0)
+                return result;
+
+            Vector3 edge = edgeEnd - edgeStart;
+            MatteClipVertex previous = polygon[polygon.Count - 1];
+            bool previousInside = orientation *
+                                  Cross(edge, previous.Position - edgeStart) >= -0.00000001f;
+            for (var index = 0; index < polygon.Count; index++)
+            {
+                MatteClipVertex current = polygon[index];
+                bool currentInside = orientation *
+                                     Cross(edge, current.Position - edgeStart) >= -0.00000001f;
+                if (currentInside)
+                {
+                    if (!previousInside)
+                        result.Add(IntersectClipEdge(previous, current, edgeStart, edge));
+                    result.Add(current);
+                }
+                else if (previousInside)
+                {
+                    result.Add(IntersectClipEdge(previous, current, edgeStart, edge));
+                }
+                previous = current;
+                previousInside = currentInside;
+            }
+            return result;
+        }
+
+        private static MatteClipVertex IntersectClipEdge(
+            MatteClipVertex start,
+            MatteClipVertex end,
+            Vector3 edgeStart,
+            Vector3 edge)
+        {
+            Vector3 direction = end.Position - start.Position;
+            float denominator = Cross(edge, direction);
+            float progress = Mathf.Abs(denominator) > 0.00000001f
+                ? Cross(edge, edgeStart - start.Position) / denominator
+                : 0f;
+            progress = Mathf.Clamp01(progress);
+            Color color = Color.LerpUnclamped((Color)start.Color, (Color)end.Color, progress);
+            return new MatteClipVertex(
+                Vector3.LerpUnclamped(start.Position, end.Position, progress),
+                (Color32)color);
+        }
+
+        private static float SampleTriangleAlpha(
+            Vector3 point,
+            Vector3 first,
+            Vector3 second,
+            Vector3 third,
+            byte firstAlpha,
+            byte secondAlpha,
+            byte thirdAlpha)
+        {
+            float denominator = Cross(second - first, third - first);
+            if (Mathf.Abs(denominator) <= 0.00000001f)
+                return 0f;
+            float firstWeight = Cross(second - point, third - point) / denominator;
+            float secondWeight = Cross(third - point, first - point) / denominator;
+            float thirdWeight = 1f - firstWeight - secondWeight;
+            return Mathf.Clamp01(
+                (firstWeight * firstAlpha + secondWeight * secondAlpha +
+                 thirdWeight * thirdAlpha) / byte.MaxValue);
+        }
+
+        private static float SignedArea(List<MatteClipVertex> polygon)
+        {
+            float area = 0f;
+            for (var index = 0; index < polygon.Count; index++)
+            {
+                Vector3 current = polygon[index].Position;
+                Vector3 next = polygon[(index + 1) % polygon.Count].Position;
+                area += current.x * next.y - next.x * current.y;
+            }
+            return area * 0.5f;
+        }
+
+        private static float Cross(Vector3 first, Vector3 second)
+        {
+            return first.x * second.y - first.y * second.x;
         }
 
         private void RenderItems(
@@ -1812,6 +2071,18 @@ namespace BabyCheese.Lottie.Editor
             {
                 Points = points;
                 Closed = closed;
+            }
+        }
+
+        private readonly struct MatteClipVertex
+        {
+            internal readonly Vector3 Position;
+            internal readonly Color32 Color;
+
+            internal MatteClipVertex(Vector3 position, Color32 color)
+            {
+                Position = position;
+                Color = color;
             }
         }
 

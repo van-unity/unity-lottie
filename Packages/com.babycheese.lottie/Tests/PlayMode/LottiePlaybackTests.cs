@@ -61,6 +61,38 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [UnityTest]
+        public IEnumerator GoldenRendererForcedManagedAdvancesTwoLoopsWithBakedAlphaMatteAndZeroGc()
+        {
+            var asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(GoldenPath);
+            Assert.That(asset, Is.Not.Null);
+            StringAssert.Contains("baked alpha shape track-matte", asset.ImportDiagnostic);
+            var gameObject = new GameObject("Golden Forced Managed Playback Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.BackendPreference = LottieBackendPreference.Managed;
+            renderer.Asset = asset;
+            renderer.LoopMode = LottieLoopMode.Loop;
+            renderer.Play();
+
+            Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(renderer.OutputTexture, Is.Null);
+            Assert.That(renderer.VertexCount, Is.GreaterThan(0));
+
+            renderer.Advance(1f / asset.FrameRate);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var frame = 0; frame < asset.BakedFrameCount * 2 + 1; frame++)
+                renderer.Advance(1f / asset.FrameRate);
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.That(renderer.IsPlaying, Is.True);
+            Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(renderer.VertexCount, Is.GreaterThan(0));
+            Assert.That(allocated, Is.Zero);
+
+            Object.Destroy(gameObject);
+            yield return null;
+        }
+
+        [UnityTest]
         public IEnumerator GoldenAssetSupportsTwentyFiveZeroGcInstances()
         {
             const int instanceCount = 25;
