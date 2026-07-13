@@ -27,10 +27,10 @@ namespace BabyCheese.Lottie
             if (asset == null || meshFilter == null || asset.BakedFrameCount == 0)
                 return;
 
-            var frame = Mathf.FloorToInt(timeSeconds * asset.FrameRate + 0.0001f);
-            frame %= asset.BakedFrameCount;
-            if (frame < 0)
-                frame += asset.BakedFrameCount;
+            var frame = Mathf.Clamp(
+                Mathf.FloorToInt(timeSeconds * asset.FrameRate + 0.0001f),
+                0,
+                asset.BakedFrameCount - 1);
             if (frame == displayedFrame)
                 return;
 
@@ -53,4 +53,3 @@ namespace BabyCheese.Lottie
         }
     }
 }
-

@@ -18,17 +18,27 @@ namespace BabyCheese.Lottie.Tests
         [UnityTest]
         public IEnumerator GoldenRendererAdvancesTwoLoopsWithoutExceptionsOrManagedAllocations()
         {
-            var asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(GoldenPath);
-            Assert.That(asset, Is.Not.Null);
+            var importedAsset = AssetDatabase.LoadAssetAtPath<LottieAsset>(GoldenPath);
+            Assert.That(importedAsset, Is.Not.Null);
+#if UNITY_EDITOR_OSX
+            var asset = importedAsset;
+#else
+            var asset = CreateManagedCopy(importedAsset);
+#endif
             var gameObject = new GameObject("Golden Lottie Playback Test");
             var renderer = gameObject.AddComponent<LottieRenderer>();
             renderer.Asset = asset;
             renderer.LoopMode = LottieLoopMode.Loop;
             renderer.Play();
 
+#if UNITY_EDITOR_OSX
             Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
             Assert.That(renderer.OutputTexture, Is.Not.Null);
             Assert.That(HasVisiblePixels((Texture2D)renderer.OutputTexture), Is.True);
+#else
+            Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(renderer.VertexCount, Is.GreaterThan(0));
+#endif
 
             renderer.Advance(1f / asset.FrameRate); // Warm the native render and texture-upload path.
             var before = GC.GetAllocatedBytesForCurrentThread();
@@ -38,10 +48,15 @@ namespace BabyCheese.Lottie.Tests
 
             Assert.That(renderer.IsPlaying, Is.True);
             Assert.That(renderer.VertexCount, Is.GreaterThan(0));
+#if UNITY_EDITOR_OSX
             Assert.That(HasVisiblePixels((Texture2D)renderer.OutputTexture), Is.True);
+#endif
             Assert.That(allocated, Is.Zero, "Steady-state frame changes allocated managed memory.");
 
             Object.Destroy(gameObject);
+#if !UNITY_EDITOR_OSX
+            Object.Destroy(asset);
+#endif
             yield return null;
         }
 
@@ -200,6 +215,44 @@ namespace BabyCheese.Lottie.Tests
             return copy;
         }
 
+        private static LottieAsset CreateOneSecondManagedAsset(LottieMarker[] markers, int bakedFrameCount = 1)
+        {
+            var meshes = new Mesh[bakedFrameCount];
+            for (var i = 0; i < meshes.Length; i++)
+            {
+                var mesh = new Mesh { name = $"Playback Test Mesh {i}" };
+                mesh.vertices = new[] { Vector3.zero, Vector3.right, Vector3.up };
+                mesh.triangles = new[] { 0, 1, 2 };
+                meshes[i] = mesh;
+            }
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            asset.name = "Playback Test Asset";
+            asset.SetImportedData(
+                "playback",
+                "Playback Test",
+                "5.12.1",
+                100,
+                100,
+                10f,
+                0f,
+                10f,
+                RenderPath.Mesh,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                meshes,
+                new byte[] { 1 },
+                markers);
+            return asset;
+        }
+
+        private static void DestroyOneSecondManagedAsset(LottieAsset asset)
+        {
+            for (var i = 0; i < asset.BakedFrameCount; i++)
+                Object.Destroy(asset.GetBakedFrame(i));
+            Object.Destroy(asset);
+        }
+
         private static bool HasVisiblePixels(Texture2D texture)
         {
             var pixels = texture.GetRawTextureData<Color32>();
@@ -268,6 +321,501 @@ namespace BabyCheese.Lottie.Tests
             {
                 if (marker.Name == "middle")
                     eventCount++;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator MarkerCallbackSeekAndPauseOwnTheFinalPlaybackState()
+        {
+            var asset = CreateOneSecondManagedAsset(new[]
+            {
+                new LottieMarker("middle", 0.5f, 0f)
+            });
+            var gameObject = new GameObject("Reentrant Marker Seek Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.LoopMode = LottieLoopMode.Once;
+            renderer.Play();
+            var eventCount = 0;
+            renderer.MarkerReached += OnMarker;
+
+            renderer.Advance(0.6f);
+
+            Assert.That(eventCount, Is.EqualTo(1));
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.75f).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.False);
+
+            renderer.MarkerReached -= OnMarker;
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+
+            void OnMarker(LottieMarker marker)
+            {
+                eventCount++;
+                renderer.SeekSeconds(0.75f);
+                renderer.Pause();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator MarkerCallbackPauseKeepsTheAdvancedTime()
+        {
+            var asset = CreateOneSecondManagedAsset(new[]
+            {
+                new LottieMarker("middle", 0.5f, 0f)
+            });
+            var gameObject = new GameObject("Reentrant Marker Pause Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.Play();
+            renderer.MarkerReached += OnMarker;
+
+            renderer.Advance(0.6f);
+
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.6f).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.False);
+
+            renderer.MarkerReached -= OnMarker;
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+
+            void OnMarker(LottieMarker marker)
+            {
+                renderer.Pause();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator MarkerCallbackCannotRecursivelyAdvanceTheClock()
+        {
+            var asset = CreateOneSecondManagedAsset(new[]
+            {
+                new LottieMarker("middle", 0.5f, 0f)
+            });
+            var gameObject = new GameObject("Nested Marker Advance Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.Play();
+            var eventCount = 0;
+            renderer.MarkerReached += OnMarker;
+
+            Assert.DoesNotThrow(() => renderer.Advance(0.6f));
+            Assert.That(eventCount, Is.EqualTo(1));
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.6f).Within(0.00001f));
+
+            renderer.MarkerReached -= OnMarker;
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+
+            void OnMarker(LottieMarker marker)
+            {
+                eventCount++;
+                renderer.Advance(0.6f);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator MarkerCallbackCanDisableRendererDuringAdvance()
+        {
+            var asset = CreateOneSecondManagedAsset(new[]
+            {
+                new LottieMarker("middle", 0.5f, 0f)
+            });
+            var gameObject = new GameObject("Reentrant Marker Disable Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.Play();
+            renderer.MarkerReached += OnMarker;
+
+            Assert.DoesNotThrow(() => renderer.Advance(0.6f));
+            Assert.That(gameObject.activeSelf, Is.False);
+
+            renderer.MarkerReached -= OnMarker;
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+
+            void OnMarker(LottieMarker marker)
+            {
+                gameObject.SetActive(false);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator NegativeLoopAdvanceWrapsInEitherDirectionAcrossMultipleCycles()
+        {
+            var asset = CreateOneSecondManagedAsset(Array.Empty<LottieMarker>());
+            var gameObject = new GameObject("Negative Loop Playback Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.LoopMode = LottieLoopMode.Loop;
+            renderer.SeekSeconds(0.2f);
+            renderer.Play();
+
+            renderer.Advance(-0.35f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.85f).Within(0.00001f));
+
+            renderer.Advance(-2.1f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.75f).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.True);
+
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator NegativeOnceAdvanceStopsAtTheSegmentStart()
+        {
+            var asset = CreateOneSecondManagedAsset(Array.Empty<LottieMarker>());
+            var gameObject = new GameObject("Negative Once Playback Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.LoopMode = LottieLoopMode.Once;
+            renderer.SeekSeconds(0.8f);
+            renderer.Play();
+
+            renderer.Advance(-0.3f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.5f).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.True);
+
+            renderer.Advance(-5f);
+            Assert.That(renderer.TimeSeconds, Is.Zero.Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.False);
+
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator OncePlaybackKeepsTheFinalManagedFrame()
+        {
+            var asset = CreateOneSecondManagedAsset(Array.Empty<LottieMarker>(), 10);
+            var gameObject = new GameObject("Once Final Frame Playback Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.LoopMode = LottieLoopMode.Once;
+            renderer.Play();
+
+            renderer.Advance(2f);
+
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(1f).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.False);
+            Assert.That(renderer.MeshFilter.sharedMesh, Is.SameAs(asset.GetBakedFrame(9)));
+
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator PingPongReflectsArbitrarilyLargeSignedAdvances()
+        {
+            var asset = CreateOneSecondManagedAsset(Array.Empty<LottieMarker>());
+            var gameObject = new GameObject("Large Ping Pong Playback Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.LoopMode = LottieLoopMode.PingPong;
+            renderer.Play();
+
+            renderer.Advance(10001.25f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.75f).Within(0.00001f));
+
+            renderer.Advance(0.25f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.5f).Within(0.00001f));
+
+            renderer.Advance(-3.75f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.25f).Within(0.00001f));
+
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator SegmentPlaybackNeverEscapesItsOwnBoundaries()
+        {
+            var asset = CreateOneSecondManagedAsset(Array.Empty<LottieMarker>());
+            var gameObject = new GameObject("Segment Boundary Playback Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.LoopMode = LottieLoopMode.Once;
+            renderer.PlaySegment(0.25f, 0.75f);
+
+            renderer.Advance(10f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.75f).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.False);
+
+            renderer.LoopMode = LottieLoopMode.Loop;
+            renderer.PlaySegment(0.25f, 0.75f);
+            renderer.Advance(-0.1f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.65f).Within(0.00001f));
+
+            renderer.Advance(1.1f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.25f).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.True);
+
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator DegenerateSegmentsSeekToTheirStartAndRemainStopped()
+        {
+            var asset = CreateOneSecondManagedAsset(new[]
+            {
+                new LottieMarker("point", 0.5f, 0f)
+            });
+            var gameObject = new GameObject("Degenerate Segment Playback Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.Play();
+
+            renderer.PlaySegment(0.4f, 0.4f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.4f).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.False);
+            renderer.Advance(0.2f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.4f).Within(0.00001f));
+            renderer.Stop();
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.4f).Within(0.00001f));
+
+            Assert.That(renderer.PlayMarker("point"), Is.True);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.5f).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.False);
+            renderer.Advance(0.2f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.5f).Within(0.00001f));
+            renderer.Stop();
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.5f).Within(0.00001f));
+
+            renderer.PlaySegment(0.8f, 0.2f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.8f).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.False);
+            renderer.Advance(-0.2f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.8f).Within(0.00001f));
+            renderer.Stop();
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.8f).Within(0.00001f));
+
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator NonFinitePlaybackInputsLeaveClockAndSegmentStateUnchanged()
+        {
+            var asset = CreateOneSecondManagedAsset(Array.Empty<LottieMarker>());
+            var gameObject = new GameObject("Non-Finite Playback Input Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.PlaySegment(0.2f, 0.8f);
+            renderer.SeekSeconds(0.4f);
+
+            renderer.SeekSeconds(float.NaN);
+            renderer.SeekFrame(float.PositiveInfinity);
+            renderer.SeekNormalized(float.NegativeInfinity);
+            renderer.Advance(float.NaN);
+            renderer.Advance(float.PositiveInfinity);
+            renderer.PlaySegment(float.NaN, 0.5f);
+            renderer.PlaySegment(0.5f, float.PositiveInfinity);
+
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.4f).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.True);
+            renderer.Stop();
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.2f).Within(0.00001f));
+
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator RendererLifecycleClearsStalePlayingState()
+        {
+            var asset = CreateOneSecondManagedAsset(Array.Empty<LottieMarker>());
+            var gameObject = new GameObject("Renderer Lifecycle Playback Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.Play();
+            Assert.That(renderer.IsPlaying, Is.True);
+
+            renderer.Asset = null;
+            Assert.That(renderer.IsPlaying, Is.False);
+
+            renderer.Asset = asset;
+            renderer.Play();
+            Assert.That(renderer.IsPlaying, Is.True);
+            gameObject.SetActive(false);
+            Assert.That(renderer.IsPlaying, Is.False);
+
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator ReverseLoopAtTheExactStartDoesNotCrossTheEndSeamEarly()
+        {
+            var asset = CreateOneSecondManagedAsset(new[]
+            {
+                new LottieMarker("start", 0f, 0f),
+                new LottieMarker("end", 1f, 0f)
+            });
+            var gameObject = new GameObject("Exact Reverse Loop Seam Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.LoopMode = LottieLoopMode.Loop;
+            renderer.SeekSeconds(0.25f);
+            var reached = new StringBuilder();
+            renderer.MarkerReached += OnMarker;
+
+            renderer.Advance(-0.25f);
+            Assert.That(renderer.TimeSeconds, Is.Zero.Within(0.00001f));
+            Assert.That(reached.ToString(), Is.EqualTo("start,"));
+
+            reached.Clear();
+            renderer.Advance(-0.1f);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(0.9f).Within(0.00001f));
+            Assert.That(reached.ToString(), Is.EqualTo("end,"));
+
+            renderer.MarkerReached -= OnMarker;
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+
+            void OnMarker(LottieMarker marker)
+            {
+                reached.Append(marker.Name).Append(',');
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator MarkerReplayIsBoundedForHugeLoopAndPingPongAdvances()
+        {
+            const string replayWarning =
+                "Marker events for Lottie asset 'Playback Test Asset' exceeded 1024 timeline traversals " +
+                "in one Advance call. Remaining marker callbacks were skipped; playback time was still advanced.";
+            var asset = CreateOneSecondManagedAsset(new[]
+            {
+                new LottieMarker("middle", 0.5f, 0f)
+            });
+            var gameObject = new GameObject("Bounded Marker Replay Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            var eventCount = 0;
+            renderer.MarkerReached += OnMarker;
+
+            LogAssert.Expect(LogType.Warning, replayWarning);
+            renderer.LoopMode = LottieLoopMode.Loop;
+            renderer.Advance(1e20f);
+            Assert.That(eventCount, Is.EqualTo(1024));
+            Assert.That(float.IsNaN(renderer.TimeSeconds), Is.False);
+            Assert.That(float.IsInfinity(renderer.TimeSeconds), Is.False);
+
+            renderer.LoopMode = LottieLoopMode.PingPong;
+            renderer.SeekSeconds(0f);
+            renderer.Advance(1e20f);
+            Assert.That(eventCount, Is.EqualTo(2048));
+            Assert.That(float.IsNaN(renderer.TimeSeconds), Is.False);
+            Assert.That(float.IsInfinity(renderer.TimeSeconds), Is.False);
+
+            renderer.MarkerReached -= OnMarker;
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+
+            void OnMarker(LottieMarker marker)
+            {
+                if (marker.Name == "middle")
+                    eventCount++;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator MarkerCallbacksUseStableChronologicalImportOrder()
+        {
+            var asset = CreateOneSecondManagedAsset(new[]
+            {
+                new LottieMarker("late", 0.9f, 0f),
+                new LottieMarker("equal-first", 0.5f, 0f),
+                new LottieMarker("early", 0.1f, 0f),
+                new LottieMarker("equal-second", 0.5f, 0f)
+            });
+            var gameObject = new GameObject("Chronological Marker Playback Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.LoopMode = LottieLoopMode.Once;
+            var reached = new StringBuilder();
+            renderer.MarkerReached += OnMarker;
+
+            renderer.Advance(1f);
+
+            Assert.That(
+                reached.ToString(),
+                Is.EqualTo("early,equal-first,equal-second,late,"));
+
+            reached.Clear();
+            renderer.SeekSeconds(1f);
+            renderer.Advance(-1f);
+            Assert.That(
+                reached.ToString(),
+                Is.EqualTo("late,equal-first,equal-second,early,"));
+
+            renderer.MarkerReached -= OnMarker;
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+
+            void OnMarker(LottieMarker marker)
+            {
+                reached.Append(marker.Name).Append(',');
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator MarkersFollowForwardReverseAndPingPongBoundaryTraversalOnce()
+        {
+            var asset = CreateOneSecondManagedAsset(new[]
+            {
+                new LottieMarker("start", 0f, 0f),
+                new LottieMarker("early", 0.1f, 0f),
+                new LottieMarker("middle", 0.5f, 0f),
+                new LottieMarker("late", 0.9f, 0f),
+                new LottieMarker("end", 1f, 0f)
+            });
+            var gameObject = new GameObject("Wrapped Marker Playback Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            renderer.LoopMode = LottieLoopMode.Loop;
+            renderer.SeekSeconds(0.8f);
+            var reached = new StringBuilder();
+            renderer.MarkerReached += OnMarker;
+
+            renderer.Advance(0.4f);
+            Assert.That(reached.ToString(), Is.EqualTo("late,end,start,early,"));
+
+            reached.Clear();
+            renderer.Advance(-0.4f);
+            Assert.That(reached.ToString(), Is.EqualTo("early,start,end,late,"));
+
+            reached.Clear();
+            renderer.LoopMode = LottieLoopMode.PingPong;
+            renderer.SeekSeconds(0.8f);
+            renderer.Advance(0.4f);
+            Assert.That(reached.ToString(), Is.EqualTo("late,end,late,"));
+
+            renderer.MarkerReached -= OnMarker;
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+
+            void OnMarker(LottieMarker marker)
+            {
+                reached.Append(marker.Name).Append(',');
             }
         }
     }

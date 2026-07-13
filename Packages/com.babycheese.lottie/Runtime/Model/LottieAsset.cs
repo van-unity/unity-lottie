@@ -20,7 +20,31 @@ namespace BabyCheese.Lottie
         Effects = 1 << 4,
         Text = 1 << 5,
         Images = 1 << 6,
-        Expressions = 1 << 7
+        Expressions = 1 << 7,
+        Gradients = 1 << 8,
+        TrimPaths = 1 << 9,
+        Repeaters = 1 << 10,
+        DashedStrokes = 1 << 11,
+        UnsupportedLineJoins = 1 << 12,
+        Precompositions = 1 << 13,
+        SolidLayers = 1 << 14,
+        TimeRemapping = 1 << 15,
+        ThreeDimensionalLayers = 1 << 16,
+        ComplexShapeGroups = 1 << 17,
+        UnsupportedLayerTypes = 1 << 18,
+        UnknownLayerTypes = 1 << 19,
+        UnsupportedShapeTypes = 1 << 20,
+        UnknownShapeTypes = 1 << 21,
+        AutoOrient = 1 << 22,
+        MotionBlur = 1 << 23,
+        LayerStyles = 1 << 24,
+        EvenOddFills = 1 << 25,
+        PolystarRoundness = 1 << 26,
+        AnimatedMiterLimits = 1 << 27,
+        UnsafePaintOrder = 1 << 28,
+        TopologyChangingPaths = 1 << 29,
+        MalformedShapePayloads = 1 << 30,
+        InvalidStrokeStyles = int.MinValue
     }
 
     [Serializable]
@@ -123,7 +147,35 @@ namespace BabyCheese.Lottie
             bakedFrames = importedFrames ?? Array.Empty<Mesh>();
             sourceJsonUtf8 = importedJson ?? Array.Empty<byte>();
             markers = importedMarkers ?? Array.Empty<LottieMarker>();
+            SortMarkersByTime(markers);
             isValid = width > 0 && height > 0 && frameRate > 0f && outFrame > inFrame && sourceJsonUtf8.Length > 0;
+        }
+
+        private static void SortMarkersByTime(LottieMarker[] importedMarkers)
+        {
+            // Stable insertion sort keeps equal-time markers in source order and runs once at import.
+            for (var index = 1; index < importedMarkers.Length; index++)
+            {
+                LottieMarker marker = importedMarkers[index];
+                var destination = index - 1;
+                while (destination >= 0 && ComesAfter(importedMarkers[destination], marker))
+                {
+                    importedMarkers[destination + 1] = importedMarkers[destination];
+                    destination--;
+                }
+                importedMarkers[destination + 1] = marker;
+            }
+        }
+
+        private static bool ComesAfter(LottieMarker existing, LottieMarker incoming)
+        {
+            bool existingFinite = !float.IsNaN(existing.TimeSeconds) && !float.IsInfinity(existing.TimeSeconds);
+            bool incomingFinite = !float.IsNaN(incoming.TimeSeconds) && !float.IsInfinity(incoming.TimeSeconds);
+            if (existingFinite != incomingFinite)
+                return !existingFinite;
+            if (!existingFinite)
+                return false;
+            return existing.TimeSeconds > incoming.TimeSeconds;
         }
     }
 }

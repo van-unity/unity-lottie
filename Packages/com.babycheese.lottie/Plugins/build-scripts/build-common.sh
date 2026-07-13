@@ -26,6 +26,7 @@ readonly THORVG_REF="v1.0.7"
 readonly THORVG_COMMIT="1eef89b3ae16e7a00ccc7d8fadb493cc27f56d26"
 readonly THORVG_REPOSITORY="https://github.com/thorvg/thorvg.git"
 readonly THORVG_SOURCE="$SOURCES_ROOT/thorvg"
+readonly THORVG_STATIC_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-static-weak-allocators.patch"
 
 readonly HARFBUZZ_VERSION="14.2.1"
 readonly HARFBUZZ_REF="14.2.1"
@@ -180,6 +181,36 @@ assert_all_sources() {
   assert_pinned_source "FreeType" "$FREETYPE_SOURCE" "$FREETYPE_COMMIT"
 }
 
+prepare_static_thorvg_source() {
+  local destination="$1"
+  local archive="$destination.tar"
+  local weak_allocator_count=""
+
+  case "$destination/" in
+    "$BUILD_ROOT/"*) ;;
+    *) die "Refusing to prepare a patched source outside $BUILD_ROOT: $destination" ;;
+  esac
+  [[ -f "$THORVG_STATIC_PATCH" ]] || die "ThorVG static-link patch is missing: $THORVG_STATIC_PATCH"
+
+  mkdir -p -- "$destination"
+  "$GIT_BIN" -C "$THORVG_SOURCE" archive \
+    --format=tar \
+    --output="$archive" \
+    "$THORVG_COMMIT"
+  tar -xf "$archive" -C "$destination"
+  rm -f -- "$archive"
+  (
+    cd -- "$destination"
+    GIT_CEILING_DIRECTORIES="$BUILD_ROOT" "$GIT_BIN" apply --check --verbose "$THORVG_STATIC_PATCH"
+    GIT_CEILING_DIRECTORIES="$BUILD_ROOT" "$GIT_BIN" apply --verbose "$THORVG_STATIC_PATCH"
+  )
+  weak_allocator_count="$(grep -cF '__attribute__((weak))' "$destination/src/renderer/tvgInitializer.cpp" || true)"
+  [[ "$weak_allocator_count" == 4 ]] || die "ThorVG static-link allocator patch verification failed"
+
+  THORVG_BUILD_SOURCE="$destination"
+  log "Prepared ThorVG static-link source with weak replaceable allocators"
+}
+
 fetch_repository() {
   local name="$1"
   local repository="$2"
@@ -295,10 +326,11 @@ build_thorvg() {
   local cross_file="$3"
   local library_type="$4"
   local thread_support="$5"
+  local source="${THORVG_BUILD_SOURCE:-$THORVG_SOURCE}"
 
   reset_build_directory "$build_directory"
   log "Configuring ThorVG $THORVG_VERSION ($library_type, threads=$thread_support)"
-  "$MESON_BIN" setup "$build_directory" "$THORVG_SOURCE" \
+  "$MESON_BIN" setup "$build_directory" "$source" \
     --cross-file "$cross_file" \
     --prefix "$prefix" \
     --libdir lib \

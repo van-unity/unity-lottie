@@ -1,0 +1,19 @@
+diff --git a/src/renderer/tvgInitializer.cpp b/src/renderer/tvgInitializer.cpp
+--- a/src/renderer/tvgInitializer.cpp
++++ b/src/renderer/tvgInitializer.cpp
+@@ -136,2 +136,2 @@
+-void* operator new(std::size_t size)
++__attribute__((weak)) void* operator new(std::size_t size)
+ {
+@@ -142,2 +142,2 @@
+-void operator delete(void* ptr) noexcept
++__attribute__((weak)) void operator delete(void* ptr) noexcept
+ {
+@@ -148,2 +148,2 @@
+-void* operator new[](std::size_t size)
++__attribute__((weak)) void* operator new[](std::size_t size)
+ {
+@@ -154,2 +154,2 @@
+-void operator delete[](void* ptr) noexcept
++__attribute__((weak)) void operator delete[](void* ptr) noexcept
+ {

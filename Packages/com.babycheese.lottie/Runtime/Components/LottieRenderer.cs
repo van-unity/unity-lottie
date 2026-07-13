@@ -16,6 +16,7 @@ namespace BabyCheese.Lottie
     public sealed class LottieRenderer : MonoBehaviour
     {
         private const string DefaultMaterialResourcePath = "BabyCheese/LottieDefault";
+        private const int MaxMarkerTraversalsPerAdvance = 1024;
 
         [SerializeField] private LottieAsset asset;
         [SerializeField] private bool playOnEnable = true;
@@ -37,7 +38,10 @@ namespace BabyCheese.Lottie
         private bool pingPongForward = true;
         private bool warnedAboutFallback;
         private bool warnedAboutNativeLimitations;
+        private bool warnedAboutMarkerReplayLimit;
         private LottieAsset preparedAsset;
+        private ulong playbackRevision;
+        private bool advanceInProgress;
 
         public event Action<LottieMarker> MarkerReached;
 
@@ -49,6 +53,7 @@ namespace BabyCheese.Lottie
                 if (asset == value)
                     return;
                 asset = value;
+                playbackRevision++;
                 if (isActiveAndEnabled)
                     Prepare();
             }
@@ -60,7 +65,17 @@ namespace BabyCheese.Lottie
             ? Mathf.Clamp01(timeSeconds / asset.DurationSeconds)
             : 0f;
         public float Speed { get => speed; set => speed = value; }
-        public LottieLoopMode LoopMode { get => loopMode; set => loopMode = value; }
+        public LottieLoopMode LoopMode
+        {
+            get => loopMode;
+            set
+            {
+                if (loopMode == value)
+                    return;
+                loopMode = value;
+                playbackRevision++;
+            }
+        }
         public bool Billboard { get => billboard; set => billboard = value; }
         public RenderPath ActiveRenderPath => backend is ThorVGBackend ? RenderPath.Native : RenderPath.Mesh;
         public Texture OutputTexture => (backend as ThorVGBackend)?.OutputTexture;
@@ -87,12 +102,15 @@ namespace BabyCheese.Lottie
 
         private void OnDisable()
         {
+            playbackRevision++;
+            playing = false;
             ReleaseBackend();
             ReleaseOwnedMaterial();
         }
 
         private void OnDestroy()
         {
+            playbackRevision++;
             ReleaseBackend();
             ReleaseOwnedMaterial();
         }
@@ -132,50 +150,62 @@ namespace BabyCheese.Lottie
                 segmentEnd = asset.DurationSeconds;
             }
             playing = true;
+            playbackRevision++;
         }
 
         public void Pause()
         {
             playing = false;
+            playbackRevision++;
         }
 
         public void Stop()
         {
             playing = false;
             pingPongForward = true;
+            playbackRevision++;
             SeekSeconds(segmentStart);
         }
 
         public void SeekSeconds(float seconds)
         {
-            if (asset == null)
+            if (asset == null || float.IsNaN(seconds) || float.IsInfinity(seconds))
                 return;
             timeSeconds = Mathf.Clamp(seconds, 0f, asset.DurationSeconds);
+            playbackRevision++;
             backend?.Evaluate(timeSeconds);
         }
 
         public void SeekFrame(float frame)
         {
-            if (asset == null || asset.FrameRate <= 0f)
+            if (asset == null || asset.FrameRate <= 0f ||
+                float.IsNaN(frame) || float.IsInfinity(frame))
                 return;
             SeekSeconds((frame - asset.InFrame) / asset.FrameRate);
         }
 
         public void SeekNormalized(float normalized)
         {
-            if (asset == null)
+            if (asset == null || float.IsNaN(normalized) || float.IsInfinity(normalized))
                 return;
             SeekSeconds(Mathf.Clamp01(normalized) * asset.DurationSeconds);
         }
 
         public void PlaySegment(float startSeconds, float endSeconds)
         {
-            if (asset == null)
+            if (asset == null ||
+                float.IsNaN(startSeconds) || float.IsInfinity(startSeconds) ||
+                float.IsNaN(endSeconds) || float.IsInfinity(endSeconds))
                 return;
             segmentStart = Mathf.Clamp(startSeconds, 0f, asset.DurationSeconds);
             segmentEnd = Mathf.Clamp(endSeconds, segmentStart, asset.DurationSeconds);
             pingPongForward = true;
             SeekSeconds(segmentStart);
+            if (segmentEnd <= segmentStart)
+            {
+                playing = false;
+                return;
+            }
             Play();
         }
 
@@ -198,59 +228,82 @@ namespace BabyCheese.Lottie
         /// <summary>Advances playback without reading Unity time; useful for deterministic callers and tests.</summary>
         public void Advance(float deltaSeconds)
         {
-            if (asset == null || backend == null || deltaSeconds == 0f)
+            if (advanceInProgress || asset == null || backend == null || deltaSeconds == 0f ||
+                float.IsNaN(deltaSeconds) || float.IsInfinity(deltaSeconds))
                 return;
 
-            var start = segmentStart;
-            var end = segmentEnd > start ? segmentEnd : asset.DurationSeconds;
-            var previous = timeSeconds;
-            var delta = pingPongForward ? deltaSeconds : -deltaSeconds;
-            var next = previous + delta;
-            var wrapped = false;
-
-            if (pingPongForward && next >= end)
+            advanceInProgress = true;
+            try
             {
+                var start = segmentStart;
+                var end = segmentEnd;
+                if (end <= start)
+                    return;
+
+                var previous = Mathf.Clamp(timeSeconds, start, end);
+                var initialPingPongForward = pingPongForward;
+                float next;
                 switch (loopMode)
                 {
                     case LottieLoopMode.Once:
-                        next = end;
-                        playing = false;
+                        next = Mathf.Clamp(previous + deltaSeconds, start, end);
+                        if (deltaSeconds > 0f
+                                ? previous + deltaSeconds >= end
+                                : previous + deltaSeconds <= start)
+                        {
+                            playing = false;
+                        }
                         break;
                     case LottieLoopMode.Loop:
-                        next = start + Mathf.Repeat(next - start, end - start);
-                        wrapped = true;
+                        next = Repeat(previous, deltaSeconds, start, end);
                         break;
                     case LottieLoopMode.PingPong:
-                        next = end - Mathf.Repeat(next - end, end - start);
-                        pingPongForward = false;
+                        next = Reflect(previous, deltaSeconds, start, end);
+                        break;
+                    default:
+                        return;
+                }
+
+                timeSeconds = Mathf.Clamp(next, start, end);
+                backend.Evaluate(timeSeconds);
+                playbackRevision++;
+                var expectedRevision = playbackRevision;
+
+                switch (loopMode)
+                {
+                    case LottieLoopMode.Once:
+                        RaiseMarkers(previous, next, deltaSeconds > 0f, expectedRevision);
+                        break;
+                    case LottieLoopMode.Loop:
+                        RaiseLoopMarkers(previous, deltaSeconds, start, end, expectedRevision);
+                        break;
+                    case LottieLoopMode.PingPong:
+                        RaisePingPongMarkers(
+                            previous,
+                            deltaSeconds,
+                            start,
+                            end,
+                            initialPingPongForward,
+                            expectedRevision);
                         break;
                 }
             }
-            else if (!pingPongForward && next <= start)
+            finally
             {
-                if (loopMode == LottieLoopMode.PingPong)
-                {
-                    next = start + Mathf.Repeat(start - next, end - start);
-                    pingPongForward = true;
-                }
-                else
-                {
-                    next = start;
-                }
+                advanceInProgress = false;
             }
-
-            RaiseMarkers(previous, next, wrapped, start, end);
-            timeSeconds = Mathf.Clamp(next, start, end);
-            backend.Evaluate(timeSeconds);
         }
 
         private void Prepare()
         {
+            playbackRevision++;
+            playing = false;
             if (preparedAsset != asset)
             {
                 preparedAsset = asset;
                 warnedAboutFallback = false;
                 warnedAboutNativeLimitations = false;
+                warnedAboutMarkerReplayLimit = false;
             }
             ReleaseBackend();
             CacheComponents();
@@ -328,24 +381,220 @@ namespace BabyCheese.Lottie
                 this);
         }
 
-        private void RaiseMarkers(float previous, float next, bool wrapped, float start, float end)
+        private float Repeat(float previous, float deltaSeconds, float start, float end)
         {
-            var callback = MarkerReached;
-            if (callback == null || asset == null)
+            var length = (double)end - start;
+            var repeated = ((double)previous - start + deltaSeconds) % length;
+            if (repeated < 0d)
+                repeated += length;
+            return start + (float)repeated;
+        }
+
+        private float Reflect(float previous, float deltaSeconds, float start, float end)
+        {
+            var length = (double)end - start;
+            var period = length * 2d;
+            var offset = (double)previous - start;
+            var phase = pingPongForward ? offset : period - offset;
+            phase = (phase + deltaSeconds) % period;
+            if (phase < 0d)
+                phase += period;
+
+            if (phase < length)
+            {
+                pingPongForward = true;
+                return start + (float)phase;
+            }
+
+            pingPongForward = false;
+            return end - (float)(phase - length);
+        }
+
+        private bool RaiseLoopMarkers(
+            float previous,
+            float deltaSeconds,
+            float start,
+            float end,
+            ulong expectedRevision)
+        {
+            if (!HasMarkersInRange(start, end))
+                return true;
+
+            var forward = deltaSeconds > 0f;
+            var remaining = Math.Abs((double)deltaSeconds);
+            var current = (double)previous;
+            var traversals = 0;
+            while (remaining > 0d)
+            {
+                if (traversals >= MaxMarkerTraversalsPerAdvance)
+                {
+                    WarnAboutMarkerReplayLimit();
+                    return true;
+                }
+                traversals++;
+
+                var boundary = forward ? end : start;
+                var distance = Math.Abs(boundary - current);
+                var arrivesWithoutWrapping = forward ? remaining < distance : remaining <= distance;
+                if (arrivesWithoutWrapping)
+                {
+                    var next = current + (forward ? remaining : -remaining);
+                    return RaiseMarkers(
+                        (float)current,
+                        (float)next,
+                        forward,
+                        expectedRevision);
+                }
+
+                if (!RaiseMarkers((float)current, boundary, forward, expectedRevision))
+                    return false;
+                remaining -= distance;
+                current = forward ? start : end;
+                if (!RaiseMarkersAt((float)current, expectedRevision))
+                    return false;
+            }
+
+            return true;
+        }
+
+        private bool RaisePingPongMarkers(
+            float previous,
+            float deltaSeconds,
+            float start,
+            float end,
+            bool initialForward,
+            ulong expectedRevision)
+        {
+            if (!HasMarkersInRange(start, end))
+                return true;
+
+            var forward = deltaSeconds > 0f ? initialForward : !initialForward;
+            var remaining = Math.Abs((double)deltaSeconds);
+            var current = (double)previous;
+            var traversals = 0;
+            while (remaining > 0d)
+            {
+                if (traversals >= MaxMarkerTraversalsPerAdvance)
+                {
+                    WarnAboutMarkerReplayLimit();
+                    return true;
+                }
+                traversals++;
+
+                var boundary = forward ? end : start;
+                var distance = Math.Abs(boundary - current);
+                if (remaining < distance)
+                {
+                    var next = current + (forward ? remaining : -remaining);
+                    return RaiseMarkers(
+                        (float)current,
+                        (float)next,
+                        forward,
+                        expectedRevision);
+                }
+
+                if (!RaiseMarkers((float)current, boundary, forward, expectedRevision))
+                    return false;
+                remaining -= distance;
+                current = boundary;
+                forward = !forward;
+            }
+
+            return true;
+        }
+
+        private void WarnAboutMarkerReplayLimit()
+        {
+            if (warnedAboutMarkerReplayLimit)
                 return;
+
+            warnedAboutMarkerReplayLimit = true;
+            Debug.LogWarning(
+                $"Marker events for Lottie asset '{asset.name}' exceeded {MaxMarkerTraversalsPerAdvance} " +
+                "timeline traversals in one Advance call. Remaining marker callbacks were skipped; " +
+                "playback time was still advanced.",
+                this);
+        }
+
+        private bool HasMarkersInRange(float start, float end)
+        {
+            if (MarkerReached == null || asset == null)
+                return false;
 
             var markers = asset.Markers;
             for (var i = 0; i < markers.Length; i++)
             {
-                var markerTime = markers[i].TimeSeconds;
-                var crossed = wrapped
-                    ? markerTime > previous && markerTime <= end || markerTime >= start && markerTime <= next
-                    : pingPongForward
-                        ? markerTime > previous && markerTime <= next
-                        : markerTime < previous && markerTime >= next;
-                if (crossed)
-                    callback(markers[i]);
+                if (markers[i].TimeSeconds >= start && markers[i].TimeSeconds <= end)
+                    return true;
             }
+            return false;
+        }
+
+        private bool RaiseMarkers(
+            float previous,
+            float next,
+            bool forward,
+            ulong expectedRevision)
+        {
+            var callback = MarkerReached;
+            if (callback == null || asset == null)
+                return true;
+
+            var markers = asset.Markers;
+            if (forward)
+            {
+                for (var i = 0; i < markers.Length; i++)
+                {
+                    var markerTime = markers[i].TimeSeconds;
+                    if (markerTime > previous && markerTime <= next)
+                    {
+                        callback(markers[i]);
+                        if (playbackRevision != expectedRevision)
+                            return false;
+                    }
+                }
+                return true;
+            }
+
+            for (var index = markers.Length - 1; index >= 0;)
+            {
+                var markerTime = markers[index].TimeSeconds;
+                var firstAtTime = index;
+                while (firstAtTime > 0 && markers[firstAtTime - 1].TimeSeconds == markerTime)
+                    firstAtTime--;
+                if (markerTime < previous && markerTime >= next)
+                {
+                    for (var stableIndex = firstAtTime; stableIndex <= index; stableIndex++)
+                    {
+                        callback(markers[stableIndex]);
+                        if (playbackRevision != expectedRevision)
+                            return false;
+                    }
+                }
+                index = firstAtTime - 1;
+            }
+
+            return true;
+        }
+
+        private bool RaiseMarkersAt(float time, ulong expectedRevision)
+        {
+            var callback = MarkerReached;
+            if (callback == null || asset == null)
+                return true;
+
+            var markers = asset.Markers;
+            for (var i = 0; i < markers.Length; i++)
+            {
+                if (markers[i].TimeSeconds == time)
+                {
+                    callback(markers[i]);
+                    if (playbackRevision != expectedRevision)
+                        return false;
+                }
+            }
+
+            return true;
         }
 
         private void CacheComponents()
@@ -397,6 +646,7 @@ namespace BabyCheese.Lottie
 
         internal void ReleaseResourcesForAssemblyReload()
         {
+            playbackRevision++;
             ReleaseBackend();
             ReleaseOwnedMaterial();
         }

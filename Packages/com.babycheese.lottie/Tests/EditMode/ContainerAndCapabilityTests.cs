@@ -5,6 +5,7 @@ using System.Text;
 using BabyCheese.Lottie.Editor;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEngine;
 
 namespace BabyCheese.Lottie.Tests
 {
@@ -150,8 +151,13 @@ namespace BabyCheese.Lottie.Tests
         public void CapabilityAnalysisKeepsMeshForSupportedFeatures()
         {
             string json =
-                "{\"layers\":[{\"ty\":4,\"bm\":0,\"tt\":0,\"td\":0," +
-                "\"masksProperties\":[],\"ef\":[],\"ks\":{\"p\":{\"i\":{\"x\":0.5}}}}]}";
+                "{\"meta\":{\"x\":\"source-id\"},\"layers\":[" +
+                "{\"ty\":3,\"ind\":1,\"ks\":{\"p\":{\"k\":[8,8]}}}," +
+                "{\"ty\":4,\"parent\":1,\"bm\":0,\"tt\":0,\"td\":0," +
+                "\"ao\":0,\"mb\":0,\"sy\":[],\"masksProperties\":[],\"ef\":[],\"shapes\":[" +
+                "{\"ty\":\"gr\",\"it\":[" +
+                "{\"ty\":\"rc\"},{\"ty\":\"st\",\"lc\":2,\"lj\":1,\"d\":[]}," +
+                "{\"ty\":\"fl\",\"r\":1},{\"ty\":\"tr\"}]}]}]}";
 
             LottieCapabilityResult result =
                 LottieCapabilityAnalysis.AnalyzeJson(Encoding.UTF8.GetBytes(json));
@@ -168,8 +174,9 @@ namespace BabyCheese.Lottie.Tests
                 "{\"layers\":[" +
                 "{\"ty\":4,\"masksProperties\":[{}],\"tt\":1,\"bm\":1,\"ef\":[{}]," +
                 "\"shapes\":[{\"ty\":\"gr\",\"it\":[{\"ty\":\"mm\"}]}]}," +
-                "{\"ty\":4,\"td\":1},{\"ty\":5},{\"ty\":2}," +
-                "{\"ty\":4,\"ks\":{\"r\":{\"x\":\"time * 2\"}}}]}";
+                "{\"ty\":4,\"td\":1,\"shapes\":[]},{\"ty\":5},{\"ty\":2}," +
+                "{\"ty\":4,\"shapes\":[],\"ks\":{\"r\":{\"a\":0,\"k\":0," +
+                "\"x\":\"time * 2\"}}}]}";
 
             LottieCapabilityResult result =
                 LottieCapabilityAnalysis.AnalyzeJson(Encoding.UTF8.GetBytes(json));
@@ -189,6 +196,341 @@ namespace BabyCheese.Lottie.Tests
                 result.Summary,
                 Is.EqualTo(
                     "Native: masks, track mattes, merge paths, blend modes, effects, text, images, expressions."));
+        }
+
+        [TestCase("{\"ty\":\"gf\"}", LottieFeature.Gradients)]
+        [TestCase("{\"ty\":\"tm\"}", LottieFeature.TrimPaths)]
+        [TestCase("{\"ty\":\"rp\"}", LottieFeature.Repeaters)]
+        [TestCase("{\"ty\":\"st\",\"d\":[{}]}", LottieFeature.DashedStrokes)]
+        [TestCase("{\"ty\":\"st\",\"lj\":2}", LottieFeature.UnsupportedLineJoins)]
+        [TestCase("{\"ty\":\"st\",\"lj\":3}", LottieFeature.UnsupportedLineJoins)]
+        [TestCase("{\"ty\":\"fl\",\"r\":2}", LottieFeature.EvenOddFills)]
+        [TestCase(
+            "{\"ty\":\"sr\",\"pt\":{\"a\":0,\"k\":5},\"os\":{\"a\":0,\"k\":20}}",
+            LottieFeature.PolystarRoundness)]
+        [TestCase("{\"ty\":\"sr\",\"pt\":{\"a\":0,\"k\":3.5}}", LottieFeature.PolystarRoundness)]
+        [TestCase(
+            "{\"ty\":\"sr\",\"pt\":{\"a\":1,\"k\":[" +
+            "{\"t\":0,\"s\":[3],\"e\":[4]},{\"t\":10,\"s\":[4]}]}}",
+            LottieFeature.PolystarRoundness)]
+        [TestCase("{\"ty\":\"st\",\"ml2\":{\"a\":0,\"k\":4}}", LottieFeature.AnimatedMiterLimits)]
+        [TestCase("{\"ty\":\"st\",\"lc\":4}", LottieFeature.InvalidStrokeStyles)]
+        [TestCase("{\"ty\":\"st\",\"lj\":\"round\"}", LottieFeature.InvalidStrokeStyles)]
+        [TestCase("{\"ty\":\"fl\"},{\"ty\":\"rc\"}", LottieFeature.UnsafePaintOrder)]
+        [TestCase(
+            "{\"ty\":\"rc\"},{\"ty\":\"fl\"},{\"ty\":\"st\"}",
+            LottieFeature.UnsafePaintOrder)]
+        [TestCase("{\"ty\":\"sr\",\"pt\":3}", LottieFeature.MalformedShapePayloads)]
+        [TestCase(
+            "{\"ty\":\"sr\",\"pt\":{\"a\":1,\"k\":3}}",
+            LottieFeature.MalformedShapePayloads)]
+        [TestCase(
+            "{\"ty\":\"sr\",\"pt\":{\"a\":1,\"k\":[3]}}",
+            LottieFeature.MalformedShapePayloads)]
+        [TestCase("{\"ty\":\"gr\"}", LottieFeature.MalformedShapePayloads)]
+        [TestCase(
+            "{\"ty\":\"sh\",\"ks\":{\"a\":0,\"k\":{" +
+            "\"v\":[[],[]],\"i\":[[],[]],\"o\":[[],[]],\"c\":false}}}",
+            LottieFeature.MalformedShapePayloads)]
+        [TestCase(
+            "{\"ty\":\"gr\",\"it\":[" +
+            "{\"ty\":\"gr\",\"it\":[{\"ty\":\"rc\"},{\"ty\":\"fl\"}]}," +
+            "{\"ty\":\"fl\"}]}",
+            LottieFeature.ComplexShapeGroups)]
+        [TestCase(
+            "{\"ty\":\"sh\",\"ks\":{\"a\":1,\"k\":[{\"t\":0," +
+            "\"s\":[{\"v\":[[0,0],[10,0]],\"i\":[[0,0],[0,0]]," +
+            "\"o\":[[0,0],[0,0]],\"c\":false}]," +
+            "\"e\":[{\"v\":[[0,0],[10,0],[5,10]],\"i\":[[0,0],[0,0],[0,0]]," +
+            "\"o\":[[0,0],[0,0],[0,0]],\"c\":false}]}]}}",
+            LottieFeature.TopologyChangingPaths)]
+        [TestCase(
+            "{\"ty\":\"gr\",\"it\":[{\"ty\":\"fl\"},{\"ty\":\"fl\"}]}",
+            LottieFeature.ComplexShapeGroups)]
+        [TestCase(
+            "{\"ty\":\"gr\",\"it\":[{\"ty\":\"rc\"},{\"ty\":\"el\"},{\"ty\":\"fl\"}]}",
+            LottieFeature.ComplexShapeGroups)]
+        [TestCase("{\"ty\":\"rd\"}", LottieFeature.UnsupportedShapeTypes)]
+        [TestCase("{\"ty\":\"future-shape\"}", LottieFeature.UnknownShapeTypes)]
+        public void CapabilityAnalysisRoutesUnsupportedShapeConstruct(
+            string shapeJson,
+            LottieFeature expectedFeature)
+        {
+            string json = "{\"layers\":[{\"ty\":4,\"shapes\":[" + shapeJson + "]}]}";
+
+            LottieCapabilityResult result =
+                LottieCapabilityAnalysis.AnalyzeJson(Encoding.UTF8.GetBytes(json));
+
+            Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(result.Features, Is.EqualTo(expectedFeature));
+        }
+
+        [TestCase("{\"ty\":0}", LottieFeature.Precompositions)]
+        [TestCase("{\"ty\":1}", LottieFeature.SolidLayers)]
+        [TestCase("{\"ty\":4,\"shapes\":[],\"tm\":{\"k\":0}}", LottieFeature.TimeRemapping)]
+        [TestCase("{\"ty\":4,\"shapes\":[],\"ddd\":1}", LottieFeature.ThreeDimensionalLayers)]
+        [TestCase("{\"ty\":4,\"shapes\":[],\"ao\":1}", LottieFeature.AutoOrient)]
+        [TestCase("{\"ty\":4,\"shapes\":[],\"mb\":1}", LottieFeature.MotionBlur)]
+        [TestCase("{\"ty\":4,\"shapes\":[],\"sy\":[{}]}", LottieFeature.LayerStyles)]
+        [TestCase("{\"ty\":4}", LottieFeature.MalformedShapePayloads)]
+        [TestCase("{\"ty\":6}", LottieFeature.UnsupportedLayerTypes)]
+        [TestCase("{\"ty\":99}", LottieFeature.UnknownLayerTypes)]
+        public void CapabilityAnalysisRoutesUnsupportedLayerConstruct(
+            string layerJson,
+            LottieFeature expectedFeature)
+        {
+            string json = "{\"layers\":[" + layerJson + "]}";
+
+            LottieCapabilityResult result =
+                LottieCapabilityAnalysis.AnalyzeJson(Encoding.UTF8.GetBytes(json));
+
+            Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(result.Features, Is.EqualTo(expectedFeature));
+        }
+
+        [Test]
+        public void CapabilityAnalysisKeepsIndependentPaintedGroupsAndHiddenItemsOnMesh()
+        {
+            string json =
+                "{\"layers\":[{\"ty\":4,\"shapes\":[" +
+                "{\"ty\":\"future-shape\",\"hd\":true," +
+                "\"ks\":{\"a\":0,\"k\":0,\"x\":\"time * 10\"}}," +
+                "{\"ty\":\"gr\",\"it\":[{\"ty\":\"rc\"},{\"ty\":\"fl\"},{\"ty\":\"tr\"}]}," +
+                "{\"ty\":\"gr\",\"it\":[{\"ty\":\"el\"},{\"ty\":\"fl\"},{\"ty\":\"tr\"}]}]}]}";
+
+            LottieCapabilityResult result =
+                LottieCapabilityAnalysis.AnalyzeJson(Encoding.UTF8.GetBytes(json));
+
+            Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(result.Features, Is.EqualTo(LottieFeature.None));
+        }
+
+        [Test]
+        public void CapabilityAnalysisKeepsSupportedStrokeOverFillOrderOnMesh()
+        {
+            const string json =
+                "{\"layers\":[{\"ty\":4,\"shapes\":[" +
+                "{\"ty\":\"rc\"},{\"ty\":\"st\"},{\"ty\":\"fl\"}]}]}";
+
+            LottieCapabilityResult result =
+                LottieCapabilityAnalysis.AnalyzeJson(Encoding.UTF8.GetBytes(json));
+
+            Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(result.Features, Is.EqualTo(LottieFeature.None));
+        }
+
+        [Test]
+        public void CapabilityAnalysisIgnoresHiddenLayerRenderContent()
+        {
+            const string json =
+                "{\"layers\":[" +
+                "{\"ty\":5,\"hd\":true}," +
+                "{\"ty\":99,\"hd\":true,\"ef\":[{}]}," +
+                "{\"ty\":4,\"shapes\":[{\"ty\":\"rc\"},{\"ty\":\"fl\"}]}]}";
+
+            LottieCapabilityResult result =
+                LottieCapabilityAnalysis.AnalyzeJson(Encoding.UTF8.GetBytes(json));
+
+            Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(result.Features, Is.EqualTo(LottieFeature.None));
+        }
+
+        [Test]
+        public void CapabilityAnalysisKeepsHiddenParentTransformExpressions()
+        {
+            const string json =
+                "{\"layers\":[" +
+                "{\"ty\":5,\"hd\":true,\"ind\":1,\"ks\":{" +
+                "\"p\":{\"a\":0,\"k\":[0,0],\"x\":\"time * 10\"}}}," +
+                "{\"ty\":4,\"parent\":1,\"shapes\":[" +
+                "{\"ty\":\"rc\"},{\"ty\":\"fl\"}]}]}";
+
+            LottieCapabilityResult result =
+                LottieCapabilityAnalysis.AnalyzeJson(Encoding.UTF8.GetBytes(json));
+
+            Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(result.Features, Is.EqualTo(LottieFeature.Expressions));
+        }
+
+        [Test]
+        public void CapabilityAnalysisRoutesMalformedHiddenParentTransformExpressions()
+        {
+            const string json =
+                "{\"layers\":[" +
+                "{\"hd\":true,\"ind\":1,\"ks\":{" +
+                "\"p\":{\"a\":0,\"k\":[0,0],\"x\":\"time * 10\"}}}," +
+                "{\"ty\":4,\"parent\":1,\"shapes\":[" +
+                "{\"ty\":\"rc\"},{\"ty\":\"fl\"}]}]}";
+
+            LottieCapabilityResult result =
+                LottieCapabilityAnalysis.AnalyzeJson(Encoding.UTF8.GetBytes(json));
+
+            Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(
+                result.Features,
+                Is.EqualTo(LottieFeature.Expressions | LottieFeature.UnknownLayerTypes));
+        }
+
+        [Test]
+        public void MeshBakerDoesNotInheritLayerParentOpacity()
+        {
+            const string assetPath = "Assets/__BabyCheeseLottieParentOpacity.json";
+            try
+            {
+                string json =
+                    "{\"v\":\"5.12.1\",\"fr\":1,\"w\":64,\"h\":64,\"ip\":0,\"op\":1," +
+                    "\"layers\":[" +
+                    "{\"ty\":3,\"ind\":1,\"ks\":{\"o\":{\"a\":0,\"k\":50}}}," +
+                    "{\"ty\":4,\"parent\":1,\"ip\":0,\"op\":1," +
+                    "\"ks\":{\"o\":{\"a\":0,\"k\":100}},\"shapes\":[" +
+                    "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[32,32]}," +
+                    "\"s\":{\"a\":0,\"k\":[20,20]},\"r\":{\"a\":0,\"k\":0}}," +
+                    "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,1,1,1]}," +
+                    "\"o\":{\"a\":0,\"k\":100}}]}]}";
+                File.WriteAllText(assetPath, json, Encoding.UTF8);
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+                var imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(imported, Is.Not.Null);
+                Assert.That(imported.PreferredRenderPath, Is.EqualTo(RenderPath.Mesh));
+                Mesh mesh = imported.GetBakedFrame(0);
+                Assert.That(mesh, Is.Not.Null);
+                Assert.That(mesh.vertexCount, Is.GreaterThan(0));
+                foreach (Color32 color in mesh.colors32)
+                    Assert.That(color.a, Is.EqualTo(byte.MaxValue));
+            }
+            finally
+            {
+                if (File.Exists(assetPath))
+                {
+                    AssetDatabase.ClearImporterOverride(assetPath);
+                    AssetDatabase.DeleteAsset(assetPath);
+                }
+            }
+        }
+
+        [Test]
+        public void MeshBakerEmitsBackShapesBeforeFrontShapes()
+        {
+            const string assetPath = "Assets/__BabyCheeseLottieShapeOrder.json";
+            try
+            {
+                const string rectangle =
+                    "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[32,32]}," +
+                    "\"s\":{\"a\":0,\"k\":[40,40]},\"r\":{\"a\":0,\"k\":0}}";
+                string json =
+                    "{\"v\":\"5.12.1\",\"fr\":1,\"w\":64,\"h\":64,\"ip\":0,\"op\":1," +
+                    "\"layers\":[{\"ty\":4,\"ip\":0,\"op\":1,\"shapes\":[" +
+                    "{\"ty\":\"gr\",\"it\":[" + rectangle +
+                    ",{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                    "\"o\":{\"a\":0,\"k\":100}}]}," +
+                    "{\"ty\":\"gr\",\"it\":[" + rectangle +
+                    ",{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[0,0,1,1]}," +
+                    "\"o\":{\"a\":0,\"k\":100}}]}]}]}";
+                File.WriteAllText(assetPath, json, Encoding.UTF8);
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+                var imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(imported, Is.Not.Null);
+                Assert.That(imported.PreferredRenderPath, Is.EqualTo(RenderPath.Mesh));
+                Mesh mesh = imported.GetBakedFrame(0);
+                int[] triangles = mesh.triangles;
+                Color32[] colors = mesh.colors32;
+                Color32 back = colors[triangles[0]];
+                Color32 front = colors[triangles[triangles.Length - 1]];
+
+                Assert.That(back.b, Is.EqualTo(byte.MaxValue));
+                Assert.That(back.r, Is.Zero);
+                Assert.That(front.r, Is.EqualTo(byte.MaxValue));
+                Assert.That(front.b, Is.Zero);
+            }
+            finally
+            {
+                if (File.Exists(assetPath))
+                {
+                    AssetDatabase.ClearImporterOverride(assetPath);
+                    AssetDatabase.DeleteAsset(assetPath);
+                }
+            }
+        }
+
+        [Test]
+        public void MeshBakerReportsSkippedShapeConstructsOnceAcrossFrames()
+        {
+            const string assetPath = "Assets/__BabyCheeseLottieBakerWarnings.json";
+            try
+            {
+                string json =
+                    "{\"v\":\"5.12.1\",\"fr\":1,\"w\":64,\"h\":64,\"ip\":0,\"op\":2,\"layers\":[" +
+                    "{\"ty\":4,\"ip\":0,\"op\":2,\"ddd\":1,\"tm\":{\"k\":0},\"shapes\":[" +
+                    "7,{\"ty\":\"fl\"},{\"ty\":\"fl\"}," +
+                    "{\"ty\":\"st\",\"d\":[{}],\"lj\":2}," +
+                    "{\"ty\":\"rc\"},{\"ty\":\"el\"}," +
+                    "{\"ty\":\"gf\"},{\"ty\":\"gs\"},{\"ty\":\"tm\"},{\"ty\":\"rp\"}," +
+                    "{\"ty\":\"mm\"},{\"ty\":\"rd\"},{\"ty\":\"future-shape\"},{}," +
+                    "{\"ty\":\"gr\"}]}]}";
+                File.WriteAllText(assetPath, json, Encoding.UTF8);
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+                var imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(imported, Is.Not.Null);
+                string diagnostic = imported.ImportDiagnostic;
+
+                AssertDiagnosticOccursOnce(
+                    diagnostic,
+                    "Managed mesh bake skipped an additional fill style in one shape group.");
+                AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake ignored layer time remapping.");
+                AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake ignored 3D layer transforms.");
+                AssertDiagnosticOccursOnce(
+                    diagnostic,
+                    "Managed mesh bake rendered a dashed stroke as a solid stroke.");
+                AssertDiagnosticOccursOnce(
+                    diagnostic,
+                    "Managed mesh bake approximated round stroke joins without join arcs.");
+                AssertDiagnosticOccursOnce(
+                    diagnostic,
+                    "Managed mesh bake rendered multiple shapes independently instead of as one compound paint scope.");
+                AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped a gradient fill style.");
+                AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped a gradient stroke style.");
+                AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped a trim-path modifier.");
+                AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped a repeater modifier.");
+                AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped a merge-path modifier.");
+                AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped shape item type 'rd'.");
+                AssertDiagnosticOccursOnce(
+                    diagnostic,
+                    "Managed mesh bake skipped shape item type 'future-shape'.");
+                AssertDiagnosticOccursOnce(
+                    diagnostic,
+                    "Managed mesh bake skipped a shape item with a missing type.");
+                AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped a malformed shape item.");
+                AssertDiagnosticOccursOnce(
+                    diagnostic,
+                    "Managed mesh bake skipped a shape group with a missing item array.");
+            }
+            finally
+            {
+                if (File.Exists(assetPath))
+                {
+                    AssetDatabase.ClearImporterOverride(assetPath);
+                    AssetDatabase.DeleteAsset(assetPath);
+                }
+            }
+        }
+
+        private static void AssertDiagnosticOccursOnce(string diagnostic, string expected)
+        {
+            int first = diagnostic.IndexOf(expected, StringComparison.Ordinal);
+            Assert.That(first, Is.GreaterThanOrEqualTo(0), $"Missing diagnostic: {expected}");
+            Assert.That(
+                diagnostic.IndexOf(expected, first + expected.Length, StringComparison.Ordinal),
+                Is.EqualTo(-1),
+                $"Repeated diagnostic: {expected}");
         }
 
         private static string ValidAnimationJson(string name)
@@ -229,7 +571,9 @@ namespace BabyCheese.Lottie.Tests
 
         private static void WriteEntry(ZipArchive archive, string path, string contents)
         {
-            ZipArchiveEntry entry = archive.CreateEntry(path, CompressionLevel.Optimal);
+            ZipArchiveEntry entry = archive.CreateEntry(
+                path,
+                System.IO.Compression.CompressionLevel.Optimal);
             byte[] utf8 = Encoding.UTF8.GetBytes(contents);
             using (Stream stream = entry.Open())
                 stream.Write(utf8, 0, utf8.Length);

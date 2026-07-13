@@ -12,12 +12,37 @@ upstream revisions:
 These tag-to-commit mappings were verified against the primary repository APIs
 on 2026-07-13.
 
+The package also declares these external Unity Package Manager dependencies.
+They are resolved from the Unity Registry rather than vendored into Baby Cheese
+Lottie; their license and notice files remain part of each installed package.
+
+| UPM dependency | Version | Provenance |
+|---|---:|---|
+| `com.unity.burst` | `1.8.28` | Unity Registry package |
+| `com.unity.collections` | `2.6.2` | Unity Registry package |
+| `com.unity.mathematics` | `1.3.3` | Unity Registry package |
+| `com.unity.nuget.newtonsoft-json` | `3.2.1` | Unity Registry package wrapping Newtonsoft.Json |
+| `com.unity.render-pipelines.universal` | `17.3.0` | Unity Registry package |
+
+The license bodies below were copied from the pinned source files
+`thorvg/LICENSE`, `thorvg/src/loaders/lottie/rapidjson/LICENSE`,
+`thorvg/src/loaders/webp/LICENSE`, `harfbuzz/COPYING`,
+`harfbuzz/src/ms-use/COPYING`, and `freetype/docs/FTL.TXT`. The FreeType
+Project License, rather than GPLv2, is the license selected for the packaged
+FreeType binaries.
+
+The enabled ThorVG PNG and JPEG loaders also include notices from
+`thorvg/src/loaders/png/tvgLodePng.h` and
+`thorvg/src/loaders/jpg/tvgJpgd.cpp`. FreeType's enabled source includes the
+additional notices in `freetype/src/bdf/README`, `freetype/src/pcf/README`,
+and `freetype/src/base/fthash.c`; those notices are reproduced below.
+
 ThorVG is built with its Lottie, SVG, PNG, JPEG, and WebP loaders. Consequently,
-the bundled RapidJSON and WebP notices below apply. Its `extra` array is empty,
-so the JerryScript expression engine is not compiled; its license is retained
-below for source provenance. HarfBuzz's Microsoft Universal Shaping Engine data
-notice also applies. If those build options change, re-audit the pinned source
-trees before distributing new binaries.
+the bundled RapidJSON, LodePNG, jpgd, and WebP notices below apply. Its `extra`
+array is empty, so the JerryScript expression engine is not compiled; its
+license is retained below for source provenance. HarfBuzz's Microsoft Universal
+Shaping Engine data notice also applies. If those build options change,
+re-audit the pinned source trees before distributing new binaries.
 
 ## ThorVG
 
@@ -295,6 +320,34 @@ infringement, or inducement of patent infringement, then any patent rights
 granted to you under this License for this implementation shall terminate as of
 the date such litigation is filed.
 
+## LodePNG bundled by ThorVG
+
+LodePNG version 20200306
+
+Copyright (c) 2005-2020 Lode Vandevenne
+
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use
+of this software.
+
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject
+to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim
+   that you wrote the original software. If you use this software in a product,
+   an acknowledgment in the product documentation would be appreciated but is
+   not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+## jpgd bundled by ThorVG
+
+Originally dual-licensed by Richard Geldreich <richgel99@gmail.com> between
+1994-2020: Public Domain or Apache License 2.0. ThorVG uses it under the Public
+Domain terms.
+
 ## HarfBuzz
 
 HarfBuzz is licensed under the so-called "Old MIT" license. For parts of
@@ -469,3 +522,95 @@ you indicate that you understand and accept all the terms of this license.
 ##### 4. Contacts
 
 The FreeType home page can be found at <https://freetype.org>.
+
+### FreeType BDF driver
+
+Copyright (C) 2001-2002 by Francesco Zappa Nardelli
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Portions of the driver (`bdflib.c` and `bdf.h`):
+
+Copyright 2000 Computing Research Labs, New Mexico State University
+
+Copyright 2001-2002, 2011 Francesco Zappa Nardelli
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+COMPUTING RESEARCH LAB OR NEW MEXICO STATE UNIVERSITY BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+### FreeType PCF driver
+
+Copyright (C) 2000 by Francesco Zappa Nardelli
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### FreeType hash functions
+
+Copyright 2000 Computing Research Labs, New Mexico State University
+
+Copyright 2001-2015 Francesco Zappa Nardelli
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+COMPUTING RESEARCH LAB OR NEW MEXICO STATE UNIVERSITY BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

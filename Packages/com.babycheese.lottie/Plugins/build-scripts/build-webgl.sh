@@ -29,6 +29,7 @@ done
 
 reset_build_directory "$PLATFORM_BUILD_ROOT"
 mkdir -p -- "$PREFIX" "$OUTPUT_ROOT"
+prepare_static_thorvg_source "$PLATFORM_BUILD_ROOT/thorvg-source"
 
 export EM_CONFIG="$EM_CONFIG_PATH"
 export EMSDK_PYTHON="$EMSDK_PYTHON_BIN"

@@ -29,6 +29,7 @@ readonly XCFRAMEWORK_STAGING="$PLATFORM_BUILD_ROOT/xcframework-staging"
 
 reset_build_directory "$PLATFORM_BUILD_ROOT"
 mkdir -p -- "$OUTPUT_ROOT" "$XCFRAMEWORK_STAGING"
+prepare_static_thorvg_source "$PLATFORM_BUILD_ROOT/thorvg-source"
 
 build_variant() {
   local variant="$1"

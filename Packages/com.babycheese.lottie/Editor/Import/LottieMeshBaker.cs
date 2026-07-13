@@ -69,24 +69,40 @@ namespace BabyCheese.Lottie.Editor
             // Lottie stores the front-most layer first. Emit back-to-front for alpha blending.
             for (var i = layers.Count - 1; i >= 0; i--)
             {
-                if (layers[i] is not JObject layer || layer.Value<bool?>("hd") == true)
+                if (layers[i] is not JObject layer)
+                {
+                    AddWarning("Managed mesh bake skipped a malformed layer payload.");
                     continue;
+                }
+                if (layer.Value<bool?>("hd") == true)
+                    continue;
+                ReportUnsupportedLayerFallback(layer);
                 if ((layer.Value<int?>("td") ?? 0) != 0)
                     continue; // A matte provider is not directly visible.
                 if (compositionFrame < (layer.Value<float?>("ip") ?? float.MinValue) ||
                     compositionFrame >= (layer.Value<float?>("op") ?? float.MaxValue))
                     continue;
 
-                if ((layer.Value<int?>("ty") ?? -1) != 4)
+                int? layerType = TryReadInteger(layer["ty"], out var parsedLayerType)
+                    ? parsedLayerType
+                    : null;
+                if (layerType == 3)
+                    continue; // Null layers only contribute through parent transforms.
+                if (layerType != 4)
                 {
-                    AddWarning($"Managed mesh bake skipped layer type {layer.Value<int?>("ty") ?? -1}.");
+                    AddWarning($"Managed mesh bake skipped layer type {layerType?.ToString() ?? "missing"}.");
                     continue;
                 }
 
                 var matrix = EvaluateLayerWorldMatrix(layer, compositionFrame, 0, out var opacity);
                 var localFrame = LayerFrame(layer, compositionFrame);
+                if (layer["shapes"] is not JArray shapeItems)
+                {
+                    AddWarning("Managed mesh bake skipped a shape layer with a missing item array.");
+                    continue;
+                }
                 RenderItems(
-                    layer["shapes"] as JArray,
+                    shapeItems,
                     localFrame,
                     matrix,
                     opacity,
@@ -130,6 +146,11 @@ namespace BabyCheese.Lottie.Editor
             var opacity = parentOpacity;
             JObject fill = null;
             JObject stroke = null;
+            var hasTransform = false;
+            var drawableCount = 0;
+
+            if (HasUnsafePaintOrder(items))
+                AddWarning("Managed mesh bake approximated unsupported shape-paint ordering.");
 
             for (var i = 0; i < items.Count; i++)
             {
@@ -138,36 +159,102 @@ namespace BabyCheese.Lottie.Editor
                 switch (item.Value<string>("ty"))
                 {
                     case "tr":
-                        matrix = parentMatrix * EvaluateTransform(item, frame, out var transformOpacity);
-                        opacity = parentOpacity * transformOpacity;
+                        if (hasTransform)
+                        {
+                            AddWarning("Managed mesh bake skipped an additional transform in one shape group.");
+                        }
+                        else
+                        {
+                            matrix = parentMatrix * EvaluateTransform(item, frame, out var transformOpacity);
+                            opacity = parentOpacity * transformOpacity;
+                            hasTransform = true;
+                        }
                         break;
                     case "fl":
-                        fill ??= item;
+                        if (fill == null)
+                            fill = item;
+                        else
+                            AddWarning("Managed mesh bake skipped an additional fill style in one shape group.");
+                        if (IsInteger(item["r"], 2))
+                            AddWarning("Managed mesh bake ignored an even-odd fill rule.");
                         break;
                     case "st":
-                        stroke ??= item;
+                        if (stroke == null)
+                            stroke = item;
+                        else
+                            AddWarning("Managed mesh bake skipped an additional stroke style in one shape group.");
+
+                        JToken dashPattern = item["d"];
+                        if (dashPattern != null &&
+                            (dashPattern is not JArray dashArray || dashArray.Count > 0))
+                        {
+                            AddWarning("Managed mesh bake rendered a dashed stroke as a solid stroke.");
+                        }
+
+                        TryReadInteger(item["lj"], out var lineJoin);
+                        if (lineJoin == 2)
+                            AddWarning("Managed mesh bake approximated round stroke joins without join arcs.");
+                        else if (lineJoin == 3)
+                            AddWarning("Managed mesh bake approximated bevel stroke joins.");
+                        if (HasValue(item["ml2"]))
+                            AddWarning("Managed mesh bake ignored an animated miter limit.");
+                        if (!IsOptionalStrokeEnumValid(item["lc"]) ||
+                            !IsOptionalStrokeEnumValid(item["lj"]))
+                        {
+                            AddWarning("Managed mesh bake replaced an invalid stroke cap or join with defaults.");
+                        }
+                        break;
+                    case "gr":
+                    case "sh":
+                    case "el":
+                    case "rc":
+                    case "sr":
+                        drawableCount++;
+                        if (PropertyMayBeNonZero(item["os"]) ||
+                            PropertyMayBeNonZero(item["is"]))
+                        {
+                            AddWarning("Managed mesh bake ignored polystar roundness.");
+                        }
                         break;
                 }
+            }
+
+            if (drawableCount > 1 &&
+                (fill != null || stroke != null || inheritedFill != null || inheritedStroke != null))
+            {
+                AddWarning(
+                    "Managed mesh bake rendered multiple shapes independently instead of as one compound paint scope.");
             }
 
             fill ??= inheritedFill;
             stroke ??= inheritedStroke;
 
-            for (var i = 0; i < items.Count; i++)
+            // Lottie stores front-most shape contents first, just like layers.
+            for (var i = items.Count - 1; i >= 0; i--)
             {
-                if (items[i] is not JObject item || item.Value<bool?>("hd") == true)
+                if (items[i] is not JObject item)
+                {
+                    AddWarning("Managed mesh bake skipped a malformed shape item.");
+                    continue;
+                }
+                if (item.Value<bool?>("hd") == true)
                     continue;
 
                 switch (item.Value<string>("ty"))
                 {
                     case "gr":
-                        RenderItems(item["it"] as JArray, frame, matrix, opacity, fill, stroke, vertices, colors, triangles);
+                        if (item["it"] is JArray groupItems)
+                            RenderItems(groupItems, frame, matrix, opacity, fill, stroke, vertices, colors, triangles);
+                        else
+                            AddWarning("Managed mesh bake skipped a shape group with a missing item array.");
                         break;
                     case "sh":
                     {
                         var path = EvaluatePath(item["ks"] as JObject, frame);
                         if (path.IsValid)
                             RenderPath(path, fill, stroke, frame, matrix, opacity, vertices, colors, triangles);
+                        else
+                            AddWarning("Managed mesh bake skipped a shape path with invalid geometry.");
                         break;
                     }
                     case "el":
@@ -193,6 +280,32 @@ namespace BabyCheese.Lottie.Editor
                         RenderPolyline(path, true, fill, stroke, frame, matrix, opacity, vertices, colors, triangles);
                         break;
                     }
+                    case "tr":
+                    case "fl":
+                    case "st":
+                        break;
+                    case "gf":
+                        AddWarning("Managed mesh bake skipped a gradient fill style.");
+                        break;
+                    case "gs":
+                        AddWarning("Managed mesh bake skipped a gradient stroke style.");
+                        break;
+                    case "tm":
+                        AddWarning("Managed mesh bake skipped a trim-path modifier.");
+                        break;
+                    case "rp":
+                        AddWarning("Managed mesh bake skipped a repeater modifier.");
+                        break;
+                    case "mm":
+                        AddWarning("Managed mesh bake skipped a merge-path modifier.");
+                        break;
+                    case null:
+                    case "":
+                        AddWarning("Managed mesh bake skipped a shape item with a missing type.");
+                        break;
+                    default:
+                        AddWarning($"Managed mesh bake skipped shape item type '{item.Value<string>("ty")}'.");
+                        break;
                 }
             }
         }
@@ -241,8 +354,8 @@ namespace BabyCheese.Lottie.Editor
                 if (width > 0f)
                 {
                     var color = EvaluatePaintColor(stroke, frame, opacity);
-                    var lineCap = stroke.Value<int?>("lc") ?? 1;
-                    var lineJoin = stroke.Value<int?>("lj") ?? 1;
+                    var lineCap = ReadIntegerOrDefault(stroke["lc"], 1);
+                    var lineJoin = ReadIntegerOrDefault(stroke["lj"], 1);
                     var miterLimit = stroke.Value<float?>("ml") ?? 4f;
                     AddStroke(points, closed, width, lineCap, lineJoin, miterLimit, matrix, color, vertices, colors, triangles);
                 }
@@ -469,8 +582,7 @@ namespace BabyCheese.Lottie.Editor
             if (!parentIndex.HasValue || !layersByIndex.TryGetValue(parentIndex.Value, out var parent))
                 return local;
 
-            var parentMatrix = EvaluateLayerWorldMatrix(parent, compositionFrame, depth + 1, out var parentOpacity);
-            opacity *= parentOpacity;
+            var parentMatrix = EvaluateLayerWorldMatrix(parent, compositionFrame, depth + 1, out _);
             return parentMatrix * local;
         }
 
@@ -846,6 +958,153 @@ namespace BabyCheese.Lottie.Editor
             }
             if (closed && points.Count > 2 && (points[0] - points[points.Count - 1]).sqrMagnitude < 0.000001f)
                 points.RemoveAt(points.Count - 1);
+        }
+
+        private void ReportUnsupportedLayerFallback(JObject layer)
+        {
+            if (HasValue(layer["tm"]))
+                AddWarning("Managed mesh bake ignored layer time remapping.");
+            if (TokenIsNonZero(layer["ddd"]))
+                AddWarning("Managed mesh bake ignored 3D layer transforms.");
+            if (TokenIsNonZero(layer["ao"]))
+                AddWarning("Managed mesh bake ignored layer auto-orient.");
+            if (TokenIsNonZero(layer["mb"]))
+                AddWarning("Managed mesh bake ignored layer motion blur.");
+            if (HasContent(layer["sy"]))
+                AddWarning("Managed mesh bake skipped layer styles.");
+            if (TryReadInteger(layer["ty"], out var layerType) &&
+                layerType == 4 && layer["shapes"] is not JArray)
+            {
+                AddWarning("Managed mesh bake skipped a shape layer with a missing item array.");
+            }
+        }
+
+        private static bool HasUnsafePaintOrder(JArray items)
+        {
+            var remainingDrawables = 0;
+            var firstFillIndex = -1;
+            var firstStrokeIndex = -1;
+            for (var itemIndex = 0; itemIndex < items.Count; itemIndex++)
+            {
+                JToken token = items[itemIndex];
+                if (token is JObject item && item.Value<bool?>("hd") != true &&
+                    IsDrawableType(item.Value<string>("ty")))
+                {
+                    remainingDrawables++;
+                }
+                if (token is not JObject paint || paint.Value<bool?>("hd") == true)
+                    continue;
+                string paintType = paint.Value<string>("ty");
+                if (firstFillIndex < 0 && paintType == "fl")
+                    firstFillIndex = itemIndex;
+                if (firstStrokeIndex < 0 && paintType == "st")
+                    firstStrokeIndex = itemIndex;
+            }
+
+            if (firstFillIndex >= 0 &&
+                firstStrokeIndex >= 0 &&
+                firstFillIndex < firstStrokeIndex)
+            {
+                return true;
+            }
+
+            var sawDrawable = false;
+            foreach (JToken token in items)
+            {
+                if (token is not JObject item || item.Value<bool?>("hd") == true)
+                    continue;
+                string type = item.Value<string>("ty");
+                if (IsDrawableType(type))
+                {
+                    sawDrawable = true;
+                    remainingDrawables--;
+                }
+                else if (IsPaintType(type) && !sawDrawable && remainingDrawables > 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool PropertyMayBeNonZero(JToken property)
+        {
+            if (property is JObject objectProperty)
+                return ValueMayBeNonZero(objectProperty["k"]);
+            return ValueMayBeNonZero(property);
+        }
+
+        private static bool ValueMayBeNonZero(JToken token)
+        {
+            if (!HasValue(token))
+                return false;
+            if (token.Type is JTokenType.Integer or JTokenType.Float)
+                return token.Value<double>() != 0d;
+            if (token is JArray array)
+            {
+                foreach (JToken child in array)
+                {
+                    if (ValueMayBeNonZero(child))
+                        return true;
+                }
+                return false;
+            }
+            if (token is JObject keyframe)
+                return ValueMayBeNonZero(keyframe["s"]) || ValueMayBeNonZero(keyframe["e"]);
+            return false;
+        }
+
+        private static bool IsOptionalStrokeEnumValid(JToken token)
+        {
+            return !HasValue(token) || TryReadInteger(token, out var value) && value is >= 1 and <= 3;
+        }
+
+        private static int ReadIntegerOrDefault(JToken token, int fallback)
+        {
+            return TryReadInteger(token, out var value) ? value : fallback;
+        }
+
+        private static bool TryReadInteger(JToken token, out int value)
+        {
+            if (token?.Type == JTokenType.Integer)
+            {
+                value = token.Value<int>();
+                return true;
+            }
+            value = 0;
+            return false;
+        }
+
+        private static bool IsInteger(JToken token, int expected)
+        {
+            return TryReadInteger(token, out var value) && value == expected;
+        }
+
+        private static bool TokenIsNonZero(JToken token)
+        {
+            if (token?.Type == JTokenType.Boolean)
+                return token.Value<bool>();
+            return token?.Type is JTokenType.Integer or JTokenType.Float && token.Value<double>() != 0d;
+        }
+
+        private static bool HasContent(JToken token)
+        {
+            return HasValue(token) && (token is not JArray array || array.Count > 0);
+        }
+
+        private static bool HasValue(JToken token)
+        {
+            return token != null && token.Type is not JTokenType.Null and not JTokenType.Undefined;
+        }
+
+        private static bool IsDrawableType(string type)
+        {
+            return type is "gr" or "sh" or "el" or "rc" or "sr";
+        }
+
+        private static bool IsPaintType(string type)
+        {
+            return type is "fl" or "gf" or "st" or "gs";
         }
 
         private void AddWarning(string warning)
