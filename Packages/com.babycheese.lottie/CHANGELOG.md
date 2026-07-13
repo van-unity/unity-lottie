@@ -14,17 +14,19 @@ parity.
 - Imported animation metadata, markers, feature reports, and diagnostics.
 - Conservative capability detection and native routing for masks, track
   mattes, merge paths, non-normal blend modes, effects, text, images,
-  expressions, gradients, trim paths, repeaters, dashed strokes, round/bevel
-  joins, precompositions, solid layers, time remapping, 3D layers, complex paint
-  scopes, auto-orient, motion blur, layer styles, even-odd fills, polystar
-  roundness, fractional or malformed polystar points, animated miter limits,
-  unsupported paint ordering, topology-changing paths, malformed shape
-  payloads, invalid stroke styles, and unsupported or unknown layer/shape
-  types. Hidden render-only content is ignored without losing analysis of
-  hidden parent transforms.
+  expressions, repeaters, precompositions, solid layers, time remapping, 3D
+  layers, unsupported complex paint scopes, auto-orient, motion blur, layer
+  styles, malformed polystar points, unsupported paint ordering,
+  topology-changing paths, malformed shape payloads, invalid stroke styles,
+  and unsupported or unknown layer/shape types. Hidden render-only content is
+  ignored without losing analysis of hidden parent transforms.
 - Import-time baked managed meshes for the supported shape subset, with
   back-to-front layer and sibling-group emission that preserves Lottie's
   front-most-first stacking order.
+- Pinned LibTessDotNet 1.1.15 fill tessellation with nonzero/even-odd compound
+  contours, linear/radial vertex gradients, trim paths, dashed strokes,
+  butt/round/square caps, miter/round/bevel joins, animated miter limits, and
+  rounded fractional polystars in the managed lane.
 - World-space `LottieRenderer` playback, seeking, segments, markers, once/loop/
   ping-pong modes, sorting, material override, and billboard support. Playback
   accepts signed deltas and speed, preserves traversal direction across large
@@ -79,9 +81,8 @@ parity.
 - The managed path is baked per frame and supports only simple shape-layer
   geometry, solid fills/strokes, transforms, and related keyframes; it is not
   the planned Burst/Jobs/SoA runtime implementation.
-- Gradients, dashes, trim paths, repeaters, robust multi-contour tessellation,
-  precompositions, and several other Lottie constructs are not implemented by
-  the managed baker.
+- Repeaters, precompositions, unsupported paint stacking scopes, and several
+  parity-lane Lottie constructs are not implemented by the managed baker.
 - ThorVG 1.0.7 does not guarantee the requested merge-path, text, image,
   expression, and effect parity in this integration.
 - Expression baking/bindings, HarfBuzz/FreeType text integration, font

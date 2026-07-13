@@ -8,6 +8,7 @@ upstream revisions:
 | ThorVG | `v1.0.7` | `1eef89b3ae16e7a00ccc7d8fadb493cc27f56d26` | <https://github.com/thorvg/thorvg> |
 | HarfBuzz | `14.2.1` | `56feae4035bdd48f62ba2b8d8c16232d4d89b3a4` | <https://github.com/harfbuzz/harfbuzz> |
 | FreeType | `VER-2-14-3` | `0a0221a1347e2f1e07c395263540026e9a0aa7c7` | <https://gitlab.freedesktop.org/freetype/freetype> |
+| LibTessDotNet | `v1.1.15` | `0f7cf440d1793fbec4cd73e09f3c8daf0becf279` | <https://github.com/speps/LibTessDotNet> |
 
 These tag-to-commit mappings were verified against the primary repository APIs
 on 2026-07-13.
@@ -43,6 +44,40 @@ array is empty, so the JerryScript expression engine is not compiled; its
 license is retained below for source provenance. HarfBuzz's Microsoft Universal
 Shaping Engine data notice also applies. If those build options change,
 re-audit the pinned source trees before distributing new binaries.
+
+## LibTessDotNet
+
+The unmodified 1.1.15 C# sources are vendored under
+`Runtime/Tessellation/LibTessDotNet`; the same license is retained beside the
+sources as `LICENSE.txt`.
+
+SGI FREE SOFTWARE LICENSE B (Version 2.0, Sept. 18, 2008)
+
+Copyright (C) 2011 Silicon Graphics, Inc. All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice including the dates of first publication and either
+this permission notice or a reference to
+<http://oss.sgi.com/projects/FreeB/> shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL SILICON
+GRAPHICS, INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name of Silicon Graphics, Inc. shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in this Software without prior written authorization from Silicon
+Graphics, Inc.
 
 ## ThorVG
 

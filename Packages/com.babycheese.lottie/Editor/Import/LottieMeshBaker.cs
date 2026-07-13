@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using BabyCheese.Lottie;
+using LibTessDotNet;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
@@ -109,6 +110,7 @@ namespace BabyCheese.Lottie.Editor
                     opacity,
                     null,
                     null,
+                    null,
                     vertices,
                     colors,
                     triangles);
@@ -146,6 +148,7 @@ namespace BabyCheese.Lottie.Editor
             float parentOpacity,
             JObject inheritedFill,
             JObject inheritedStroke,
+            JObject inheritedTrim,
             List<Vector3> vertices,
             List<Color32> colors,
             List<int> triangles)
@@ -157,6 +160,7 @@ namespace BabyCheese.Lottie.Editor
             var opacity = parentOpacity;
             JObject fill = null;
             JObject stroke = null;
+            JObject trim = null;
             var hasTransform = false;
             var drawableCount = 0;
 
@@ -182,63 +186,76 @@ namespace BabyCheese.Lottie.Editor
                         }
                         break;
                     case "fl":
+                    case "gf":
                         if (fill == null)
                             fill = item;
                         else
                             AddWarning("Managed mesh bake skipped an additional fill style in one shape group.");
-                        if (IsInteger(item["r"], 2))
-                            AddWarning("Managed mesh bake ignored an even-odd fill rule.");
                         break;
                     case "st":
+                    case "gs":
                         if (stroke == null)
                             stroke = item;
                         else
                             AddWarning("Managed mesh bake skipped an additional stroke style in one shape group.");
-
-                        JToken dashPattern = item["d"];
-                        if (dashPattern != null &&
-                            (dashPattern is not JArray dashArray || dashArray.Count > 0))
-                        {
-                            AddWarning("Managed mesh bake rendered a dashed stroke as a solid stroke.");
-                        }
-
-                        TryReadInteger(item["lj"], out var lineJoin);
-                        if (lineJoin == 2)
-                            AddWarning("Managed mesh bake approximated round stroke joins without join arcs.");
-                        else if (lineJoin == 3)
-                            AddWarning("Managed mesh bake approximated bevel stroke joins.");
-                        if (HasValue(item["ml2"]))
-                            AddWarning("Managed mesh bake ignored an animated miter limit.");
                         if (!IsOptionalStrokeEnumValid(item["lc"]) ||
                             !IsOptionalStrokeEnumValid(item["lj"]))
                         {
                             AddWarning("Managed mesh bake replaced an invalid stroke cap or join with defaults.");
                         }
                         break;
-                    case "gr":
+                    case "tm":
+                        if (trim == null)
+                            trim = item;
+                        else
+                            AddWarning("Managed mesh bake skipped an additional trim-path modifier in one shape group.");
+                        break;
                     case "sh":
                     case "el":
                     case "rc":
                     case "sr":
                         drawableCount++;
-                        if (PropertyMayBeNonZero(item["os"]) ||
-                            PropertyMayBeNonZero(item["is"]))
-                        {
-                            AddWarning("Managed mesh bake ignored polystar roundness.");
-                        }
                         break;
                 }
             }
 
-            if (drawableCount > 1 &&
-                (fill != null || stroke != null || inheritedFill != null || inheritedStroke != null))
-            {
-                AddWarning(
-                    "Managed mesh bake rendered multiple shapes independently instead of as one compound paint scope.");
-            }
-
             fill ??= inheritedFill;
             stroke ??= inheritedStroke;
+            trim ??= inheritedTrim;
+
+            bool compoundFill = drawableCount > 1 && fill != null;
+            if (compoundFill)
+            {
+                var contours = new List<PolylineSample>(drawableCount);
+                for (var itemIndex = 0; itemIndex < items.Count; itemIndex++)
+                {
+                    if (items[itemIndex] is not JObject item || item.Value<bool?>("hd") == true ||
+                        !TryGetPolyline(item, frame, out List<Vector2> contour, out bool closed))
+                    {
+                        continue;
+                    }
+
+                    RemoveDuplicatePoints(contour, closed);
+                    List<PolylineSample> trimmed = ApplyTrim(contour, closed, trim, frame);
+                    for (var trimIndex = 0; trimIndex < trimmed.Count; trimIndex++)
+                    {
+                        if (trimmed[trimIndex].Closed && trimmed[trimIndex].Points.Count >= 3)
+                            contours.Add(trimmed[trimIndex]);
+                    }
+                }
+
+                if (contours.Count > 0)
+                {
+                    AddCompoundFill(
+                        contours,
+                        IsInteger(fill["r"], 2),
+                        matrix,
+                        EvaluatePaint(fill, frame, opacity),
+                        vertices,
+                        colors,
+                        triangles);
+                }
+            }
 
             // Lottie stores front-most shape contents first, just like layers.
             for (var i = items.Count - 1; i >= 0; i--)
@@ -255,7 +272,17 @@ namespace BabyCheese.Lottie.Editor
                 {
                     case "gr":
                         if (item["it"] is JArray groupItems)
-                            RenderItems(groupItems, frame, matrix, opacity, fill, stroke, vertices, colors, triangles);
+                            RenderItems(
+                                groupItems,
+                                frame,
+                                matrix,
+                                opacity,
+                                fill,
+                                stroke,
+                                trim,
+                                vertices,
+                                colors,
+                                triangles);
                         else
                             AddWarning("Managed mesh bake skipped a shape group with a missing item array.");
                         break;
@@ -263,7 +290,7 @@ namespace BabyCheese.Lottie.Editor
                     {
                         var path = EvaluatePath(item["ks"] as JObject, frame);
                         if (path.IsValid)
-                            RenderPath(path, fill, stroke, frame, matrix, opacity, vertices, colors, triangles);
+                            RenderPath(path, compoundFill ? null : fill, stroke, trim, frame, matrix, opacity, vertices, colors, triangles);
                         else
                             AddWarning("Managed mesh bake skipped a shape path with invalid geometry.");
                         break;
@@ -273,7 +300,7 @@ namespace BabyCheese.Lottie.Editor
                         var position = EvaluateVector(item["p"] as JObject, frame, Vector4.zero);
                         var size = EvaluateVector(item["s"] as JObject, frame, Vector4.zero);
                         var path = EllipsePath(new Vector2(position.x, position.y), new Vector2(size.x, size.y));
-                        RenderPolyline(path, true, fill, stroke, frame, matrix, opacity, vertices, colors, triangles);
+                        RenderPolyline(path, true, compoundFill ? null : fill, stroke, trim, frame, matrix, opacity, vertices, colors, triangles);
                         break;
                     }
                     case "rc":
@@ -282,27 +309,21 @@ namespace BabyCheese.Lottie.Editor
                         var size = EvaluateVector(item["s"] as JObject, frame, Vector4.zero);
                         var radius = EvaluateScalar(item["r"] as JObject, frame, 0f);
                         var path = RectanglePath(new Vector2(position.x, position.y), new Vector2(size.x, size.y), radius);
-                        RenderPolyline(path, true, fill, stroke, frame, matrix, opacity, vertices, colors, triangles);
+                        RenderPolyline(path, true, compoundFill ? null : fill, stroke, trim, frame, matrix, opacity, vertices, colors, triangles);
                         break;
                     }
                     case "sr":
                     {
                         var path = PolystarPath(item, frame);
-                        RenderPolyline(path, true, fill, stroke, frame, matrix, opacity, vertices, colors, triangles);
+                        RenderPolyline(path, true, compoundFill ? null : fill, stroke, trim, frame, matrix, opacity, vertices, colors, triangles);
                         break;
                     }
                     case "tr":
                     case "fl":
                     case "st":
-                        break;
                     case "gf":
-                        AddWarning("Managed mesh bake skipped a gradient fill style.");
-                        break;
                     case "gs":
-                        AddWarning("Managed mesh bake skipped a gradient stroke style.");
-                        break;
                     case "tm":
-                        AddWarning("Managed mesh bake skipped a trim-path modifier.");
                         break;
                     case "rp":
                         AddWarning("Managed mesh bake skipped a repeater modifier.");
@@ -321,10 +342,60 @@ namespace BabyCheese.Lottie.Editor
             }
         }
 
+        private bool TryGetPolyline(
+            JObject item,
+            float frame,
+            out List<Vector2> points,
+            out bool closed)
+        {
+            points = null;
+            closed = false;
+            switch (item?.Value<string>("ty"))
+            {
+                case "sh":
+                    PathSample path = EvaluatePath(item["ks"] as JObject, frame);
+                    if (!path.IsValid)
+                        return false;
+                    points = new List<Vector2>(path.Vertices.Length * 4);
+                    Flatten(path, points);
+                    closed = path.Closed;
+                    return true;
+                case "el":
+                {
+                    Vector4 position = EvaluateVector(item["p"] as JObject, frame, Vector4.zero);
+                    Vector4 size = EvaluateVector(item["s"] as JObject, frame, Vector4.zero);
+                    points = EllipsePath(
+                        new Vector2(position.x, position.y),
+                        new Vector2(size.x, size.y));
+                    closed = true;
+                    return true;
+                }
+                case "rc":
+                {
+                    Vector4 position = EvaluateVector(item["p"] as JObject, frame, Vector4.zero);
+                    Vector4 size = EvaluateVector(item["s"] as JObject, frame, Vector4.zero);
+                    float radius = EvaluateScalar(item["r"] as JObject, frame, 0f);
+                    points = RectanglePath(
+                        new Vector2(position.x, position.y),
+                        new Vector2(size.x, size.y),
+                        radius);
+                    closed = true;
+                    return true;
+                }
+                case "sr":
+                    points = PolystarPath(item, frame);
+                    closed = true;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private void RenderPath(
             PathSample path,
             JObject fill,
             JObject stroke,
+            JObject trim,
             float frame,
             Matrix4x4 matrix,
             float opacity,
@@ -334,7 +405,18 @@ namespace BabyCheese.Lottie.Editor
         {
             var flattened = new List<Vector2>(path.Vertices.Length * 4);
             Flatten(path, flattened);
-            RenderPolyline(flattened, path.Closed, fill, stroke, frame, matrix, opacity, vertices, colors, triangles);
+            RenderPolyline(
+                flattened,
+                path.Closed,
+                fill,
+                stroke,
+                trim,
+                frame,
+                matrix,
+                opacity,
+                vertices,
+                colors,
+                triangles);
         }
 
         private void RenderPolyline(
@@ -342,6 +424,7 @@ namespace BabyCheese.Lottie.Editor
             bool closed,
             JObject fill,
             JObject stroke,
+            JObject trim,
             float frame,
             Matrix4x4 matrix,
             float opacity,
@@ -353,10 +436,25 @@ namespace BabyCheese.Lottie.Editor
             if (points.Count < 2)
                 return;
 
-            if (fill != null && points.Count >= 3)
+            List<PolylineSample> trimmedPaths = ApplyTrim(points, closed, trim, frame);
+            if (fill != null)
             {
-                var color = EvaluatePaintColor(fill, frame, opacity);
-                AddFill(points, matrix, color, vertices, colors, triangles);
+                PaintSample paint = EvaluatePaint(fill, frame, opacity);
+                for (var pathIndex = 0; pathIndex < trimmedPaths.Count; pathIndex++)
+                {
+                    PolylineSample path = trimmedPaths[pathIndex];
+                    if (path.Closed && path.Points.Count >= 3)
+                    {
+                        AddFill(
+                            path.Points,
+                            IsInteger(fill["r"], 2),
+                            matrix,
+                            paint,
+                            vertices,
+                            colors,
+                            triangles);
+                    }
+                }
             }
 
             if (stroke != null)
@@ -364,32 +462,299 @@ namespace BabyCheese.Lottie.Editor
                 var width = Mathf.Max(0f, EvaluateScalar(stroke["w"] as JObject, frame, 0f));
                 if (width > 0f)
                 {
-                    var color = EvaluatePaintColor(stroke, frame, opacity);
+                    PaintSample paint = EvaluatePaint(stroke, frame, opacity);
                     var lineCap = ReadIntegerOrDefault(stroke["lc"], 1);
                     var lineJoin = ReadIntegerOrDefault(stroke["lj"], 1);
-                    var miterLimit = stroke.Value<float?>("ml") ?? 4f;
-                    AddStroke(points, closed, width, lineCap, lineJoin, miterLimit, matrix, color, vertices, colors, triangles);
+                    var miterLimit = HasValue(stroke["ml2"])
+                        ? EvaluateScalar(stroke["ml2"] as JObject, frame, 4f)
+                        : stroke.Value<float?>("ml") ?? 4f;
+                    for (var pathIndex = 0; pathIndex < trimmedPaths.Count; pathIndex++)
+                    {
+                        PolylineSample path = trimmedPaths[pathIndex];
+                        List<PolylineSample> dashedPaths = ApplyDashes(
+                            path.Points,
+                            path.Closed,
+                            stroke,
+                            frame);
+                        for (var dashIndex = 0; dashIndex < dashedPaths.Count; dashIndex++)
+                        {
+                            PolylineSample dash = dashedPaths[dashIndex];
+                            AddStroke(
+                                dash.Points,
+                                dash.Closed,
+                                width,
+                                lineCap,
+                                lineJoin,
+                                miterLimit,
+                                matrix,
+                                paint,
+                                vertices,
+                                colors,
+                                triangles);
+                        }
+                    }
                 }
             }
         }
 
         private void AddFill(
             List<Vector2> points,
+            bool evenOdd,
             Matrix4x4 matrix,
-            Color32 color,
+            PaintSample paint,
             List<Vector3> vertices,
             List<Color32> colors,
             List<int> triangles)
         {
-            var localTriangles = Triangulate(points);
-            var baseVertex = vertices.Count;
-            for (var i = 0; i < points.Count; i++)
+            AddCompoundFill(
+                new List<PolylineSample>(1) { new PolylineSample(points, true) },
+                evenOdd,
+                matrix,
+                paint,
+                vertices,
+                colors,
+                triangles);
+        }
+
+        private void AddCompoundFill(
+            List<PolylineSample> contours,
+            bool evenOdd,
+            Matrix4x4 matrix,
+            PaintSample paint,
+            List<Vector3> vertices,
+            List<Color32> colors,
+            List<int> triangles)
+        {
+            var tessellator = new Tess { NoEmptyPolygons = true };
+            for (var contourIndex = 0; contourIndex < contours.Count; contourIndex++)
             {
-                vertices.Add(ToUnityPoint(matrix.MultiplyPoint3x4(points[i])));
-                colors.Add(color);
+                List<Vector2> points = contours[contourIndex].Points;
+                var contour = new ContourVertex[points.Count];
+                for (var pointIndex = 0; pointIndex < points.Count; pointIndex++)
+                {
+                    Vector2 point = points[pointIndex];
+                    contour[pointIndex].Position = new Vec3(point.x, point.y, 0f);
+                }
+                tessellator.AddContour(contour, ContourOrientation.Original);
             }
-            for (var i = 0; i < localTriangles.Count; i++)
-                triangles.Add(baseVertex + localTriangles[i]);
+
+            tessellator.Tessellate(
+                evenOdd ? WindingRule.EvenOdd : WindingRule.NonZero,
+                ElementType.Polygons,
+                3);
+            if (tessellator.VertexCount == 0 || tessellator.ElementCount == 0)
+                return;
+
+            var baseVertex = vertices.Count;
+            for (var vertexIndex = 0; vertexIndex < tessellator.VertexCount; vertexIndex++)
+            {
+                Vec3 position = tessellator.Vertices[vertexIndex].Position;
+                var point = new Vector2(position.X, position.Y);
+                AddVertex(point, matrix, paint, vertices, colors);
+            }
+            for (var elementIndex = 0;
+                 elementIndex < tessellator.ElementCount * 3;
+                 elementIndex++)
+            {
+                int localIndex = tessellator.Elements[elementIndex];
+                if (localIndex != Tess.Undef)
+                    triangles.Add(baseVertex + localIndex);
+            }
+        }
+
+        private List<PolylineSample> ApplyTrim(
+            List<Vector2> points,
+            bool closed,
+            JObject trim,
+            float frame)
+        {
+            if (trim == null)
+                return new List<PolylineSample>(1) { new PolylineSample(points, closed) };
+
+            float startPercent = EvaluateScalar(trim["s"] as JObject, frame, 0f);
+            float endPercent = EvaluateScalar(trim["e"] as JObject, frame, 100f);
+            float offsetDegrees = EvaluateScalar(trim["o"] as JObject, frame, 0f);
+            if (!IsFinite(startPercent) || !IsFinite(endPercent) || !IsFinite(offsetDegrees))
+            {
+                AddWarning("Managed mesh bake skipped a trim-path modifier with non-finite values.");
+                return new List<PolylineSample>();
+            }
+
+            if (Mathf.Abs(endPercent - startPercent) >= 99.999f)
+                return new List<PolylineSample>(1) { new PolylineSample(points, closed) };
+
+            float offset = offsetDegrees / 360f;
+            float start = Mathf.Repeat(startPercent * 0.01f + offset, 1f);
+            float end = Mathf.Repeat(endPercent * 0.01f + offset, 1f);
+            if (Mathf.Abs(start - end) <= 0.000001f)
+                return new List<PolylineSample>();
+
+            var result = new List<PolylineSample>(2);
+            if (start < end)
+            {
+                AddRangeIfRenderable(result, ExtractPolylineRange(points, closed, start, end));
+            }
+            else
+            {
+                AddRangeIfRenderable(result, ExtractPolylineRange(points, closed, start, 1f));
+                AddRangeIfRenderable(result, ExtractPolylineRange(points, closed, 0f, end));
+            }
+            return result;
+        }
+
+        private static List<PolylineSample> ApplyDashes(
+            List<Vector2> points,
+            bool closed,
+            JObject stroke,
+            float frame)
+        {
+            if (stroke?["d"] is not JArray dashItems || dashItems.Count == 0)
+                return new List<PolylineSample>(1) { new PolylineSample(points, closed) };
+
+            var pattern = new List<float>(dashItems.Count);
+            float offset = 0f;
+            foreach (JToken token in dashItems)
+            {
+                if (token is not JObject item)
+                    continue;
+                string name = item.Value<string>("n");
+                float value = Mathf.Max(0f, EvaluateScalar(item["v"] as JObject, frame, 0f));
+                if (name == "o")
+                    offset = value;
+                else if (name is "d" or "g" || string.IsNullOrEmpty(name))
+                    pattern.Add(value);
+            }
+
+            if (pattern.Count == 0)
+                return new List<PolylineSample>(1) { new PolylineSample(points, closed) };
+            if ((pattern.Count & 1) != 0)
+            {
+                int originalCount = pattern.Count;
+                for (var index = 0; index < originalCount; index++)
+                    pattern.Add(pattern[index]);
+            }
+
+            float patternLength = 0f;
+            for (var index = 0; index < pattern.Count; index++)
+                patternLength += pattern[index];
+            float pathLength = GetPolylineLength(points, closed);
+            if (patternLength <= 0.00001f || pathLength <= 0.00001f)
+                return new List<PolylineSample>();
+
+            float phase = Mathf.Repeat(offset, patternLength);
+            var patternIndex = 0;
+            var zeroGuard = pattern.Count * 2;
+            while (phase >= pattern[patternIndex] && zeroGuard-- > 0)
+            {
+                phase -= pattern[patternIndex];
+                patternIndex = (patternIndex + 1) % pattern.Count;
+            }
+
+            float remainingPattern = Mathf.Max(0f, pattern[patternIndex] - phase);
+            float distance = 0f;
+            var result = new List<PolylineSample>();
+            var guard = Mathf.CeilToInt(pathLength / Mathf.Max(0.00001f, patternLength)) *
+                        pattern.Count + pattern.Count * 2;
+            while (distance < pathLength - 0.00001f && guard-- > 0)
+            {
+                if (remainingPattern <= 0.00001f)
+                {
+                    patternIndex = (patternIndex + 1) % pattern.Count;
+                    remainingPattern = pattern[patternIndex];
+                    continue;
+                }
+
+                float next = Mathf.Min(pathLength, distance + remainingPattern);
+                if ((patternIndex & 1) == 0)
+                {
+                    AddRangeIfRenderable(
+                        result,
+                        ExtractPolylineRange(
+                            points,
+                            closed,
+                            distance / pathLength,
+                            next / pathLength));
+                }
+                remainingPattern -= next - distance;
+                distance = next;
+                if (remainingPattern <= 0.00001f)
+                {
+                    patternIndex = (patternIndex + 1) % pattern.Count;
+                    remainingPattern = pattern[patternIndex];
+                }
+            }
+            return result;
+        }
+
+        private static PolylineSample ExtractPolylineRange(
+            List<Vector2> points,
+            bool closed,
+            float normalizedStart,
+            float normalizedEnd)
+        {
+            float totalLength = GetPolylineLength(points, closed);
+            if (totalLength <= 0.00001f || normalizedEnd <= normalizedStart)
+                return default;
+
+            float startDistance = Mathf.Clamp01(normalizedStart) * totalLength;
+            float endDistance = Mathf.Clamp01(normalizedEnd) * totalLength;
+            int segmentCount = closed ? points.Count : points.Count - 1;
+            float traversed = 0f;
+            var result = new List<Vector2>();
+            for (var segmentIndex = 0; segmentIndex < segmentCount; segmentIndex++)
+            {
+                Vector2 first = points[segmentIndex];
+                Vector2 second = points[(segmentIndex + 1) % points.Count];
+                float segmentLength = Vector2.Distance(first, second);
+                float segmentEnd = traversed + segmentLength;
+                if (segmentLength <= 0.00001f || segmentEnd < startDistance - 0.00001f)
+                {
+                    traversed = segmentEnd;
+                    continue;
+                }
+                if (traversed > endDistance + 0.00001f)
+                    break;
+
+                float localStart = Mathf.Clamp01((startDistance - traversed) / segmentLength);
+                float localEnd = Mathf.Clamp01((endDistance - traversed) / segmentLength);
+                if (localEnd >= localStart)
+                {
+                    AppendUnique(result, Vector2.LerpUnclamped(first, second, localStart));
+                    AppendUnique(result, Vector2.LerpUnclamped(first, second, localEnd));
+                }
+                if (segmentEnd >= endDistance - 0.00001f)
+                    break;
+                traversed = segmentEnd;
+            }
+
+            bool resultClosed = closed && normalizedStart <= 0.000001f &&
+                                normalizedEnd >= 0.999999f;
+            return result.Count >= 2 ? new PolylineSample(result, resultClosed) : default;
+        }
+
+        private static float GetPolylineLength(List<Vector2> points, bool closed)
+        {
+            if (points == null || points.Count < 2)
+                return 0f;
+            int segmentCount = closed ? points.Count : points.Count - 1;
+            float length = 0f;
+            for (var index = 0; index < segmentCount; index++)
+                length += Vector2.Distance(points[index], points[(index + 1) % points.Count]);
+            return length;
+        }
+
+        private static void AppendUnique(List<Vector2> points, Vector2 point)
+        {
+            if (points.Count == 0 || (points[points.Count - 1] - point).sqrMagnitude > 0.000001f)
+                points.Add(point);
+        }
+
+        private static void AddRangeIfRenderable(
+            List<PolylineSample> destination,
+            PolylineSample sample)
+        {
+            if (sample.Points != null && sample.Points.Count >= 2)
+                destination.Add(sample);
         }
 
         private void AddStroke(
@@ -400,7 +765,7 @@ namespace BabyCheese.Lottie.Editor
             int lineJoin,
             float miterLimit,
             Matrix4x4 matrix,
-            Color32 color,
+            PaintSample paint,
             List<Vector3> vertices,
             List<Color32> colors,
             List<int> triangles)
@@ -410,73 +775,121 @@ namespace BabyCheese.Lottie.Editor
                 return;
 
             var halfWidth = width * 0.5f;
-            var left = new Vector2[count];
-            var right = new Vector2[count];
-            for (var i = 0; i < count; i++)
-            {
-                var previousIndex = i == 0 ? (closed ? count - 1 : 0) : i - 1;
-                var nextIndex = i == count - 1 ? (closed ? 0 : count - 1) : i + 1;
-                var previousDirection = SafeDirection(points[i] - points[previousIndex]);
-                var nextDirection = SafeDirection(points[nextIndex] - points[i]);
-                if (!closed && i == 0)
-                    previousDirection = nextDirection;
-                if (!closed && i == count - 1)
-                    nextDirection = previousDirection;
-
-                var previousNormal = new Vector2(-previousDirection.y, previousDirection.x);
-                var nextNormal = new Vector2(-nextDirection.y, nextDirection.x);
-                var miter = SafeDirection(previousNormal + nextNormal);
-                var denominator = Vector2.Dot(miter, nextNormal);
-                var miterLength = Mathf.Abs(denominator) > 0.0001f ? halfWidth / denominator : halfWidth;
-                if (lineJoin != 1 || Mathf.Abs(miterLength) > Mathf.Max(1f, miterLimit) * halfWidth)
-                {
-                    miter = nextNormal;
-                    miterLength = halfWidth;
-                }
-                var offset = miter * miterLength;
-                left[i] = points[i] + offset;
-                right[i] = points[i] - offset;
-            }
-
-            if (!closed && lineCap == 3)
-            {
-                var startDirection = SafeDirection(points[1] - points[0]);
-                var endDirection = SafeDirection(points[count - 1] - points[count - 2]);
-                left[0] -= startDirection * halfWidth;
-                right[0] -= startDirection * halfWidth;
-                left[count - 1] += endDirection * halfWidth;
-                right[count - 1] += endDirection * halfWidth;
-            }
-
-            var baseVertex = vertices.Count;
-            for (var i = 0; i < count; i++)
-            {
-                vertices.Add(ToUnityPoint(matrix.MultiplyPoint3x4(left[i])));
-                colors.Add(color);
-                vertices.Add(ToUnityPoint(matrix.MultiplyPoint3x4(right[i])));
-                colors.Add(color);
-            }
-
             var segmentCount = closed ? count : count - 1;
-            for (var i = 0; i < segmentCount; i++)
+            for (var segmentIndex = 0; segmentIndex < segmentCount; segmentIndex++)
             {
-                var next = (i + 1) % count;
-                var leftA = baseVertex + i * 2;
-                var rightA = leftA + 1;
-                var leftB = baseVertex + next * 2;
-                var rightB = leftB + 1;
-                triangles.Add(leftA);
-                triangles.Add(rightA);
-                triangles.Add(leftB);
-                triangles.Add(rightA);
-                triangles.Add(rightB);
-                triangles.Add(leftB);
+                int nextIndex = (segmentIndex + 1) % count;
+                Vector2 start = points[segmentIndex];
+                Vector2 end = points[nextIndex];
+                Vector2 direction = SafeDirection(end - start);
+                if (!closed && lineCap == 3)
+                {
+                    if (segmentIndex == 0)
+                        start -= direction * halfWidth;
+                    if (segmentIndex == segmentCount - 1)
+                        end += direction * halfWidth;
+                }
+
+                Vector2 normal = new Vector2(-direction.y, direction.x) * halfWidth;
+                AddQuad(
+                    start + normal,
+                    start - normal,
+                    end + normal,
+                    end - normal,
+                    matrix,
+                    paint,
+                    vertices,
+                    colors,
+                    triangles);
+            }
+
+            int firstJoin = closed ? 0 : 1;
+            int joinLimit = closed ? count : count - 1;
+            for (var pointIndex = firstJoin; pointIndex < joinLimit; pointIndex++)
+            {
+                int previousIndex = (pointIndex + count - 1) % count;
+                int nextIndex = (pointIndex + 1) % count;
+                Vector2 previousDirection = SafeDirection(points[pointIndex] - points[previousIndex]);
+                Vector2 nextDirection = SafeDirection(points[nextIndex] - points[pointIndex]);
+                float turn = Cross(previousDirection, nextDirection);
+                if (Mathf.Abs(turn) <= 0.00001f)
+                    continue;
+
+                Vector2 previousNormal = new Vector2(-previousDirection.y, previousDirection.x);
+                Vector2 nextNormal = new Vector2(-nextDirection.y, nextDirection.x);
+                float outsideSign = turn > 0f ? -1f : 1f;
+                Vector2 center = points[pointIndex];
+                Vector2 previousOutside = center + previousNormal * (outsideSign * halfWidth);
+                Vector2 nextOutside = center + nextNormal * (outsideSign * halfWidth);
+
+                if (lineJoin == 2)
+                {
+                    AddRoundJoin(
+                        center,
+                        previousOutside,
+                        nextOutside,
+                        turn,
+                        matrix,
+                        paint,
+                        vertices,
+                        colors,
+                        triangles);
+                    continue;
+                }
+
+                if (lineJoin == 1 &&
+                    TryLineIntersection(
+                        previousOutside,
+                        previousDirection,
+                        nextOutside,
+                        nextDirection,
+                        out Vector2 miter) &&
+                    (miter - center).magnitude <= Mathf.Max(1f, miterLimit) * halfWidth)
+                {
+                    AddTriangle(
+                        previousOutside,
+                        miter,
+                        nextOutside,
+                        matrix,
+                        paint,
+                        vertices,
+                        colors,
+                        triangles);
+                }
+                else
+                {
+                    AddTriangle(
+                        previousOutside,
+                        center,
+                        nextOutside,
+                        matrix,
+                        paint,
+                        vertices,
+                        colors,
+                        triangles);
+                }
             }
 
             if (!closed && lineCap == 2)
             {
-                AddRoundCap(points[0], SafeDirection(points[0] - points[1]), halfWidth, matrix, color, vertices, colors, triangles);
-                AddRoundCap(points[count - 1], SafeDirection(points[count - 1] - points[count - 2]), halfWidth, matrix, color, vertices, colors, triangles);
+                AddRoundCap(
+                    points[0],
+                    SafeDirection(points[0] - points[1]),
+                    halfWidth,
+                    matrix,
+                    paint,
+                    vertices,
+                    colors,
+                    triangles);
+                AddRoundCap(
+                    points[count - 1],
+                    SafeDirection(points[count - 1] - points[count - 2]),
+                    halfWidth,
+                    matrix,
+                    paint,
+                    vertices,
+                    colors,
+                    triangles);
             }
         }
 
@@ -485,22 +898,20 @@ namespace BabyCheese.Lottie.Editor
             Vector2 outward,
             float radius,
             Matrix4x4 matrix,
-            Color32 color,
+            PaintSample paint,
             List<Vector3> vertices,
             List<Color32> colors,
             List<int> triangles)
         {
             const int segments = 8;
             var baseVertex = vertices.Count;
-            vertices.Add(ToUnityPoint(matrix.MultiplyPoint3x4(center)));
-            colors.Add(color);
+            AddVertex(center, matrix, paint, vertices, colors);
             var baseAngle = Mathf.Atan2(outward.y, outward.x) - Mathf.PI * 0.5f;
             for (var i = 0; i <= segments; i++)
             {
                 var angle = baseAngle + Mathf.PI * i / segments;
                 var point = center + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius;
-                vertices.Add(ToUnityPoint(matrix.MultiplyPoint3x4(point)));
-                colors.Add(color);
+                AddVertex(point, matrix, paint, vertices, colors);
                 if (i == 0)
                     continue;
                 triangles.Add(baseVertex);
@@ -509,75 +920,123 @@ namespace BabyCheese.Lottie.Editor
             }
         }
 
-        private List<int> Triangulate(List<Vector2> points)
+        private void AddRoundJoin(
+            Vector2 center,
+            Vector2 start,
+            Vector2 end,
+            float turn,
+            Matrix4x4 matrix,
+            PaintSample paint,
+            List<Vector3> vertices,
+            List<Color32> colors,
+            List<int> triangles)
         {
-            var result = new List<int>((points.Count - 2) * 3);
-            var remaining = new List<int>(points.Count);
-            var area = SignedArea(points);
-            if (Mathf.Abs(area) < 0.00001f)
-                return result;
-            if (area > 0f)
+            float startAngle = Mathf.Atan2(start.y - center.y, start.x - center.x);
+            float endAngle = Mathf.Atan2(end.y - center.y, end.x - center.x);
+            float delta = endAngle - startAngle;
+            if (turn > 0f)
             {
-                for (var i = 0; i < points.Count; i++)
-                    remaining.Add(i);
+                while (delta > 0f)
+                    delta -= Mathf.PI * 2f;
             }
             else
             {
-                for (var i = points.Count - 1; i >= 0; i--)
-                    remaining.Add(i);
+                while (delta < 0f)
+                    delta += Mathf.PI * 2f;
             }
 
-            var guard = points.Count * points.Count;
-            while (remaining.Count > 2 && guard-- > 0)
+            int segmentCount = Mathf.Clamp(
+                Mathf.CeilToInt(Mathf.Abs(delta) / (Mathf.PI / 8f)),
+                1,
+                16);
+            var baseVertex = vertices.Count;
+            AddVertex(center, matrix, paint, vertices, colors);
+            for (var segmentIndex = 0; segmentIndex <= segmentCount; segmentIndex++)
             {
-                var earFound = false;
-                for (var i = 0; i < remaining.Count; i++)
-                {
-                    var previous = remaining[(i + remaining.Count - 1) % remaining.Count];
-                    var current = remaining[i];
-                    var next = remaining[(i + 1) % remaining.Count];
-                    if (Cross(points[current] - points[previous], points[next] - points[current]) <= 0.000001f)
-                        continue;
-
-                    var containsPoint = false;
-                    for (var j = 0; j < remaining.Count; j++)
-                    {
-                        var candidate = remaining[j];
-                        if (candidate == previous || candidate == current || candidate == next)
-                            continue;
-                        if (PointInTriangle(points[candidate], points[previous], points[current], points[next]))
-                        {
-                            containsPoint = true;
-                            break;
-                        }
-                    }
-                    if (containsPoint)
-                        continue;
-
-                    result.Add(previous);
-                    result.Add(current);
-                    result.Add(next);
-                    remaining.RemoveAt(i);
-                    earFound = true;
-                    break;
-                }
-
-                if (!earFound)
-                    break;
+                float progress = segmentIndex / (float)segmentCount;
+                float angle = startAngle + delta * progress;
+                float radius = (start - center).magnitude;
+                Vector2 point = center + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius;
+                AddVertex(point, matrix, paint, vertices, colors);
+                if (segmentIndex == 0)
+                    continue;
+                triangles.Add(baseVertex);
+                triangles.Add(baseVertex + segmentIndex);
+                triangles.Add(baseVertex + segmentIndex + 1);
             }
+        }
 
-            if (remaining.Count > 2)
+        private void AddQuad(
+            Vector2 leftStart,
+            Vector2 rightStart,
+            Vector2 leftEnd,
+            Vector2 rightEnd,
+            Matrix4x4 matrix,
+            PaintSample paint,
+            List<Vector3> vertices,
+            List<Color32> colors,
+            List<int> triangles)
+        {
+            var baseVertex = vertices.Count;
+            AddVertex(leftStart, matrix, paint, vertices, colors);
+            AddVertex(rightStart, matrix, paint, vertices, colors);
+            AddVertex(leftEnd, matrix, paint, vertices, colors);
+            AddVertex(rightEnd, matrix, paint, vertices, colors);
+            triangles.Add(baseVertex);
+            triangles.Add(baseVertex + 1);
+            triangles.Add(baseVertex + 2);
+            triangles.Add(baseVertex + 1);
+            triangles.Add(baseVertex + 3);
+            triangles.Add(baseVertex + 2);
+        }
+
+        private void AddTriangle(
+            Vector2 first,
+            Vector2 second,
+            Vector2 third,
+            Matrix4x4 matrix,
+            PaintSample paint,
+            List<Vector3> vertices,
+            List<Color32> colors,
+            List<int> triangles)
+        {
+            var baseVertex = vertices.Count;
+            AddVertex(first, matrix, paint, vertices, colors);
+            AddVertex(second, matrix, paint, vertices, colors);
+            AddVertex(third, matrix, paint, vertices, colors);
+            triangles.Add(baseVertex);
+            triangles.Add(baseVertex + 1);
+            triangles.Add(baseVertex + 2);
+        }
+
+        private void AddVertex(
+            Vector2 point,
+            Matrix4x4 matrix,
+            PaintSample paint,
+            List<Vector3> vertices,
+            List<Color32> colors)
+        {
+            vertices.Add(ToUnityPoint(matrix.MultiplyPoint3x4(point)));
+            colors.Add(paint.Evaluate(point));
+        }
+
+        private static bool TryLineIntersection(
+            Vector2 firstPoint,
+            Vector2 firstDirection,
+            Vector2 secondPoint,
+            Vector2 secondDirection,
+            out Vector2 intersection)
+        {
+            float denominator = Cross(firstDirection, secondDirection);
+            if (Mathf.Abs(denominator) <= 0.00001f)
             {
-                AddWarning("Managed triangulation encountered a non-simple contour; emitted a conservative fan fallback.");
-                result.Clear();
-                for (var i = 1; i < points.Count - 1; i++)
-                {
-                    result.Add(0);
-                    result.Add(i);
-                    result.Add(i + 1);
-                }
+                intersection = default;
+                return false;
             }
-            return result;
+
+            float distance = Cross(secondPoint - firstPoint, secondDirection) / denominator;
+            intersection = firstPoint + firstDirection * distance;
+            return IsFinite(intersection.x) && IsFinite(intersection.y);
         }
 
         private Matrix4x4 EvaluateLayerWorldMatrix(JObject layer, float compositionFrame, int depth, out float opacity)
@@ -924,32 +1383,227 @@ namespace BabyCheese.Lottie.Editor
         private static List<Vector2> PolystarPath(JObject shape, float frame)
         {
             var pointsValue = Mathf.Max(2f, EvaluateScalar(shape["pt"] as JObject, frame, 5f));
-            var pointCount = Mathf.Max(2, Mathf.RoundToInt(pointsValue));
             var position = EvaluateVector(shape["p"] as JObject, frame, Vector4.zero);
             var rotation = (EvaluateScalar(shape["r"] as JObject, frame, 0f) - 90f) * Mathf.Deg2Rad;
             var outerRadius = EvaluateScalar(shape["or"] as JObject, frame, 0f);
             var innerRadius = EvaluateScalar(shape["ir"] as JObject, frame, outerRadius * 0.5f);
             var isStar = (shape.Value<int?>("sy") ?? 1) == 1;
-            var vertexCount = isStar ? pointCount * 2 : pointCount;
+            float vertexCountValue = pointsValue * (isStar ? 2f : 1f);
+            var vertexCount = Mathf.Max(2, Mathf.CeilToInt(vertexCountValue));
             var result = new List<Vector2>(vertexCount);
             for (var i = 0; i < vertexCount; i++)
             {
                 var radius = !isStar || (i & 1) == 0 ? outerRadius : innerRadius;
-                var angle = rotation + Mathf.PI * 2f * i / vertexCount;
+                var angle = rotation + Mathf.PI * 2f * i / vertexCountValue;
                 result.Add(new Vector2(position.x, position.y) + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius);
             }
-            return result;
+
+            float outerRoundness = Mathf.Clamp01(
+                EvaluateScalar(shape["os"] as JObject, frame, 0f) * 0.01f);
+            float innerRoundness = Mathf.Clamp01(
+                EvaluateScalar(shape["is"] as JObject, frame, 0f) * 0.01f);
+            if (outerRoundness <= 0.0001f && innerRoundness <= 0.0001f)
+                return result;
+
+            var rounded = new List<Vector2>(result.Count * 5);
+            for (var pointIndex = 0; pointIndex < result.Count; pointIndex++)
+            {
+                Vector2 previous = result[(pointIndex + result.Count - 1) % result.Count];
+                Vector2 current = result[pointIndex];
+                Vector2 next = result[(pointIndex + 1) % result.Count];
+                float roundness = !isStar || (pointIndex & 1) == 0
+                    ? outerRoundness
+                    : innerRoundness;
+                float cornerDistance = Mathf.Min(
+                    Vector2.Distance(previous, current),
+                    Vector2.Distance(current, next)) * 0.25f * roundness;
+                if (cornerDistance <= 0.0001f)
+                {
+                    AppendUnique(rounded, current);
+                    continue;
+                }
+
+                Vector2 entry = current + SafeDirection(previous - current) * cornerDistance;
+                Vector2 exit = current + SafeDirection(next - current) * cornerDistance;
+                AppendUnique(rounded, entry);
+                const int cornerSegments = 4;
+                for (var segmentIndex = 1; segmentIndex <= cornerSegments; segmentIndex++)
+                {
+                    float progress = segmentIndex / (float)cornerSegments;
+                    float inverse = 1f - progress;
+                    Vector2 point = inverse * inverse * entry +
+                                    2f * inverse * progress * current +
+                                    progress * progress * exit;
+                    AppendUnique(rounded, point);
+                }
+            }
+            return rounded;
         }
 
-        private static Color32 EvaluatePaintColor(JObject paint, float frame, float inheritedOpacity)
+        private PaintSample EvaluatePaint(JObject paint, float frame, float inheritedOpacity)
         {
-            var color = EvaluateVector(paint["c"] as JObject, frame, Vector4.one);
-            var paintOpacity = Mathf.Clamp01(EvaluateScalar(paint["o"] as JObject, frame, 100f) * 0.01f);
-            return (Color32)new Color(
-                Mathf.Clamp01(color.x),
-                Mathf.Clamp01(color.y),
-                Mathf.Clamp01(color.z),
-                Mathf.Clamp01(color.w * paintOpacity * inheritedOpacity));
+            float paintOpacity = Mathf.Clamp01(
+                EvaluateScalar(paint?["o"] as JObject, frame, 100f) * 0.01f) *
+                Mathf.Clamp01(inheritedOpacity);
+            string type = paint?.Value<string>("ty");
+            if (type is not "gf" and not "gs")
+            {
+                Vector4 value = EvaluateVector(paint?["c"] as JObject, frame, Vector4.one);
+                var solid = new Color(
+                    Mathf.Clamp01(value.x),
+                    Mathf.Clamp01(value.y),
+                    Mathf.Clamp01(value.z),
+                    Mathf.Clamp01(value.w * paintOpacity));
+                return PaintSample.Solid(solid);
+            }
+
+            if (paint?["g"] is not JObject gradient ||
+                gradient.Value<int?>("p") is not int declaredStopCount ||
+                declaredStopCount <= 0)
+            {
+                AddWarning("Managed mesh bake replaced a malformed gradient with opaque white.");
+                return PaintSample.Solid(new Color(1f, 1f, 1f, paintOpacity));
+            }
+
+            float[] packed = EvaluateNumberArray(gradient["k"] as JObject, frame);
+            int colorStopCount = Mathf.Min(declaredStopCount, packed.Length / 4);
+            if (colorStopCount <= 0)
+            {
+                AddWarning("Managed mesh bake replaced a gradient with no usable stops with opaque white.");
+                return PaintSample.Solid(new Color(1f, 1f, 1f, paintOpacity));
+            }
+
+            var colorOffsets = new float[colorStopCount];
+            var colorValues = new Color[colorStopCount];
+            for (var stopIndex = 0; stopIndex < colorStopCount; stopIndex++)
+            {
+                int offset = stopIndex * 4;
+                colorOffsets[stopIndex] = Mathf.Clamp01(packed[offset]);
+                colorValues[stopIndex] = new Color(
+                    Mathf.Clamp01(packed[offset + 1]),
+                    Mathf.Clamp01(packed[offset + 2]),
+                    Mathf.Clamp01(packed[offset + 3]),
+                    1f);
+            }
+            SortStops(colorOffsets, colorValues);
+
+            int opacityValueCount = packed.Length - colorStopCount * 4;
+            int opacityStopCount = Mathf.Max(0, opacityValueCount / 2);
+            var opacityOffsets = new float[opacityStopCount];
+            var opacityValues = new float[opacityStopCount];
+            for (var stopIndex = 0; stopIndex < opacityStopCount; stopIndex++)
+            {
+                int offset = colorStopCount * 4 + stopIndex * 2;
+                opacityOffsets[stopIndex] = Mathf.Clamp01(packed[offset]);
+                opacityValues[stopIndex] = Mathf.Clamp01(packed[offset + 1]);
+            }
+            SortStops(opacityOffsets, opacityValues);
+
+            Vector4 startValue = EvaluateVector(paint["s"] as JObject, frame, Vector4.zero);
+            Vector4 endValue = EvaluateVector(paint["e"] as JObject, frame, new Vector4(100f, 0f));
+            return PaintSample.Gradient(
+                new Vector2(startValue.x, startValue.y),
+                new Vector2(endValue.x, endValue.y),
+                IsInteger(paint["t"], 2),
+                colorOffsets,
+                colorValues,
+                opacityOffsets,
+                opacityValues,
+                paintOpacity);
+        }
+
+        private static float[] EvaluateNumberArray(JObject property, float frame)
+        {
+            if (property == null)
+                return Array.Empty<float>();
+            JToken value = property["k"];
+            if (property.Value<int?>("a") != 1)
+                return TokenToFloatArray(value);
+            if (value is not JArray keyframes || keyframes.Count == 0 ||
+                keyframes[0] is not JObject first)
+            {
+                return Array.Empty<float>();
+            }
+
+            if (frame <= (first.Value<float?>("t") ?? frame))
+                return TokenToFloatArray(first["s"]);
+            for (var keyframeIndex = 0; keyframeIndex < keyframes.Count - 1; keyframeIndex++)
+            {
+                if (keyframes[keyframeIndex] is not JObject start ||
+                    keyframes[keyframeIndex + 1] is not JObject next)
+                {
+                    continue;
+                }
+                float startTime = start.Value<float?>("t") ?? 0f;
+                float endTime = next.Value<float?>("t") ?? startTime;
+                if (frame >= endTime)
+                    continue;
+
+                float[] startValues = TokenToFloatArray(start["s"]);
+                if (start.Value<int?>("h") == 1 || endTime <= startTime)
+                    return startValues;
+                float[] endValues = TokenToFloatArray(start["e"] ?? next["s"]);
+                int count = Mathf.Min(startValues.Length, endValues.Length);
+                var result = new float[count];
+                float progress = Mathf.Clamp01((frame - startTime) / (endTime - startTime));
+                float eased = Ease(start, progress, 0);
+                for (var valueIndex = 0; valueIndex < count; valueIndex++)
+                    result[valueIndex] = Mathf.LerpUnclamped(startValues[valueIndex], endValues[valueIndex], eased);
+                return result;
+            }
+            return TokenToFloatArray(((JObject)keyframes[keyframes.Count - 1])["s"]);
+        }
+
+        private static float[] TokenToFloatArray(JToken token)
+        {
+            while (token is JArray wrapper && wrapper.Count == 1 && wrapper[0] is JArray)
+                token = wrapper[0];
+            if (token is not JArray array)
+                return Array.Empty<float>();
+
+            var values = new float[array.Count];
+            for (var index = 0; index < array.Count; index++)
+            {
+                if (array[index]?.Type is JTokenType.Float or JTokenType.Integer)
+                    values[index] = array[index].Value<float>();
+            }
+            return values;
+        }
+
+        private static void SortStops(float[] offsets, Color[] values)
+        {
+            for (var index = 1; index < offsets.Length; index++)
+            {
+                float offset = offsets[index];
+                Color value = values[index];
+                var destination = index - 1;
+                while (destination >= 0 && offsets[destination] > offset)
+                {
+                    offsets[destination + 1] = offsets[destination];
+                    values[destination + 1] = values[destination];
+                    destination--;
+                }
+                offsets[destination + 1] = offset;
+                values[destination + 1] = value;
+            }
+        }
+
+        private static void SortStops(float[] offsets, float[] values)
+        {
+            for (var index = 1; index < offsets.Length; index++)
+            {
+                float offset = offsets[index];
+                float value = values[index];
+                var destination = index - 1;
+                while (destination >= 0 && offsets[destination] > offset)
+                {
+                    offsets[destination + 1] = offsets[destination];
+                    values[destination + 1] = values[destination];
+                    destination--;
+                }
+                offsets[destination + 1] = offset;
+                values[destination + 1] = value;
+            }
         }
 
         private Vector3 ToUnityPoint(Vector3 lottiePoint)
@@ -1130,24 +1784,9 @@ namespace BabyCheese.Lottie.Editor
             return magnitude > 0.00001f ? value / magnitude : Vector2.right;
         }
 
-        private static float SignedArea(List<Vector2> points)
+        private static bool IsFinite(float value)
         {
-            var area = 0f;
-            for (var i = 0; i < points.Count; i++)
-            {
-                var next = (i + 1) % points.Count;
-                area += points[i].x * points[next].y - points[next].x * points[i].y;
-            }
-            return area * 0.5f;
-        }
-
-        private static bool PointInTriangle(Vector2 point, Vector2 a, Vector2 b, Vector2 c)
-        {
-            const float epsilon = 0.000001f;
-            var ab = Cross(b - a, point - a);
-            var bc = Cross(c - b, point - b);
-            var ca = Cross(a - c, point - c);
-            return ab >= -epsilon && bc >= -epsilon && ca >= -epsilon;
+            return !float.IsNaN(value) && !float.IsInfinity(value);
         }
 
         private static float Cross(Vector2 a, Vector2 b)
@@ -1162,6 +1801,162 @@ namespace BabyCheese.Lottie.Editor
                    3f * inverse * inverse * t * p1 +
                    3f * inverse * t * t * p2 +
                    t * t * t * p3;
+        }
+
+        private readonly struct PolylineSample
+        {
+            internal readonly List<Vector2> Points;
+            internal readonly bool Closed;
+
+            internal PolylineSample(List<Vector2> points, bool closed)
+            {
+                Points = points;
+                Closed = closed;
+            }
+        }
+
+        private readonly struct PaintSample
+        {
+            private readonly bool gradient;
+            private readonly bool radial;
+            private readonly Vector2 start;
+            private readonly Vector2 end;
+            private readonly Color solid;
+            private readonly float[] colorOffsets;
+            private readonly Color[] colorValues;
+            private readonly float[] opacityOffsets;
+            private readonly float[] opacityValues;
+            private readonly float opacity;
+
+            private PaintSample(Color color)
+            {
+                gradient = false;
+                radial = false;
+                start = default;
+                end = default;
+                solid = color;
+                colorOffsets = null;
+                colorValues = null;
+                opacityOffsets = null;
+                opacityValues = null;
+                opacity = 1f;
+            }
+
+            private PaintSample(
+                Vector2 start,
+                Vector2 end,
+                bool radial,
+                float[] colorOffsets,
+                Color[] colorValues,
+                float[] opacityOffsets,
+                float[] opacityValues,
+                float opacity)
+            {
+                gradient = true;
+                this.radial = radial;
+                this.start = start;
+                this.end = end;
+                solid = Color.white;
+                this.colorOffsets = colorOffsets;
+                this.colorValues = colorValues;
+                this.opacityOffsets = opacityOffsets;
+                this.opacityValues = opacityValues;
+                this.opacity = opacity;
+            }
+
+            internal static PaintSample Solid(Color color)
+            {
+                return new PaintSample(color);
+            }
+
+            internal static PaintSample Gradient(
+                Vector2 start,
+                Vector2 end,
+                bool radial,
+                float[] colorOffsets,
+                Color[] colorValues,
+                float[] opacityOffsets,
+                float[] opacityValues,
+                float opacity)
+            {
+                return new PaintSample(
+                    start,
+                    end,
+                    radial,
+                    colorOffsets,
+                    colorValues,
+                    opacityOffsets,
+                    opacityValues,
+                    opacity);
+            }
+
+            internal Color32 Evaluate(Vector2 point)
+            {
+                if (!gradient)
+                    return (Color32)solid;
+
+                Vector2 direction = end - start;
+                float lengthSquared = direction.sqrMagnitude;
+                float progress;
+                if (lengthSquared <= 0.000001f)
+                {
+                    progress = 0f;
+                }
+                else if (radial)
+                {
+                    progress = Vector2.Distance(point, start) / Mathf.Sqrt(lengthSquared);
+                }
+                else
+                {
+                    progress = Vector2.Dot(point - start, direction) / lengthSquared;
+                }
+                progress = Mathf.Clamp01(progress);
+
+                Color color = SampleColor(colorOffsets, colorValues, progress);
+                float alpha = opacityValues != null && opacityValues.Length > 0
+                    ? SampleFloat(opacityOffsets, opacityValues, progress)
+                    : 1f;
+                color.a = Mathf.Clamp01(color.a * alpha * opacity);
+                return (Color32)color;
+            }
+
+            private static Color SampleColor(float[] offsets, Color[] values, float progress)
+            {
+                if (values == null || values.Length == 0)
+                    return Color.white;
+                if (values.Length == 1 || progress <= offsets[0])
+                    return values[0];
+                for (var index = 1; index < values.Length; index++)
+                {
+                    if (progress > offsets[index])
+                        continue;
+                    float range = offsets[index] - offsets[index - 1];
+                    float local = range > 0.000001f
+                        ? (progress - offsets[index - 1]) / range
+                        : 1f;
+                    return Color.LerpUnclamped(values[index - 1], values[index], local);
+                }
+                return values[values.Length - 1];
+            }
+
+            private static float SampleFloat(float[] offsets, float[] values, float progress)
+            {
+                if (values == null || values.Length == 0)
+                    return 1f;
+                if (values.Length == 1 || progress <= offsets[0])
+                    return values[0];
+                for (var index = 1; index < values.Length; index++)
+                {
+                    if (progress > offsets[index])
+                        continue;
+                    float range = offsets[index] - offsets[index - 1];
+                    float local = range > 0.000001f
+                        ? (progress - offsets[index - 1]) / range
+                        : 1f;
+                    return Mathf.LerpUnclamped(values[index - 1], values[index], local);
+                }
+                return values[values.Length - 1];
+            }
         }
 
         private readonly struct PathSample

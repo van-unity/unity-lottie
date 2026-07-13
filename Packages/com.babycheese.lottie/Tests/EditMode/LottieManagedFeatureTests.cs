@@ -1,0 +1,210 @@
+using System;
+using System.IO;
+using System.Text;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+
+namespace BabyCheese.Lottie.Tests
+{
+    public sealed class LottieManagedFeatureTests
+    {
+        private const string ProbePath = "Assets/__BabyCheeseLottieManagedFeatureProbe.json";
+
+        [TearDown]
+        public void TearDown()
+        {
+            if (!File.Exists(ProbePath))
+                return;
+            AssetDatabase.ClearImporterOverride(ProbePath);
+            AssetDatabase.DeleteAsset(ProbePath);
+        }
+
+        [Test]
+        public void GradientEvenOddCompoundFillUsesTessellatorAndPreservesHole()
+        {
+            string shapes =
+                "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[100,100]}," +
+                "\"s\":{\"a\":0,\"k\":[160,160]},\"r\":{\"a\":0,\"k\":0}}," +
+                "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[100,100]}," +
+                "\"s\":{\"a\":0,\"k\":[60,60]},\"r\":{\"a\":0,\"k\":0}}," +
+                "{\"ty\":\"gf\",\"o\":{\"a\":0,\"k\":100},\"r\":2,\"t\":1," +
+                "\"s\":{\"a\":0,\"k\":[20,100]},\"e\":{\"a\":0,\"k\":[180,100]}," +
+                "\"g\":{\"p\":2,\"k\":{\"a\":0,\"k\":[0,1,0,0,1,0,0,1]}}}," +
+                IdentityShapeTransform;
+
+            LottieAsset asset = Import(Composition("Gradient hole", 1, shapes));
+
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(asset.ImportDiagnostic, Is.Empty);
+            LottieGeometryArena arena = asset.AcquireGeometryArena();
+            try
+            {
+                LottieBakedIrFrame frame = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 0);
+                Assert.That(frame.VertexCount, Is.GreaterThanOrEqualTo(8));
+                Assert.That(frame.IndexCount, Is.GreaterThanOrEqualTo(24));
+
+                byte minimumRed = byte.MaxValue;
+                byte maximumBlue = byte.MinValue;
+                for (var vertexIndex = 0; vertexIndex < frame.VertexCount; vertexIndex++)
+                {
+                    int colorOffset = arena.Header.VertexDataOffset + frame.VertexByteOffset +
+                                      vertexIndex * LottieBakedIr.PackedVertexStride + 4;
+                    minimumRed = Math.Min(minimumRed, arena.Bytes[colorOffset]);
+                    maximumBlue = Math.Max(maximumBlue, arena.Bytes[colorOffset + 2]);
+                }
+                Assert.That(minimumRed, Is.LessThan(64));
+                Assert.That(maximumBlue, Is.GreaterThan(192));
+
+                for (var indexOffset = 0; indexOffset < frame.IndexCount; indexOffset += 3)
+                {
+                    Vector2 first = DecodePosition(
+                        arena,
+                        frame,
+                        ReadIndex(arena, frame, indexOffset));
+                    Vector2 second = DecodePosition(
+                        arena,
+                        frame,
+                        ReadIndex(arena, frame, indexOffset + 1));
+                    Vector2 third = DecodePosition(
+                        arena,
+                        frame,
+                        ReadIndex(arena, frame, indexOffset + 2));
+                    Vector2 centroid = (first + second + third) / 3f;
+                    Assert.That(
+                        Mathf.Abs(centroid.x) < 0.2f && Mathf.Abs(centroid.y) < 0.2f,
+                        Is.False,
+                        "Even-odd tessellation emitted a triangle through the inner contour.");
+                }
+            }
+            finally
+            {
+                asset.ReleaseGeometryArena(arena);
+            }
+        }
+
+        [Test]
+        public void TrimmedDashedRoundStrokeBakesOnlyTheSelectedArc()
+        {
+            string shapes =
+                "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[100,100]}," +
+                "\"s\":{\"a\":0,\"k\":[160,100]},\"r\":{\"a\":0,\"k\":0}}," +
+                "{\"ty\":\"st\",\"c\":{\"a\":0,\"k\":[1,0.2,0.1,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"w\":{\"a\":0,\"k\":8}," +
+                "\"lc\":2,\"lj\":2,\"ml2\":{\"a\":0,\"k\":4},\"d\":[" +
+                "{\"n\":\"d\",\"v\":{\"a\":0,\"k\":12}}," +
+                "{\"n\":\"g\",\"v\":{\"a\":0,\"k\":6}}," +
+                "{\"n\":\"o\",\"v\":{\"a\":0,\"k\":3}}]}," +
+                "{\"ty\":\"tm\",\"s\":{\"a\":0,\"k\":0}," +
+                "\"e\":{\"a\":0,\"k\":35},\"o\":{\"a\":0,\"k\":0},\"m\":1}," +
+                IdentityShapeTransform;
+
+            LottieAsset asset = Import(Composition("Trimmed dashed stroke", 1, shapes));
+
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(asset.NativeFeatures, Is.EqualTo(LottieFeature.None));
+            Assert.That(asset.ImportDiagnostic, Is.Empty);
+            LottieGeometryArena arena = asset.AcquireGeometryArena();
+            try
+            {
+                LottieBakedIrFrame frame = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 0);
+                Assert.That(frame.VertexCount, Is.GreaterThan(20));
+                Assert.That(frame.IndexCount, Is.GreaterThan(30));
+                Assert.That(frame.Bounds.size.x, Is.GreaterThan(1.5f));
+                Assert.That(frame.Bounds.size.y, Is.LessThan(0.6f));
+            }
+            finally
+            {
+                asset.ReleaseGeometryArena(arena);
+            }
+        }
+
+        [Test]
+        public void AnimatedRoundedFractionalPolystarIncreasesCurvedGeometry()
+        {
+            string shapes =
+                "{\"ty\":\"sr\",\"sy\":1,\"p\":{\"a\":0,\"k\":[100,100]}," +
+                "\"pt\":{\"a\":0,\"k\":3.5},\"r\":{\"a\":0,\"k\":0}," +
+                "\"or\":{\"a\":0,\"k\":80},\"ir\":{\"a\":0,\"k\":35}," +
+                "\"os\":{\"a\":1,\"k\":[{\"t\":0,\"s\":[0],\"e\":[80]}," +
+                "{\"t\":1,\"s\":[80]}]},\"is\":{\"a\":0,\"k\":50}}," +
+                "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[0.1,0.8,0.3,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}," +
+                IdentityShapeTransform;
+
+            LottieAsset asset = Import(Composition("Rounded polystar", 2, shapes));
+
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Mesh));
+            LottieGeometryArena arena = asset.AcquireGeometryArena();
+            try
+            {
+                LottieBakedIrFrame sharp = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 0);
+                LottieBakedIrFrame rounded = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 1);
+                Assert.That(sharp.VertexCount, Is.GreaterThanOrEqualTo(7));
+                Assert.That(rounded.VertexCount, Is.GreaterThan(sharp.VertexCount + 10));
+                Assert.That(rounded.IndexCount, Is.GreaterThan(sharp.IndexCount));
+            }
+            finally
+            {
+                asset.ReleaseGeometryArena(arena);
+            }
+        }
+
+        private static LottieAsset Import(string json)
+        {
+            File.WriteAllText(ProbePath, json, new UTF8Encoding(false));
+            AssetDatabase.ImportAsset(
+                ProbePath,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(ProbePath);
+            Assert.That(asset, Is.Not.Null);
+            return asset;
+        }
+
+        private static string Composition(string name, int frameCount, string shapes)
+        {
+            return "{\"v\":\"5.12.1\",\"nm\":\"" + name +
+                   "\",\"fr\":30,\"ip\":0,\"op\":" + frameCount +
+                   ",\"w\":200,\"h\":200,\"layers\":[{" +
+                   "\"ty\":4,\"ind\":1,\"ip\":0,\"op\":" + frameCount +
+                   ",\"st\":0,\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]}," +
+                   "\"p\":{\"a\":0,\"k\":[0,0]},\"s\":{\"a\":0,\"k\":[100,100]}," +
+                   "\"r\":{\"a\":0,\"k\":0},\"o\":{\"a\":0,\"k\":100}}," +
+                   "\"shapes\":[" + shapes + "]}]}";
+        }
+
+        private static int ReadIndex(
+            LottieGeometryArena arena,
+            LottieBakedIrFrame frame,
+            int elementIndex)
+        {
+            int offset = arena.Header.IndexDataOffset + frame.IndexByteOffset +
+                         elementIndex * sizeof(uint);
+            return checked((int)LottieBakedIr.ReadUInt32(arena.Bytes, offset));
+        }
+
+        private static Vector2 DecodePosition(
+            LottieGeometryArena arena,
+            LottieBakedIrFrame frame,
+            int vertexIndex)
+        {
+            int offset = arena.Header.VertexDataOffset + frame.VertexByteOffset +
+                         vertexIndex * LottieBakedIr.PackedVertexStride;
+            short x = LottieBakedIr.ReadInt16(arena.Bytes, offset);
+            short y = LottieBakedIr.ReadInt16(arena.Bytes, offset + 2);
+            return new Vector2(
+                arena.Header.PositionCenter.x + arena.Header.PositionExtent.x *
+                x / short.MaxValue,
+                arena.Header.PositionCenter.y + arena.Header.PositionExtent.y *
+                y / short.MaxValue);
+        }
+
+        private const string IdentityShapeTransform =
+            "{\"ty\":\"tr\",\"a\":{\"a\":0,\"k\":[0,0]}," +
+            "\"p\":{\"a\":0,\"k\":[0,0]},\"s\":{\"a\":0,\"k\":[100,100]}," +
+            "\"r\":{\"a\":0,\"k\":0},\"o\":{\"a\":0,\"k\":100}}";
+    }
+}

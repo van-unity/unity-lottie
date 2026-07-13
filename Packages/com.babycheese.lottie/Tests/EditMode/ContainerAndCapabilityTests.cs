@@ -211,22 +211,7 @@ namespace BabyCheese.Lottie.Tests
                     "Native: masks, track mattes, merge paths, blend modes, effects, text, images, expressions."));
         }
 
-        [TestCase("{\"ty\":\"gf\"}", LottieFeature.Gradients)]
-        [TestCase("{\"ty\":\"tm\"}", LottieFeature.TrimPaths)]
         [TestCase("{\"ty\":\"rp\"}", LottieFeature.Repeaters)]
-        [TestCase("{\"ty\":\"st\",\"d\":[{}]}", LottieFeature.DashedStrokes)]
-        [TestCase("{\"ty\":\"st\",\"lj\":2}", LottieFeature.UnsupportedLineJoins)]
-        [TestCase("{\"ty\":\"st\",\"lj\":3}", LottieFeature.UnsupportedLineJoins)]
-        [TestCase("{\"ty\":\"fl\",\"r\":2}", LottieFeature.EvenOddFills)]
-        [TestCase(
-            "{\"ty\":\"sr\",\"pt\":{\"a\":0,\"k\":5},\"os\":{\"a\":0,\"k\":20}}",
-            LottieFeature.PolystarRoundness)]
-        [TestCase("{\"ty\":\"sr\",\"pt\":{\"a\":0,\"k\":3.5}}", LottieFeature.PolystarRoundness)]
-        [TestCase(
-            "{\"ty\":\"sr\",\"pt\":{\"a\":1,\"k\":[" +
-            "{\"t\":0,\"s\":[3],\"e\":[4]},{\"t\":10,\"s\":[4]}]}}",
-            LottieFeature.PolystarRoundness)]
-        [TestCase("{\"ty\":\"st\",\"ml2\":{\"a\":0,\"k\":4}}", LottieFeature.AnimatedMiterLimits)]
         [TestCase("{\"ty\":\"st\",\"lc\":4}", LottieFeature.InvalidStrokeStyles)]
         [TestCase("{\"ty\":\"st\",\"lj\":\"round\"}", LottieFeature.InvalidStrokeStyles)]
         [TestCase("{\"ty\":\"fl\"},{\"ty\":\"rc\"}", LottieFeature.UnsafePaintOrder)]
@@ -260,9 +245,6 @@ namespace BabyCheese.Lottie.Tests
         [TestCase(
             "{\"ty\":\"gr\",\"it\":[{\"ty\":\"fl\"},{\"ty\":\"fl\"}]}",
             LottieFeature.ComplexShapeGroups)]
-        [TestCase(
-            "{\"ty\":\"gr\",\"it\":[{\"ty\":\"rc\"},{\"ty\":\"el\"},{\"ty\":\"fl\"}]}",
-            LottieFeature.ComplexShapeGroups)]
         [TestCase("{\"ty\":\"rd\"}", LottieFeature.UnsupportedShapeTypes)]
         [TestCase("{\"ty\":\"future-shape\"}", LottieFeature.UnknownShapeTypes)]
         public void CapabilityAnalysisRoutesUnsupportedShapeConstruct(
@@ -276,6 +258,27 @@ namespace BabyCheese.Lottie.Tests
 
             Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Native));
             Assert.That(result.Features, Is.EqualTo(expectedFeature));
+        }
+
+        [Test]
+        public void CapabilityAnalysisKeepsAdvancedManagedPaintAndGeometryOnMeshLane()
+        {
+            string json =
+                "{\"layers\":[{\"ty\":4,\"shapes\":[" +
+                "{\"ty\":\"sr\",\"pt\":{\"a\":0,\"k\":3.5}," +
+                "\"os\":{\"a\":0,\"k\":20}}," +
+                "{\"ty\":\"gf\",\"r\":2}," +
+                "{\"ty\":\"gs\",\"lc\":2,\"lj\":2," +
+                "\"ml2\":{\"a\":0,\"k\":4},\"d\":[{" +
+                "\"n\":\"d\",\"v\":{\"a\":0,\"k\":4}},{" +
+                "\"n\":\"g\",\"v\":{\"a\":0,\"k\":2}}]}," +
+                "{\"ty\":\"tm\"}]}]}";
+
+            LottieCapabilityResult result =
+                LottieCapabilityAnalysis.AnalyzeJson(Encoding.UTF8.GetBytes(json));
+
+            Assert.That(result.RenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(result.Features, Is.EqualTo(LottieFeature.None));
         }
 
         [TestCase("{\"ty\":0}", LottieFeature.Precompositions)]
@@ -539,18 +542,6 @@ namespace BabyCheese.Lottie.Tests
                     "Managed mesh bake skipped an additional fill style in one shape group.");
                 AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake ignored layer time remapping.");
                 AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake ignored 3D layer transforms.");
-                AssertDiagnosticOccursOnce(
-                    diagnostic,
-                    "Managed mesh bake rendered a dashed stroke as a solid stroke.");
-                AssertDiagnosticOccursOnce(
-                    diagnostic,
-                    "Managed mesh bake approximated round stroke joins without join arcs.");
-                AssertDiagnosticOccursOnce(
-                    diagnostic,
-                    "Managed mesh bake rendered multiple shapes independently instead of as one compound paint scope.");
-                AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped a gradient fill style.");
-                AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped a gradient stroke style.");
-                AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped a trim-path modifier.");
                 AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped a repeater modifier.");
                 AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped a merge-path modifier.");
                 AssertDiagnosticOccursOnce(diagnostic, "Managed mesh bake skipped shape item type 'rd'.");

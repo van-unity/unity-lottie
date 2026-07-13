@@ -635,28 +635,13 @@ namespace BabyCheese.Lottie.Editor
                     case "tr":
                         break;
                     case "sr":
-                        bool pointsNeedPartialGeometry =
-                            PolystarPointsNeedPartialGeometry(item["pt"], out bool malformedPoints);
-                        if (PropertyMayBeNonZero(item["os"]) ||
-                            PropertyMayBeNonZero(item["is"]) ||
-                            pointsNeedPartialGeometry)
-                        {
-                            features |= LottieFeature.PolystarRoundness;
-                        }
+                        PolystarPointsNeedPartialGeometry(item["pt"], out bool malformedPoints);
                         if (malformedPoints)
                             features |= LottieFeature.MalformedShapePayloads;
                         break;
                     case "fl":
-                        if (IsInteger(item["r"], 2))
-                            features |= LottieFeature.EvenOddFills;
                         break;
                     case "st":
-                        if (HasContent(item["d"]))
-                            features |= LottieFeature.DashedStrokes;
-                        if (HasValue(item["ml2"]))
-                            features |= LottieFeature.AnimatedMiterLimits;
-                        if (IsInteger(item["lj"], 2) || IsInteger(item["lj"], 3))
-                            features |= LottieFeature.UnsupportedLineJoins;
                         if (!IsOptionalStrokeEnumValid(item["lc"]) ||
                             !IsOptionalStrokeEnumValid(item["lj"]))
                         {
@@ -665,10 +650,7 @@ namespace BabyCheese.Lottie.Editor
                         break;
                     case "gf":
                     case "gs":
-                        features |= LottieFeature.Gradients;
-                        break;
                     case "tm":
-                        features |= LottieFeature.TrimPaths;
                         break;
                     case "rp":
                         features |= LottieFeature.Repeaters;
@@ -729,7 +711,6 @@ namespace BabyCheese.Lottie.Editor
                     case "tr":
                         transformCount++;
                         break;
-                    case "gr":
                     case "sh":
                     case "el":
                     case "rc":
@@ -767,8 +748,7 @@ namespace BabyCheese.Lottie.Editor
             return fillCount > 1 ||
                    strokeCount > 1 ||
                    transformCount > 1 ||
-                   hasInheritedPaint && hasLocalPaint ||
-                   drawableCount > 1 && (hasInheritedPaint || hasLocalPaint);
+                   hasInheritedPaint && hasLocalPaint;
         }
 
         private static bool HasTopologyChangingPath(JObject shape, out bool malformed)
