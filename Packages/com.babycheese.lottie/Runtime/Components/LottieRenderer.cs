@@ -15,6 +15,8 @@ namespace BabyCheese.Lottie
     [RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
     public sealed class LottieRenderer : MonoBehaviour
     {
+        private const string DefaultMaterialResourcePath = "BabyCheese/LottieDefault";
+
         [SerializeField] private LottieAsset asset;
         [SerializeField] private bool playOnEnable = true;
         [SerializeField] private LottieLoopMode loopMode = LottieLoopMode.Loop;
@@ -34,6 +36,8 @@ namespace BabyCheese.Lottie
         private bool playing;
         private bool pingPongForward = true;
         private bool warnedAboutFallback;
+        private bool warnedAboutNativeLimitations;
+        private LottieAsset preparedAsset;
 
         public event Action<LottieMarker> MarkerReached;
 
@@ -45,7 +49,8 @@ namespace BabyCheese.Lottie
                 if (asset == value)
                     return;
                 asset = value;
-                Prepare();
+                if (isActiveAndEnabled)
+                    Prepare();
             }
         }
 
@@ -57,11 +62,14 @@ namespace BabyCheese.Lottie
         public float Speed { get => speed; set => speed = value; }
         public LottieLoopMode LoopMode { get => loopMode; set => loopMode = value; }
         public bool Billboard { get => billboard; set => billboard = value; }
+        public RenderPath ActiveRenderPath => backend is ThorVGBackend ? RenderPath.Native : RenderPath.Mesh;
+        public Texture OutputTexture => (backend as ThorVGBackend)?.OutputTexture;
         public int VertexCount => meshFilter != null && meshFilter.sharedMesh != null
             ? meshFilter.sharedMesh.vertexCount
             : 0;
 
         internal MeshFilter MeshFilter => meshFilter;
+        internal MeshRenderer MeshRenderer => meshRenderer;
 
         private void Awake()
         {
@@ -78,6 +86,12 @@ namespace BabyCheese.Lottie
         }
 
         private void OnDisable()
+        {
+            ReleaseBackend();
+            ReleaseOwnedMaterial();
+        }
+
+        private void OnDestroy()
         {
             ReleaseBackend();
             ReleaseOwnedMaterial();
@@ -232,6 +246,12 @@ namespace BabyCheese.Lottie
 
         private void Prepare()
         {
+            if (preparedAsset != asset)
+            {
+                preparedAsset = asset;
+                warnedAboutFallback = false;
+                warnedAboutNativeLimitations = false;
+            }
             ReleaseBackend();
             CacheComponents();
             ApplyRendererSettings();
@@ -244,24 +264,68 @@ namespace BabyCheese.Lottie
                 return;
 
             EnsureMaterial();
+            if (asset.PreferredRenderPath == RenderPath.Native)
+            {
+                var native = new ThorVGBackend();
+                var nativeFailure = string.Empty;
+                if (native.Supports(asset, RenderPath.Native) && native.TryPrepare(this, asset, out nativeFailure))
+                {
+                    backend = native;
+                    WarnAboutNativeLimitations();
+                    return;
+                }
+
+                native.Dispose();
+                if (string.IsNullOrEmpty(nativeFailure))
+                    nativeFailure = "no ThorVG binary is available for this platform";
+                WarnAboutFallback(nativeFailure);
+            }
+
             var managed = new ManagedMeshBackend();
             if (!managed.Supports(asset, RenderPath.Mesh))
             {
                 managed.Dispose();
-                Debug.LogError($"Lottie asset '{asset.name}' has no mesh-able baked frames.", this);
+                Debug.LogError(
+                    $"Lottie asset '{asset.name}' could not start its preferred backend and has no mesh-able baked frames.",
+                    this);
                 return;
             }
 
             backend = managed;
             backend.Prepare(this, asset);
-            if (asset.PreferredRenderPath == RenderPath.Native && !warnedAboutFallback)
-            {
-                warnedAboutFallback = true;
-                Debug.LogWarning(
-                    $"Lottie asset '{asset.name}' requires the native path for {asset.NativeFeatures}, " +
-                    "but no native backend is available. Rendering the baked mesh-able subset; parity features are skipped.",
-                    this);
-            }
+        }
+
+        private void WarnAboutFallback(string reason)
+        {
+            if (warnedAboutFallback)
+                return;
+            warnedAboutFallback = true;
+            Debug.LogWarning(
+                $"Lottie asset '{asset.name}' requires the native path for {asset.NativeFeatures}, but {reason}. " +
+                "Rendering the baked mesh-able subset; parity features are skipped.",
+                this);
+        }
+
+        private void WarnAboutNativeLimitations()
+        {
+            if (warnedAboutNativeLimitations)
+                return;
+
+            const LottieFeature incompleteFeatures =
+                LottieFeature.MergePaths |
+                LottieFeature.Text |
+                LottieFeature.Images |
+                LottieFeature.Expressions;
+            var detected = asset.NativeFeatures & incompleteFeatures;
+            if (detected == LottieFeature.None)
+                return;
+
+            warnedAboutNativeLimitations = true;
+            Debug.LogWarning(
+                $"Lottie asset '{asset.name}' is using ThorVG, but this package does not yet guarantee parity for {detected}. " +
+                "ThorVG 1.0.7 skips merge paths and runtime expressions, while external fonts/images require resolved resources. " +
+                "The importer report identifies the affected content.",
+                this);
         }
 
         private void RaiseMarkers(float previous, float next, bool wrapped, float start, float end)
@@ -313,13 +377,15 @@ namespace BabyCheese.Lottie
             if (ownedMaterial != null)
                 return;
 
-            var shader = Shader.Find("BabyCheese/Lottie/Unlit");
-            if (shader == null)
+            var template = Resources.Load<Material>(DefaultMaterialResourcePath);
+            if (template == null)
             {
-                Debug.LogError("BabyCheese/Lottie/Unlit shader is missing.", this);
+                Debug.LogError(
+                    $"The package material resource '{DefaultMaterialResourcePath}' is missing.",
+                    this);
                 return;
             }
-            ownedMaterial = new Material(shader) { name = "Lottie Runtime Material" };
+            ownedMaterial = new Material(template) { name = "Lottie Runtime Material" };
             meshRenderer.sharedMaterial = ownedMaterial;
         }
 
@@ -327,6 +393,12 @@ namespace BabyCheese.Lottie
         {
             backend?.Dispose();
             backend = null;
+        }
+
+        internal void ReleaseResourcesForAssemblyReload()
+        {
+            ReleaseBackend();
+            ReleaseOwnedMaterial();
         }
 
         private void ReleaseOwnedMaterial()
@@ -343,4 +415,3 @@ namespace BabyCheese.Lottie
         }
     }
 }
-

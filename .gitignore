@@ -28,8 +28,10 @@
 # Test and batchmode output
 *.xml
 *.log
+mono_crash.mem.*.blob
 
 # Reproducible native-build working directories
-Packages/com.babycheese.lottie/Plugins/build/
-Packages/com.babycheese.lottie/Plugins/sources/
-
+Packages/com.babycheese.lottie/Plugins/build~/
+Packages/com.babycheese.lottie/Plugins/sources~/
+Packages/com.babycheese.lottie/Plugins/build.meta
+Packages/com.babycheese.lottie/Plugins/sources.meta

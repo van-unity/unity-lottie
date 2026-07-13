@@ -2,7 +2,7 @@
 
 These scripts fetch and verify immutable upstream commits, then build the native
 libraries used by Baby Cheese Lottie. They never write dependency sources or
-intermediates outside `Plugins/sources` and `Plugins/build`; both directories
+intermediates outside `Plugins/sources~` and `Plugins/build~`; both directories
 are ignored by the repository.
 
 ## Pinned sources
@@ -62,6 +62,7 @@ Useful platform overrides:
 The build includes `libharfbuzz-subset` in addition to the main HarfBuzz
 library. ThorVG is configured with its CPU renderer, C API, and Lottie/SVG/PNG/
 JPG/WebP loaders. Its `extra` array is empty so JerryScript expressions and
-OpenMP are not shipped; expressions are baked by the editor pipeline. WebGL
+OpenMP are not shipped. Runtime expressions are therefore unsupported until
+the editor expression-baking pipeline is implemented. WebGL
 disables ThorVG and HarfBuzz multithreading; all other targets enable ThorVG's
 task scheduler.

@@ -4,12 +4,13 @@ using System.IO;
 using System.Text;
 using BabyCheese.Lottie;
 using Newtonsoft.Json.Linq;
+using UnityEditor;
 using UnityEditor.AssetImporters;
 using UnityEngine;
 
 namespace BabyCheese.Lottie.Editor
 {
-    [ScriptedImporter(1, new[] { "json", "tgs", "lottie" })]
+    [ScriptedImporter(2, new[] { "tgs", "lottie" }, new[] { "json" })]
     internal sealed class LottieImporter : ScriptedImporter
     {
         public override void OnImportAsset(AssetImportContext context)
@@ -181,6 +182,72 @@ namespace BabyCheese.Lottie.Editor
             if (string.IsNullOrEmpty(skipped))
                 return bakeDiagnostic;
             return skipped + " " + bakeDiagnostic;
+        }
+    }
+
+    internal sealed class LottieJsonImporterSelector : AssetPostprocessor
+    {
+        [InitializeOnLoadMethod]
+        private static void ScheduleExistingJsonScan()
+        {
+            EditorApplication.delayCall -= ScanExistingJsonAssets;
+            EditorApplication.delayCall += ScanExistingJsonAssets;
+        }
+
+        private static void ScanExistingJsonAssets()
+        {
+            var textAssetGuids = AssetDatabase.FindAssets("t:TextAsset", new[] { "Assets" });
+            for (var i = 0; i < textAssetGuids.Length; i++)
+                UpdateImporterOverride(AssetDatabase.GUIDToAssetPath(textAssetGuids[i]));
+        }
+
+        private static void OnPostprocessAllAssets(
+            string[] importedAssets,
+            string[] deletedAssets,
+            string[] movedAssets,
+            string[] movedFromAssetPaths)
+        {
+            UpdateImporterOverrides(importedAssets);
+            UpdateImporterOverrides(movedAssets);
+        }
+
+        private static void UpdateImporterOverrides(string[] assetPaths)
+        {
+            for (var i = 0; i < assetPaths.Length; i++)
+            {
+                UpdateImporterOverride(assetPaths[i]);
+            }
+        }
+
+        private static void UpdateImporterOverride(string assetPath)
+        {
+            if (!string.Equals(Path.GetExtension(assetPath), ".json", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var usesLottieImporter = AssetDatabase.GetImporterOverride(assetPath) == typeof(LottieImporter);
+            bool isLottie;
+            try
+            {
+                LottieContainer.Read(".json", File.ReadAllBytes(assetPath));
+                isLottie = true;
+            }
+            catch (FormatException)
+            {
+                isLottie = false;
+            }
+            catch (Exception exception) when (
+                exception is IOException || exception is UnauthorizedAccessException)
+            {
+                Debug.LogWarning($"Could not inspect JSON asset '{assetPath}' for Lottie content: {exception.Message}");
+                return;
+            }
+
+            if (isLottie == usesLottieImporter)
+                return;
+            if (isLottie)
+                AssetDatabase.SetImporterOverride<LottieImporter>(assetPath);
+            else
+                AssetDatabase.ClearImporterOverride(assetPath);
         }
     }
 }

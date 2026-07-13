@@ -84,6 +84,7 @@ namespace BabyCheese.Lottie.Editor
 
         private static LottieContainerContent ReadSingleAnimation(byte[] jsonUtf8, string context)
         {
+            jsonUtf8 = RemoveUtf8Bom(jsonUtf8);
             ParseLottieObject(jsonUtf8, context);
             var animation = new LottieContainerAnimation("animation", jsonUtf8);
             return new LottieContainerContent("animation", new[] { animation });
@@ -197,7 +198,7 @@ namespace BabyCheese.Lottie.Editor
                         $"dotLottie animation '{id}' is missing required ZIP entry '{entryPath}'.");
                 }
 
-                byte[] animationJson = ReadEntry(animationEntry);
+                byte[] animationJson = RemoveUtf8Bom(ReadEntry(animationEntry));
                 ParseLottieObject(animationJson, $"dotLottie animation entry '{entryPath}'");
                 animations[index] = new LottieContainerAnimation(id, animationJson);
             }
@@ -328,12 +329,24 @@ namespace BabyCheese.Lottie.Editor
             return root;
         }
 
+        private static byte[] RemoveUtf8Bom(byte[] jsonUtf8)
+        {
+            if (jsonUtf8.Length < 3 || jsonUtf8[0] != 0xef || jsonUtf8[1] != 0xbb || jsonUtf8[2] != 0xbf)
+                return jsonUtf8;
+
+            var normalized = new byte[jsonUtf8.Length - 3];
+            Buffer.BlockCopy(jsonUtf8, 3, normalized, 0, normalized.Length);
+            return normalized;
+        }
+
         private static JObject ParseObject(byte[] jsonUtf8, string context)
         {
             string json;
             try
             {
                 json = StrictUtf8.GetString(jsonUtf8);
+                if (json.Length > 0 && json[0] == '\uFEFF')
+                    json = json.Substring(1);
             }
             catch (DecoderFallbackException exception)
             {

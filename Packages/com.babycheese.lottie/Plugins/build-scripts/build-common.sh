@@ -17,8 +17,8 @@ readonly BUILD_SCRIPTS_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd 
 readonly PACKAGE_ROOT="$(cd -- "$BUILD_SCRIPTS_ROOT/../.." && pwd -P)"
 readonly PROJECT_ROOT="$(cd -- "$PACKAGE_ROOT/../.." && pwd -P)"
 readonly PLUGINS_ROOT="$PACKAGE_ROOT/Plugins"
-readonly SOURCES_ROOT="$PLUGINS_ROOT/sources"
-readonly BUILD_ROOT="$PLUGINS_ROOT/build"
+readonly SOURCES_ROOT="$PLUGINS_ROOT/sources~"
+readonly BUILD_ROOT="$PLUGINS_ROOT/build~"
 
 # These refs and commits were verified against the primary upstream repositories.
 readonly THORVG_VERSION="1.0.7"
@@ -169,7 +169,7 @@ assert_pinned_source() {
   [[ -d "$source_directory/.git" ]] || die "$name source is missing. Run $BUILD_SCRIPTS_ROOT/fetch-sources.sh first."
   actual_commit="$("$GIT_BIN" -C "$source_directory" rev-parse HEAD)"
   [[ "$actual_commit" == "$expected_commit" ]] || die "$name is at $actual_commit, expected $expected_commit. Run fetch-sources.sh."
-  status="$("$GIT_BIN" -C "$source_directory" status --porcelain --untracked-files=normal)"
+  status="$("$GIT_BIN" -C "$source_directory" status --porcelain --untracked-files=normal -- . ':(exclude)**/*.meta' ':(exclude)*.meta')"
   [[ -z "$status" ]] || die "$name source contains local changes. Preserve them elsewhere, then restore the pinned clean tree."
 }
 
@@ -200,7 +200,7 @@ fetch_repository() {
     [[ -d "$destination/.git" ]] || die "$destination exists but is not a Git worktree"
     remote="$("$GIT_BIN" -C "$destination" remote get-url origin)"
     [[ "$remote" == "$repository" ]] || die "$name origin is $remote, expected $repository"
-    status="$("$GIT_BIN" -C "$destination" status --porcelain --untracked-files=normal)"
+    status="$("$GIT_BIN" -C "$destination" status --porcelain --untracked-files=normal -- . ':(exclude)**/*.meta' ':(exclude)*.meta')"
     [[ -z "$status" ]] || die "$name source contains local changes; refusing to replace them"
   fi
 

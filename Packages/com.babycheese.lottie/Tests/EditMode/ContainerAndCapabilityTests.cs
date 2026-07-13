@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Text;
 using BabyCheese.Lottie.Editor;
 using NUnit.Framework;
+using UnityEditor;
 
 namespace BabyCheese.Lottie.Tests
 {
@@ -32,6 +33,40 @@ namespace BabyCheese.Lottie.Tests
             FormatException malformed = Assert.Throws<FormatException>(() =>
                 LottieContainer.Read("json", Encoding.UTF8.GetBytes("{\"v\":")));
             StringAssert.Contains("malformed JSON", malformed.Message);
+        }
+
+        [Test]
+        public void JsonImporterSelectorClaimsLottieAndReleasesUnrelatedJson()
+        {
+            const string assetPath = "Assets/__BabyCheeseLottieJsonImporterProbe.json";
+            try
+            {
+                File.WriteAllText(assetPath, ValidAnimationJson("Importer Probe"), Encoding.UTF8);
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+                Assert.That(AssetDatabase.GetImporterOverride(assetPath), Is.EqualTo(typeof(LottieImporter)));
+                var lottieAsset = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(lottieAsset, Is.Not.Null);
+                Assert.That(lottieAsset.IsValid, Is.True);
+
+                File.WriteAllText(assetPath, "{\"unrelated\":true}", Encoding.UTF8);
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+                Assert.That(AssetDatabase.GetImporterOverride(assetPath), Is.Null);
+                Assert.That(AssetDatabase.LoadAssetAtPath<UnityEngine.TextAsset>(assetPath), Is.Not.Null);
+            }
+            finally
+            {
+                if (File.Exists(assetPath))
+                {
+                    AssetDatabase.ClearImporterOverride(assetPath);
+                    AssetDatabase.DeleteAsset(assetPath);
+                }
+            }
         }
 
         [Test]
@@ -159,7 +194,8 @@ namespace BabyCheese.Lottie.Tests
         private static string ValidAnimationJson(string name)
         {
             return
-                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":48,\"layers\":[],\"nm\":\"" +
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":48,\"w\":64,\"h\":64," +
+                "\"layers\":[],\"nm\":\"" +
                 name + "\"}";
         }
 

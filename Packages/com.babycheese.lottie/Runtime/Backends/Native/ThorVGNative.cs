@@ -1,0 +1,100 @@
+using System;
+using System.Runtime.InteropServices;
+
+namespace BabyCheese.Lottie
+{
+    internal enum ThorVGResult
+    {
+        Success = 0,
+        InvalidArgument = 1,
+        InsufficientCondition = 2,
+        FailedAllocation = 3,
+        MemoryCorruption = 4,
+        NotSupported = 5,
+        Unknown = 255
+    }
+
+    internal static unsafe partial class ThorVGNative
+    {
+#if (UNITY_IOS || UNITY_WEBGL) && !UNITY_EDITOR
+        private const string LibraryName = "__Internal";
+#else
+        private const string LibraryName = "thorvg";
+#endif
+
+        internal static bool IsSupportedPlatform
+        {
+            get
+            {
+#if UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || UNITY_ANDROID || UNITY_IOS || UNITY_WEBGL
+                return true;
+#else
+                return false;
+#endif
+            }
+        }
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_engine_init")]
+        internal static partial ThorVGResult EngineInit(uint threads);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_engine_term")]
+        internal static partial ThorVGResult EngineTerm();
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_swcanvas_create")]
+        internal static partial IntPtr SoftwareCanvasCreate(int option);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_swcanvas_set_target")]
+        internal static partial ThorVGResult SoftwareCanvasSetTarget(
+            IntPtr canvas,
+            uint* buffer,
+            uint stride,
+            uint width,
+            uint height,
+            int colorSpace);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_canvas_add")]
+        internal static partial ThorVGResult CanvasAdd(IntPtr canvas, IntPtr paint);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_canvas_update")]
+        internal static partial ThorVGResult CanvasUpdate(IntPtr canvas);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_canvas_draw")]
+        internal static partial ThorVGResult CanvasDraw(IntPtr canvas, byte clear);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_canvas_sync")]
+        internal static partial ThorVGResult CanvasSync(IntPtr canvas);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_canvas_destroy")]
+        internal static partial ThorVGResult CanvasDestroy(IntPtr canvas);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_animation_new")]
+        internal static partial IntPtr AnimationCreate();
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_animation_set_frame")]
+        internal static partial ThorVGResult AnimationSetFrame(IntPtr animation, float frame);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_animation_get_picture")]
+        internal static partial IntPtr AnimationGetPicture(IntPtr animation);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_animation_get_total_frame")]
+        internal static partial ThorVGResult AnimationGetTotalFrame(IntPtr animation, float* count);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_animation_get_duration")]
+        internal static partial ThorVGResult AnimationGetDuration(IntPtr animation, float* duration);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_animation_del")]
+        internal static partial ThorVGResult AnimationDestroy(IntPtr animation);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_picture_load_data")]
+        internal static partial ThorVGResult PictureLoadData(
+            IntPtr picture,
+            byte* data,
+            uint size,
+            byte* mimeType,
+            byte* resourcePath,
+            byte copy);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_picture_set_size")]
+        internal static partial ThorVGResult PictureSetSize(IntPtr picture, float width, float height);
+    }
+}

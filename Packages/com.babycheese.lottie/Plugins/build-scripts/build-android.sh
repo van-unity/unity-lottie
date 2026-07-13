@@ -105,6 +105,8 @@ pkg_config_libdir = '$prefix/lib/pkgconfig'
 [built-in options]
 c_args = ['-fPIC']
 cpp_args = ['-fPIC']
+c_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384']
+cpp_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384']
 EOF
 
   build_all_libraries "$variant_root" "$cross_file" shared true
@@ -125,6 +127,10 @@ EOF
   normalize_android_library "$output_directory/libharfbuzz.so" libharfbuzz.so
   normalize_android_library "$output_directory/libharfbuzz-subset.so" libharfbuzz-subset.so
   normalize_android_library "$output_directory/libthorvg.so" libthorvg.so
+  "$LLVM_STRIP" --strip-unneeded "$output_directory/libfreetype.so"
+  "$LLVM_STRIP" --strip-unneeded "$output_directory/libharfbuzz.so"
+  "$LLVM_STRIP" --strip-unneeded "$output_directory/libharfbuzz-subset.so"
+  "$LLVM_STRIP" --strip-unneeded "$output_directory/libthorvg.so"
 }
 
 build_abi arm64-v8a aarch64-linux-android aarch64 armv8
