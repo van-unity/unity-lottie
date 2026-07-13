@@ -1393,7 +1393,7 @@ namespace BabyCheese.Lottie.Editor
                 var startValue = TokenToVector(start["s"], fallback);
                 if (start.Value<int?>("h") == 1 || endTime <= startTime)
                     return startValue;
-                var endValue = TokenToVector(start["e"] ?? next["s"], startValue);
+                var endValue = TokenToVector(next["s"] ?? start["e"], startValue);
                 var progress = Mathf.Clamp01((frame - startTime) / (endTime - startTime));
                 var easedX = Ease(start, progress, 0);
                 var easedY = Ease(start, progress, 1);
@@ -1417,7 +1417,14 @@ namespace BabyCheese.Lottie.Editor
                     Mathf.LerpUnclamped(startValue.w, endValue.w, easedW));
             }
 
-            return TokenToVector(((JObject)keyframes[keyframes.Count - 1])["s"], fallback);
+            JObject finalKeyframe = (JObject)keyframes[keyframes.Count - 1];
+            JToken finalValue = finalKeyframe["s"];
+            if (finalValue == null && keyframes.Count > 1 &&
+                keyframes[keyframes.Count - 2] is JObject previousKeyframe)
+            {
+                finalValue = previousKeyframe["e"];
+            }
+            return TokenToVector(finalValue, fallback);
         }
 
         private static float Ease(JObject keyframe, float progress, int component)
@@ -1485,7 +1492,7 @@ namespace BabyCheese.Lottie.Editor
                 var startPath = ReadPath(UnwrapPath(start["s"]));
                 if (start.Value<int?>("h") == 1 || endTime <= startTime)
                     return startPath;
-                var endPath = ReadPath(UnwrapPath(start["e"] ?? next["s"]));
+                var endPath = ReadPath(UnwrapPath(next["s"] ?? start["e"]));
                 if (!startPath.IsValid || !endPath.IsValid || startPath.Vertices.Length != endPath.Vertices.Length)
                 {
                     AddWarning("A morphing path changed topology; managed fallback holds the previous topology.");
@@ -1497,7 +1504,14 @@ namespace BabyCheese.Lottie.Editor
                 return PathSample.Lerp(startPath, endPath, eased);
             }
 
-            return ReadPath(UnwrapPath(((JObject)keyframes[keyframes.Count - 1])["s"]));
+            JObject finalKeyframe = (JObject)keyframes[keyframes.Count - 1];
+            JToken finalValue = finalKeyframe["s"];
+            if (finalValue == null && keyframes.Count > 1 &&
+                keyframes[keyframes.Count - 2] is JObject previousKeyframe)
+            {
+                finalValue = previousKeyframe["e"];
+            }
+            return ReadPath(UnwrapPath(finalValue));
         }
 
         private static JObject UnwrapPath(JToken token)
@@ -1794,7 +1808,7 @@ namespace BabyCheese.Lottie.Editor
                 float[] startValues = TokenToFloatArray(start["s"]);
                 if (start.Value<int?>("h") == 1 || endTime <= startTime)
                     return startValues;
-                float[] endValues = TokenToFloatArray(start["e"] ?? next["s"]);
+                float[] endValues = TokenToFloatArray(next["s"] ?? start["e"]);
                 int count = Mathf.Min(startValues.Length, endValues.Length);
                 var result = new float[count];
                 float progress = Mathf.Clamp01((frame - startTime) / (endTime - startTime));
@@ -1803,7 +1817,14 @@ namespace BabyCheese.Lottie.Editor
                     result[valueIndex] = Mathf.LerpUnclamped(startValues[valueIndex], endValues[valueIndex], eased);
                 return result;
             }
-            return TokenToFloatArray(((JObject)keyframes[keyframes.Count - 1])["s"]);
+            JObject finalKeyframe = (JObject)keyframes[keyframes.Count - 1];
+            JToken finalValue = finalKeyframe["s"];
+            if (finalValue == null && keyframes.Count > 1 &&
+                keyframes[keyframes.Count - 2] is JObject previousKeyframe)
+            {
+                finalValue = previousKeyframe["e"];
+            }
+            return TokenToFloatArray(finalValue);
         }
 
         private static float[] TokenToFloatArray(JToken token)

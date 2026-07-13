@@ -1108,7 +1108,7 @@ function wiggle(seed, amplitude) {
                     return true;
                 }
 
-                var endValue = start["e"] ?? next["s"];
+                var endValue = next["s"] ?? start["e"];
                 if (endValue == null ||
                     !TryInterpolate(start, start["s"], endValue, (frame - startTime) / (endTime - startTime), out value))
                 {
@@ -1118,12 +1118,23 @@ function wiggle(seed, amplitude) {
                 return true;
             }
 
-            if (keyframes[keyframes.Count - 1] is not JObject last || last["s"] == null)
+            if (keyframes[keyframes.Count - 1] is not JObject last)
             {
                 error = "Animated expression fallback has a malformed final keyframe.";
                 return false;
             }
-            value = last["s"].DeepClone();
+            JToken finalValue = last["s"];
+            if (finalValue == null && keyframes.Count > 1 &&
+                keyframes[keyframes.Count - 2] is JObject previous)
+            {
+                finalValue = previous["e"];
+            }
+            if (finalValue == null)
+            {
+                error = "Animated expression fallback has a malformed final keyframe.";
+                return false;
+            }
+            value = finalValue.DeepClone();
             return true;
         }
 

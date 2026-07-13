@@ -168,6 +168,67 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void Bake_SamplingPrefersModernNextStartOverDeprecatedEnd()
+        {
+            var source = JObject.Parse(@"{
+                'p': {
+                    'a': 1,
+                    'k': [
+                        {
+                            't': 0,
+                            's': [0],
+                            'e': [100],
+                            'o': { 'x': 0.3333333, 'y': 0.3333333 },
+                            'i': { 'x': 0.6666667, 'y': 0.6666667 }
+                        },
+                        { 't': 2, 's': [20] }
+                    ],
+                    'x': 'value'
+                }
+            }");
+
+            var result = LottieExpressionBaker.Bake(
+                source,
+                Metadata("modern", 1d, 0d, 3d));
+
+            Assert.That(result.BakedCount, Is.EqualTo(1));
+            Assert.That(result.BindingCount, Is.Zero);
+            var samples = (JArray)result.Composition["p"]["k"];
+            Assert.That(samples[1]["s"][0].Value<double>(), Is.EqualTo(10d).Within(0.000001d));
+            Assert.That(samples[2]["s"][0].Value<double>(), Is.EqualTo(20d).Within(0.000001d));
+        }
+
+        [Test]
+        public void Bake_SamplingRepairsLegacyFinalValueFromPreviousEnd()
+        {
+            var source = JObject.Parse(@"{
+                'p': {
+                    'a': 1,
+                    'k': [
+                        {
+                            't': 0,
+                            's': [0],
+                            'e': [20],
+                            'o': { 'x': 0.3333333, 'y': 0.3333333 },
+                            'i': { 'x': 0.6666667, 'y': 0.6666667 }
+                        },
+                        { 't': 2 }
+                    ],
+                    'x': 'value'
+                }
+            }");
+
+            var result = LottieExpressionBaker.Bake(
+                source,
+                Metadata("legacy", 1d, 0d, 3d));
+
+            Assert.That(result.BakedCount, Is.EqualTo(1));
+            Assert.That(result.BindingCount, Is.Zero);
+            var samples = (JArray)result.Composition["p"]["k"];
+            Assert.That(samples[2]["s"][0].Value<double>(), Is.EqualTo(20d).Within(0.000001d));
+        }
+
+        [Test]
         public void Bake_UnsupportedLoopMode_IsBindingWithOriginalFallback()
         {
             var source = new JObject

@@ -252,6 +252,66 @@ namespace BabyCheese.Lottie.Tests
             }
         }
 
+        [Test]
+        public void ModernNextStartValueOverridesDeprecatedSegmentEndValue()
+        {
+            string shapes =
+                "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[100,100]}," +
+                "\"s\":{\"a\":1,\"k\":[{" +
+                "\"t\":0,\"s\":[20,20],\"e\":[100,20]," +
+                "\"o\":{\"x\":0.3333333,\"y\":0.3333333}," +
+                "\"i\":{\"x\":0.6666667,\"y\":0.6666667}},{" +
+                "\"t\":2,\"s\":[40,20]}]},\"r\":{\"a\":0,\"k\":0}}," +
+                "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}," +
+                IdentityShapeTransform;
+
+            LottieAsset asset = Import(Composition("Modern keyframe endpoint", 3, shapes));
+
+            LottieGeometryArena arena = asset.AcquireGeometryArena();
+            try
+            {
+                LottieBakedIrFrame first = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 0);
+                LottieBakedIrFrame middle = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 1);
+                LottieBakedIrFrame final = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 2);
+                Assert.That(first.Bounds.size.x, Is.EqualTo(0.2f).Within(0.001f));
+                Assert.That(middle.Bounds.size.x, Is.EqualTo(0.3f).Within(0.001f));
+                Assert.That(final.Bounds.size.x, Is.EqualTo(0.4f).Within(0.001f));
+            }
+            finally
+            {
+                asset.ReleaseGeometryArena(arena);
+            }
+        }
+
+        [Test]
+        public void LegacyFinalKeyframeWithoutStartValueUsesPreviousEndValue()
+        {
+            string shapes =
+                "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[100,100]}," +
+                "\"s\":{\"a\":1,\"k\":[{" +
+                "\"t\":0,\"s\":[20,20],\"e\":[40,20]," +
+                "\"o\":{\"x\":0.3333333,\"y\":0.3333333}," +
+                "\"i\":{\"x\":0.6666667,\"y\":0.6666667}},{\"t\":2}]}," +
+                "\"r\":{\"a\":0,\"k\":0}}," +
+                "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}," +
+                IdentityShapeTransform;
+
+            LottieAsset asset = Import(Composition("Legacy keyframe endpoint", 3, shapes));
+
+            LottieGeometryArena arena = asset.AcquireGeometryArena();
+            try
+            {
+                LottieBakedIrFrame final = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 2);
+                Assert.That(final.Bounds.size.x, Is.EqualTo(0.4f).Within(0.001f));
+            }
+            finally
+            {
+                asset.ReleaseGeometryArena(arena);
+            }
+        }
+
         private static LottieAsset Import(string json)
         {
             File.WriteAllText(ProbePath, json, new UTF8Encoding(false));
