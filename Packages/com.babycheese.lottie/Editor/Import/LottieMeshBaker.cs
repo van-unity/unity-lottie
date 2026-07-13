@@ -179,7 +179,6 @@ namespace BabyCheese.Lottie.Editor
             }
 
             Matrix4x4 matrix = EvaluateLayerWorldMatrix(layer, compositionFrame, 0, out float opacity);
-            float localFrame = LayerFrame(layer, compositionFrame);
             if (layer["shapes"] is not JArray shapeItems)
             {
                 AddWarning("Managed mesh bake skipped a shape layer with a missing item array.");
@@ -187,7 +186,7 @@ namespace BabyCheese.Lottie.Editor
             }
             RenderItems(
                 shapeItems,
-                localFrame,
+                compositionFrame,
                 matrix,
                 opacity,
                 null,
@@ -1303,8 +1302,10 @@ namespace BabyCheese.Lottie.Editor
             if (depth > 32)
                 throw new FormatException("Layer parenting exceeds 32 levels or contains a cycle.");
 
-            var localFrame = LayerFrame(layer, compositionFrame);
-            var local = EvaluateTransform(layer["ks"] as JObject, localFrame, out var localOpacity);
+            var local = EvaluateTransform(
+                layer["ks"] as JObject,
+                compositionFrame,
+                out var localOpacity);
             opacity = localOpacity;
 
             var parentIndex = layer.Value<int?>("parent");
@@ -1313,14 +1314,6 @@ namespace BabyCheese.Lottie.Editor
 
             var parentMatrix = EvaluateLayerWorldMatrix(parent, compositionFrame, depth + 1, out _);
             return parentMatrix * local;
-        }
-
-        private static float LayerFrame(JObject layer, float compositionFrame)
-        {
-            var stretch = layer.Value<float?>("sr") ?? 1f;
-            if (Mathf.Abs(stretch) < 0.00001f)
-                stretch = 1f;
-            return (compositionFrame - (layer.Value<float?>("st") ?? 0f)) / stretch;
         }
 
         private static Matrix4x4 EvaluateTransform(JObject transform, float frame, out float opacity)

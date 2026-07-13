@@ -205,6 +205,53 @@ namespace BabyCheese.Lottie.Tests
             }
         }
 
+        [Test]
+        public void LayerStartAndStretchDoNotShiftLayerTransformKeyframes()
+        {
+            string shapes =
+                "{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":1,\"k\":[{" +
+                "\"t\":0,\"s\":[20,20],\"o\":{\"x\":0.333,\"y\":0}," +
+                "\"i\":{\"x\":0.667,\"y\":1}},{\"t\":1,\"s\":[40,20]}]}," +
+                "\"r\":{\"a\":0,\"k\":0}}," +
+                "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}," +
+                IdentityShapeTransform;
+            string json =
+                "{\"v\":\"5.12.1\",\"nm\":\"Layer transform time\",\"fr\":30," +
+                "\"ip\":0,\"op\":2,\"w\":200,\"h\":200,\"layers\":[{" +
+                "\"ty\":4,\"ind\":1,\"ip\":0,\"op\":2,\"st\":-10,\"sr\":2," +
+                "\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]}," +
+                "\"p\":{\"a\":1,\"k\":[{" +
+                "\"t\":0,\"s\":[0,0],\"o\":{\"x\":0.333,\"y\":0}," +
+                "\"i\":{\"x\":0.667,\"y\":1}},{\"t\":1,\"s\":[100,0]}]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]}," +
+                "\"r\":{\"a\":0,\"k\":0},\"o\":{\"a\":0,\"k\":100}}," +
+                "\"shapes\":[" + shapes + "]}]}";
+
+            LottieAsset asset = Import(json);
+
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            LottieGeometryArena arena = asset.AcquireGeometryArena();
+            try
+            {
+                LottieBakedIrFrame first = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 0);
+                LottieBakedIrFrame second = LottieBakedIr.ReadFrame(arena.Bytes, arena.Header, 1);
+                Assert.That(first.VertexCount, Is.GreaterThan(0));
+                Assert.That(second.VertexCount, Is.GreaterThan(0));
+                Assert.That(
+                    second.Bounds.center.x - first.Bounds.center.x,
+                    Is.EqualTo(1f).Within(0.001f),
+                    "Layer st/sr must not offset the layer transform timeline.");
+                Assert.That(first.Bounds.size.x, Is.EqualTo(0.2f).Within(0.001f));
+                Assert.That(second.Bounds.size.x, Is.EqualTo(0.4f).Within(0.001f));
+            }
+            finally
+            {
+                asset.ReleaseGeometryArena(arena);
+            }
+        }
+
         private static LottieAsset Import(string json)
         {
             File.WriteAllText(ProbePath, json, new UTF8Encoding(false));
