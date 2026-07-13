@@ -3,6 +3,7 @@
   "rootNamespace": "BabyCheese.Lottie.Editor",
   "references": [
     "BabyCheese.Lottie.Runtime",
+    "BabyCheese.Lottie.Editor.Expression",
     "Unity.Newtonsoft.Json"
   ],
   "includePlatforms": [
@@ -12,4 +13,3 @@
   "overrideReferences": false,
   "noEngineReferences": false
 }
-

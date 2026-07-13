@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace BabyCheese.Lottie.Editor
 {
-    [ScriptedImporter(4, new[] { "tgs", "lottie" }, new[] { "json" })]
+    [ScriptedImporter(6, new[] { "tgs", "lottie" }, new[] { "json" })]
     internal sealed class LottieImporter : ScriptedImporter
     {
         public override void OnImportAsset(AssetImportContext context)
@@ -50,7 +50,18 @@ namespace BabyCheese.Lottie.Editor
                             animation.Id,
                             animation.JsonUtf8,
                             container);
-                    var root = JObject.Parse(Encoding.UTF8.GetString(runtimeJson));
+                    var sourceRoot = JObject.Parse(Encoding.UTF8.GetString(runtimeJson));
+                    LottieThemeBakeResult themeBake = LottieThemeBaker.Bake(
+                        animation,
+                        sourceRoot,
+                        container);
+                    var importedBindings = new List<LottieBinding>();
+                    JObject nativeRoot = BakeExpressionsAndBindings(
+                        animation.Id,
+                        themeBake.DefaultRoot,
+                        importedBindings,
+                        out JObject root,
+                        out string expressionDiagnostic);
                     var capability = LottieCapabilityAnalysis.Analyze(root);
                     var animationName = root.Value<string>("nm") ?? animation.Id;
                     var frames = LottieMeshBaker.Bake(
@@ -58,12 +69,20 @@ namespace BabyCheese.Lottie.Editor
                         out var bakeDiagnostic,
                         out var handledParityFeatures);
                     var bakedIr = LottieBakedIrWriter.Write(frames);
+                    LottieTheme[] themes = BakeThemes(
+                        animation.Id,
+                        themeBake.Variants,
+                        importedBindings,
+                        out string themeDiagnostic);
                     var markers = ReadMarkers(root);
                     var featureReport = BuildFeatureReport(root, capability);
                     var diagnostic = BuildDiagnostic(
                         capability,
                         bakeDiagnostic,
                         handledParityFeatures);
+                    diagnostic = AppendDiagnostic(diagnostic, themeDiagnostic);
+                    diagnostic = AppendDiagnostic(diagnostic, expressionDiagnostic);
+                    byte[] importedRuntimeJson = SerializeJson(nativeRoot);
 
                     var asset = ScriptableObject.CreateInstance<LottieAsset>();
                     asset.name = animationName;
@@ -81,9 +100,12 @@ namespace BabyCheese.Lottie.Editor
                         featureReport,
                         diagnostic,
                         bakedIr,
-                        runtimeJson,
+                        importedRuntimeJson,
                         markers,
-                        BuildLayerRoutes(capability));
+                        BuildLayerRoutes(capability),
+                        animation.InitialThemeId,
+                        themes,
+                        importedBindings.ToArray());
 
                     imported.Add(animation.Id, asset);
                     importedInOrder.Add(asset);
@@ -203,6 +225,258 @@ namespace BabyCheese.Lottie.Editor
                     route.Features);
             }
             return result;
+        }
+
+        private static LottieTheme[] BakeThemes(
+            string animationId,
+            IReadOnlyList<LottieThemeBakeVariant> variants,
+            List<LottieBinding> importedBindings,
+            out string diagnostic)
+        {
+            if (variants.Count == 0)
+            {
+                diagnostic = string.Empty;
+                return Array.Empty<LottieTheme>();
+            }
+
+            var themes = new LottieTheme[variants.Count];
+            var diagnostics = new StringBuilder();
+            for (var index = 0; index < variants.Count; index++)
+            {
+                LottieThemeBakeVariant variant = variants[index];
+                JObject nativeRoot = BakeExpressionsAndBindings(
+                    animationId,
+                    variant.Root,
+                    importedBindings,
+                    out JObject managedRoot,
+                    out string expressionDiagnostic);
+                var frames = LottieMeshBaker.Bake(
+                    managedRoot,
+                    out string bakeDiagnostic,
+                    out _);
+                themes[index] = new LottieTheme(
+                    variant.Id,
+                    LottieBakedIrWriter.Write(frames),
+                    SerializeJson(nativeRoot));
+                string variantDiagnostic = AppendDiagnostic(
+                    bakeDiagnostic,
+                    expressionDiagnostic);
+                if (!string.IsNullOrEmpty(variantDiagnostic))
+                {
+                    if (diagnostics.Length > 0)
+                        diagnostics.Append(' ');
+                    diagnostics.Append("Theme '").Append(variant.Id).Append("': ")
+                        .Append(variantDiagnostic);
+                }
+            }
+            diagnostic = diagnostics.ToString();
+            return themes;
+        }
+
+        private static JObject BakeExpressionsAndBindings(
+            string animationId,
+            JObject sourceRoot,
+            List<LottieBinding> importedBindings,
+            out JObject managedRoot,
+            out string diagnostic)
+        {
+            var metadata = new LottieExpressionCompositionMetadata(
+                animationId,
+                sourceRoot.Value<double>("fr"),
+                sourceRoot.Value<double>("ip"),
+                sourceRoot.Value<double>("op"));
+            LottieExpressionBakeResult result = LottieExpressionBaker.Bake(
+                sourceRoot,
+                metadata);
+            JObject nativeRoot = result.Composition;
+            AddBindings(nativeRoot, result.Bindings, result.Diagnostics, importedBindings);
+            managedRoot = LottieThemeBaker.ResolveSlots((JObject)nativeRoot.DeepClone());
+            diagnostic = BuildExpressionDiagnostic(result);
+            return nativeRoot;
+        }
+
+        private static void AddBindings(
+            JObject root,
+            ReadOnlySpan<LottieExpressionBinding> expressions,
+            ReadOnlySpan<LottieExpressionDiagnostic> diagnostics,
+            List<LottieBinding> destination)
+        {
+            if (expressions.Length == 0)
+                return;
+            JObject slots = root["slots"] as JObject;
+            if (slots == null)
+            {
+                slots = new JObject();
+                root["slots"] = slots;
+            }
+
+            for (var index = 0; index < expressions.Length; index++)
+            {
+                LottieExpressionBinding expression = expressions[index];
+                JObject property = ResolveObjectPointer(root, expression.PropertyPath);
+                string slotId = property.Value<string>("sid");
+                if (string.IsNullOrEmpty(slotId))
+                    slotId = "bc_expr_" + StableBindingHash(expression.Id).ToString("x16");
+
+                var fallbackProperty = (JObject)property.DeepClone();
+                fallbackProperty.Remove("sid");
+                fallbackProperty.Remove("x");
+                slots[slotId] = new JObject { ["p"] = fallbackProperty };
+                property["sid"] = slotId;
+
+                if (ContainsBinding(destination, expression.Id))
+                    continue;
+                destination.Add(ConvertBinding(
+                    expression,
+                    slotId,
+                    FindExpressionDiagnostic(diagnostics, expression.PropertyPath)));
+            }
+        }
+
+        private static LottieBinding ConvertBinding(
+            in LottieExpressionBinding expression,
+            string slotId,
+            string diagnostic)
+        {
+            LottieBindingValueKind kind = expression.Fallback.Kind switch
+            {
+                LottieExpressionValueKind.Number => LottieBindingValueKind.Number,
+                LottieExpressionValueKind.Vector2 => LottieBindingValueKind.Vector2,
+                LottieExpressionValueKind.Vector3 => LottieBindingValueKind.Vector3,
+                LottieExpressionValueKind.Vector4 => LottieBindingValueKind.Vector4,
+                LottieExpressionValueKind.Boolean => LottieBindingValueKind.Boolean,
+                LottieExpressionValueKind.Text => LottieBindingValueKind.Text,
+                _ => LottieBindingValueKind.Json
+            };
+            ReadOnlySpan<double> components = expression.Fallback.Components;
+            var numeric = new Vector4(
+                components.Length > 0 ? (float)components[0] : 0f,
+                components.Length > 1 ? (float)components[1] : 0f,
+                components.Length > 2 ? (float)components[2] : 0f,
+                components.Length > 3 ? (float)components[3] : 0f);
+            string text = kind switch
+            {
+                LottieBindingValueKind.Text => expression.Fallback.Text,
+                LottieBindingValueKind.Json => expression.Fallback.Json,
+                _ => string.Empty
+            };
+            return new LottieBinding(
+                expression.Id,
+                expression.PropertyPath,
+                slotId,
+                expression.ExpressionIndex,
+                kind,
+                numeric,
+                expression.Fallback.Boolean,
+                text,
+                diagnostic);
+        }
+
+        private static JObject ResolveObjectPointer(JObject root, string pointer)
+        {
+            if (string.IsNullOrEmpty(pointer) || pointer[0] != '$')
+                throw new FormatException($"Expression binding path '{pointer}' is not canonical.");
+            JToken current = root;
+            var offset = 1;
+            while (offset < pointer.Length)
+            {
+                if (pointer[offset] != '/')
+                    throw new FormatException($"Expression binding path '{pointer}' is malformed.");
+                offset++;
+                int end = pointer.IndexOf('/', offset);
+                if (end < 0)
+                    end = pointer.Length;
+                string segment = pointer.Substring(offset, end - offset)
+                    .Replace("~1", "/")
+                    .Replace("~0", "~");
+                if (current is JObject item)
+                {
+                    current = item[segment];
+                }
+                else if (current is JArray array &&
+                         int.TryParse(segment, out int arrayIndex) &&
+                         (uint)arrayIndex < (uint)array.Count)
+                {
+                    current = array[arrayIndex];
+                }
+                else
+                {
+                    current = null;
+                }
+                if (current == null)
+                    throw new FormatException($"Expression binding path '{pointer}' does not resolve.");
+                offset = end;
+            }
+            return current as JObject ?? throw new FormatException(
+                $"Expression binding path '{pointer}' does not identify a property object.");
+        }
+
+        private static bool ContainsBinding(List<LottieBinding> bindings, string id)
+        {
+            for (var index = 0; index < bindings.Count; index++)
+            {
+                if (string.Equals(bindings[index].Id, id, StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+
+        private static string FindExpressionDiagnostic(
+            ReadOnlySpan<LottieExpressionDiagnostic> diagnostics,
+            string path)
+        {
+            for (var index = 0; index < diagnostics.Length; index++)
+            {
+                if (string.Equals(diagnostics[index].PropertyPath, path, StringComparison.Ordinal))
+                    return diagnostics[index].Message;
+            }
+            return "Expression requires a runtime binding; the imported fallback remains active until assigned.";
+        }
+
+        private static string BuildExpressionDiagnostic(in LottieExpressionBakeResult result)
+        {
+            if (result.Diagnostics.Length == 0)
+                return string.Empty;
+            var message = new StringBuilder()
+                .Append("Expressions: baked ").Append(result.BakedCount)
+                .Append(", bindings ").Append(result.BindingCount).Append('.');
+            for (var index = 0; index < result.Diagnostics.Length; index++)
+            {
+                LottieExpressionDiagnostic item = result.Diagnostics[index];
+                if (item.Code == LottieExpressionDiagnosticCode.Baked)
+                    continue;
+                message.Append(" [").Append(item.PropertyPath).Append(": ")
+                    .Append(item.Message).Append(']');
+            }
+            return message.ToString();
+        }
+
+        private static ulong StableBindingHash(string value)
+        {
+            const ulong offset = 14695981039346656037ul;
+            const ulong prime = 1099511628211ul;
+            ulong hash = offset;
+            for (var index = 0; index < value.Length; index++)
+            {
+                char character = value[index];
+                hash = (hash ^ (byte)character) * prime;
+                hash = (hash ^ (byte)(character >> 8)) * prime;
+            }
+            return hash;
+        }
+
+        private static byte[] SerializeJson(JObject root)
+        {
+            return Encoding.UTF8.GetBytes(root.ToString(Newtonsoft.Json.Formatting.None));
+        }
+
+        private static string AppendDiagnostic(string first, string second)
+        {
+            if (string.IsNullOrEmpty(first))
+                return second ?? string.Empty;
+            if (string.IsNullOrEmpty(second))
+                return first;
+            return first + " " + second;
         }
 
         private static string BuildFeatureReport(JObject root, LottieCapabilityResult capability)

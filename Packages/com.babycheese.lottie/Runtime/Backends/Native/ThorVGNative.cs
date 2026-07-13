@@ -67,8 +67,17 @@ namespace BabyCheese.Lottie
         [LibraryImport(LibraryName, EntryPoint = "tvg_canvas_destroy")]
         internal static partial ThorVGResult CanvasDestroy(IntPtr canvas);
 
-        [LibraryImport(LibraryName, EntryPoint = "tvg_animation_new")]
+        [LibraryImport(LibraryName, EntryPoint = "tvg_lottie_animation_new")]
         internal static partial IntPtr AnimationCreate();
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_lottie_animation_gen_slot")]
+        internal static partial uint AnimationGenerateSlot(IntPtr animation, byte* slotJson);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_lottie_animation_apply_slot")]
+        internal static partial ThorVGResult AnimationApplySlot(IntPtr animation, uint slotId);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_lottie_animation_del_slot")]
+        internal static partial ThorVGResult AnimationDeleteSlot(IntPtr animation, uint slotId);
 
         [LibraryImport(LibraryName, EntryPoint = "tvg_animation_set_frame")]
         internal static partial ThorVGResult AnimationSetFrame(IntPtr animation, float frame);

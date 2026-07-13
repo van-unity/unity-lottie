@@ -1,4 +1,6 @@
 using System;
+using System.Globalization;
+using System.Text;
 using UnityEngine;
 
 namespace BabyCheese.Lottie
@@ -48,6 +50,13 @@ namespace BabyCheese.Lottie
         private bool warnedAboutNativeLimitations;
         private bool warnedAboutMarkerReplayLimit;
         private LottieAsset preparedAsset;
+        private string activeThemeId = string.Empty;
+        private LottieAsset bindingAsset;
+        private Vector4[] bindingNumericValues = Array.Empty<Vector4>();
+        private bool[] bindingBooleanValues = Array.Empty<bool>();
+        private string[] bindingTextValues = Array.Empty<string>();
+        private byte[] assignedBindings = Array.Empty<byte>();
+        private bool warnedAboutManagedBindings;
         private ulong playbackRevision;
         private bool advanceInProgress;
 
@@ -97,6 +106,11 @@ namespace BabyCheese.Lottie
                     Prepare();
             }
         }
+        public string ActiveThemeId => activeThemeId;
+        public ReadOnlySpan<LottieTheme> AvailableThemes =>
+            asset != null ? asset.Themes : ReadOnlySpan<LottieTheme>.Empty;
+        public ReadOnlySpan<LottieBinding> AvailableBindings =>
+            asset != null ? asset.Bindings : ReadOnlySpan<LottieBinding>.Empty;
         public bool Billboard { get => billboard; set => billboard = value; }
         public RenderPath ActiveRenderPath => backend is ThorVGBackend ? RenderPath.Native : RenderPath.Mesh;
         public Texture OutputTexture => (backend as ThorVGBackend)?.OutputTexture;
@@ -246,6 +260,99 @@ namespace BabyCheese.Lottie
             return false;
         }
 
+        /// <summary>
+        /// Applies a compatible dotLottie theme immediately. Returns false without changing output
+        /// when the assigned animation does not declare the requested case-sensitive theme id.
+        /// </summary>
+        public bool SetTheme(string themeId)
+        {
+            if (asset == null || !asset.IsValid || string.IsNullOrEmpty(themeId) ||
+                !asset.HasTheme(themeId))
+            {
+                return false;
+            }
+            if (string.Equals(activeThemeId, themeId, StringComparison.Ordinal))
+                return true;
+
+            activeThemeId = themeId;
+            ReprepareVariantPreservingPlayback();
+            return true;
+        }
+
+        /// <summary>Restores the animation's unthemed slot values.</summary>
+        public void ClearTheme()
+        {
+            if (string.IsNullOrEmpty(activeThemeId))
+                return;
+            activeThemeId = string.Empty;
+            ReprepareVariantPreservingPlayback();
+        }
+
+        public bool TrySetBinding(string bindingId, float value)
+        {
+            return TrySetNumericBinding(bindingId, LottieBindingValueKind.Number, new Vector4(value, 0f, 0f, 0f));
+        }
+
+        public bool TrySetBinding(string bindingId, Vector2 value)
+        {
+            return TrySetNumericBinding(bindingId, LottieBindingValueKind.Vector2, new Vector4(value.x, value.y, 0f, 0f));
+        }
+
+        public bool TrySetBinding(string bindingId, Vector3 value)
+        {
+            return TrySetNumericBinding(bindingId, LottieBindingValueKind.Vector3, new Vector4(value.x, value.y, value.z, 0f));
+        }
+
+        public bool TrySetBinding(string bindingId, Vector4 value)
+        {
+            return TrySetNumericBinding(bindingId, LottieBindingValueKind.Vector4, value);
+        }
+
+        public bool TrySetBinding(string bindingId, Color value)
+        {
+            return TrySetNumericBinding(
+                bindingId,
+                LottieBindingValueKind.Vector4,
+                new Vector4(value.r, value.g, value.b, value.a));
+        }
+
+        public bool TrySetBinding(string bindingId, bool value)
+        {
+            int index = FindBinding(bindingId, LottieBindingValueKind.Boolean);
+            if (index < 0)
+                return false;
+            bindingBooleanValues[index] = value;
+            assignedBindings[index] = 1;
+            return ApplyBindingState();
+        }
+
+        public bool TrySetText(string bindingId, string value)
+        {
+            int index = FindBinding(bindingId, LottieBindingValueKind.Text);
+            if (index < 0 || value == null)
+                return false;
+            bindingTextValues[index] = value;
+            assignedBindings[index] = 1;
+            return ApplyBindingState();
+        }
+
+        public bool ResetBinding(string bindingId)
+        {
+            int index = FindBinding(bindingId, null);
+            if (index < 0)
+                return false;
+            assignedBindings[index] = 0;
+            return ApplyBindingState();
+        }
+
+        public void ResetBindings()
+        {
+            if (assignedBindings.Length == 0)
+                return;
+            Array.Clear(assignedBindings, 0, assignedBindings.Length);
+            ApplyBindingState();
+        }
+
         /// <summary>Advances playback without reading Unity time; useful for deterministic callers and tests.</summary>
         public void Advance(float deltaSeconds)
         {
@@ -322,10 +429,12 @@ namespace BabyCheese.Lottie
             if (preparedAsset != asset)
             {
                 preparedAsset = asset;
+                activeThemeId = asset != null ? asset.InitialThemeId : string.Empty;
                 warnedAboutFallback = false;
                 warnedAboutNativeLimitations = false;
                 warnedAboutMarkerReplayLimit = false;
             }
+            EnsureBindingState();
             ReleaseBackend();
             CacheComponents();
             ApplyRendererSettings();
@@ -370,6 +479,217 @@ namespace BabyCheese.Lottie
 
             backend = managed;
             backend.Prepare(this, asset);
+        }
+
+        private bool TrySetNumericBinding(
+            string bindingId,
+            LottieBindingValueKind kind,
+            Vector4 value)
+        {
+            if (!IsFinite(value))
+                return false;
+            int index = FindBinding(bindingId, kind);
+            if (index < 0)
+                return false;
+            bindingNumericValues[index] = value;
+            assignedBindings[index] = 1;
+            return ApplyBindingState();
+        }
+
+        private int FindBinding(string bindingId, LottieBindingValueKind? requiredKind)
+        {
+            if (asset == null || string.IsNullOrEmpty(bindingId))
+                return -1;
+            EnsureBindingState();
+            ReadOnlySpan<LottieBinding> available = asset.Bindings;
+            for (var index = 0; index < available.Length; index++)
+            {
+                if (!string.Equals(available[index].Id, bindingId, StringComparison.Ordinal))
+                    continue;
+                return !requiredKind.HasValue || available[index].ValueKind == requiredKind.Value
+                    ? index
+                    : -1;
+            }
+            return -1;
+        }
+
+        private void EnsureBindingState()
+        {
+            if (bindingAsset == asset)
+                return;
+            bindingAsset = asset;
+            warnedAboutManagedBindings = false;
+            int count = asset != null ? asset.Bindings.Length : 0;
+            bindingNumericValues = count > 0 ? new Vector4[count] : Array.Empty<Vector4>();
+            bindingBooleanValues = count > 0 ? new bool[count] : Array.Empty<bool>();
+            bindingTextValues = count > 0 ? new string[count] : Array.Empty<string>();
+            assignedBindings = count > 0 ? new byte[count] : Array.Empty<byte>();
+            if (asset == null)
+                return;
+            ReadOnlySpan<LottieBinding> available = asset.Bindings;
+            for (var index = 0; index < available.Length; index++)
+            {
+                bindingNumericValues[index] = available[index].NumericFallback;
+                bindingBooleanValues[index] = available[index].BooleanFallback;
+                bindingTextValues[index] = available[index].TextFallback;
+            }
+        }
+
+        private bool ApplyBindingState()
+        {
+            playbackRevision++;
+            if (!isActiveAndEnabled || backend == null)
+                return true;
+            if (backend is ThorVGBackend native)
+            {
+                if (!native.TryApplyBindings(this, out string failure))
+                {
+                    Debug.LogWarning($"Lottie binding update failed: {failure}", this);
+                    return false;
+                }
+                native.Evaluate(timeSeconds);
+                return true;
+            }
+
+            if (!warnedAboutManagedBindings)
+            {
+                warnedAboutManagedBindings = true;
+                Debug.LogWarning(
+                    $"Lottie asset '{asset.name}' accepted typed binding state, but its managed baked-frame " +
+                    "fallback cannot mutate arbitrary property slots. Select the native backend to apply bindings; " +
+                    "the fallback render remains deterministic.",
+                    this);
+            }
+            return false;
+        }
+
+        internal string BuildNativeBindingSlotJson()
+        {
+            if (asset == null || assignedBindings.Length == 0)
+                return string.Empty;
+            StringBuilder json = null;
+            ReadOnlySpan<LottieBinding> available = asset.Bindings;
+            for (var index = 0; index < assignedBindings.Length; index++)
+            {
+                if (assignedBindings[index] == 0)
+                    continue;
+                LottieBinding binding = available[index];
+                if (binding.ValueKind == LottieBindingValueKind.Json)
+                    continue;
+                json ??= new StringBuilder(128).Append('{');
+                if (json.Length > 1)
+                    json.Append(',');
+                AppendJsonString(json, binding.SlotId);
+                if (binding.ValueKind == LottieBindingValueKind.Text)
+                {
+                    json.Append(":{\"p\":{\"k\":[{\"s\":{\"t\":");
+                    AppendJsonString(json, bindingTextValues[index]);
+                    json.Append("},\"t\":0}]}}");
+                }
+                else
+                {
+                    json.Append(":{\"p\":{\"a\":0,\"k\":");
+                    AppendBindingValue(json, index, binding.ValueKind);
+                    json.Append("}}");
+                }
+            }
+            if (json == null)
+                return string.Empty;
+            return json.Append('}').ToString();
+        }
+
+        private void AppendBindingValue(
+            StringBuilder json,
+            int index,
+            LottieBindingValueKind kind)
+        {
+            if (kind == LottieBindingValueKind.Boolean)
+            {
+                json.Append(bindingBooleanValues[index] ? '1' : '0');
+                return;
+            }
+            Vector4 value = bindingNumericValues[index];
+            if (kind == LottieBindingValueKind.Number)
+            {
+                AppendFinite(json, value.x);
+                return;
+            }
+            int count = kind switch
+            {
+                LottieBindingValueKind.Vector2 => 2,
+                LottieBindingValueKind.Vector3 => 3,
+                _ => 4
+            };
+            json.Append('[');
+            for (var component = 0; component < count; component++)
+            {
+                if (component > 0)
+                    json.Append(',');
+                AppendFinite(json, value[component]);
+            }
+            json.Append(']');
+        }
+
+        private static void AppendFinite(StringBuilder json, float value)
+        {
+            json.Append(value.ToString("R", CultureInfo.InvariantCulture));
+        }
+
+        private static void AppendJsonString(StringBuilder json, string value)
+        {
+            json.Append('"');
+            for (var index = 0; index < value.Length; index++)
+            {
+                char character = value[index];
+                switch (character)
+                {
+                    case '"': json.Append("\\\""); break;
+                    case '\\': json.Append("\\\\"); break;
+                    case '\b': json.Append("\\b"); break;
+                    case '\f': json.Append("\\f"); break;
+                    case '\n': json.Append("\\n"); break;
+                    case '\r': json.Append("\\r"); break;
+                    case '\t': json.Append("\\t"); break;
+                    default:
+                        if (character < ' ')
+                            json.Append("\\u").Append(((int)character).ToString("x4"));
+                        else
+                            json.Append(character);
+                        break;
+                }
+            }
+            json.Append('"');
+        }
+
+        private static bool IsFinite(Vector4 value)
+        {
+            return !float.IsNaN(value.x) && !float.IsInfinity(value.x) &&
+                   !float.IsNaN(value.y) && !float.IsInfinity(value.y) &&
+                   !float.IsNaN(value.z) && !float.IsInfinity(value.z) &&
+                   !float.IsNaN(value.w) && !float.IsInfinity(value.w);
+        }
+
+        private void ReprepareVariantPreservingPlayback()
+        {
+            playbackRevision++;
+            if (!isActiveAndEnabled)
+                return;
+
+            float retainedTime = timeSeconds;
+            float retainedSegmentStart = segmentStart;
+            float retainedSegmentEnd = segmentEnd;
+            bool retainedPlaying = playing;
+            bool retainedPingPongForward = pingPongForward;
+            Prepare();
+            segmentStart = retainedSegmentStart;
+            segmentEnd = retainedSegmentEnd;
+            timeSeconds = asset != null
+                ? Mathf.Clamp(retainedTime, 0f, asset.DurationSeconds)
+                : 0f;
+            pingPongForward = retainedPingPongForward;
+            playing = retainedPlaying && backend != null;
+            backend?.Evaluate(timeSeconds);
+            playbackRevision++;
         }
 
         private void WarnAboutFallback(string reason)

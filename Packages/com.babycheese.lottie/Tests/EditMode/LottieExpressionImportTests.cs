@@ -1,0 +1,90 @@
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using UnityEditor;
+
+namespace BabyCheese.Lottie.Tests
+{
+    public sealed class LottieExpressionImportTests
+    {
+        private const string ProbePath = "Assets/__BabyCheeseExpressionProbe.tgs";
+
+        [TearDown]
+        public void DeleteProbe()
+        {
+            if (File.Exists(ProbePath))
+                AssetDatabase.DeleteAsset(ProbePath);
+        }
+
+        [Test]
+        public void PureTimeExpressionBakesDenseKeyframesAndKeepsMeshRoute()
+        {
+            LottieAsset asset = Import("[time * 30, 16]");
+
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(asset.Bindings.Length, Is.Zero);
+            StringAssert.Contains("Expressions: baked 1, bindings 0.", asset.ImportDiagnostic);
+            JObject root = JObject.Parse(Encoding.UTF8.GetString(asset.SourceJsonUtf8));
+            var position = (JObject)root["layers"][0]["shapes"][0]["p"];
+            Assert.That(position["x"], Is.Null);
+            Assert.That(position.Value<int>("a"), Is.EqualTo(1));
+            Assert.That(((JArray)position["k"]).Count, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void RuntimeExpressionEmitsTypedSyntheticSlotBindingAndFallback()
+        {
+            LottieAsset asset = Import("data.position");
+
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(asset.Bindings.Length, Is.EqualTo(1));
+            LottieBinding binding = asset.Bindings[0];
+            Assert.That(binding.Id, Is.EqualTo("animation:$/layers/0/shapes/0/p"));
+            Assert.That(binding.PropertyPath, Is.EqualTo("$/layers/0/shapes/0/p"));
+            Assert.That(binding.ValueKind, Is.EqualTo(LottieBindingValueKind.Vector2));
+            Assert.That(binding.NumericFallback.x, Is.EqualTo(16f));
+            Assert.That(binding.NumericFallback.y, Is.EqualTo(16f));
+            StringAssert.Contains("bindings 1", asset.ImportDiagnostic);
+
+            JObject root = JObject.Parse(Encoding.UTF8.GetString(asset.SourceJsonUtf8));
+            var property = (JObject)root["layers"][0]["shapes"][0]["p"];
+            Assert.That(property["x"], Is.Null);
+            Assert.That(property.Value<string>("sid"), Does.StartWith("bc_expr_"));
+            Assert.That(root["slots"][property.Value<string>("sid")]["p"], Is.Not.Null);
+        }
+
+        private static LottieAsset Import(string expression)
+        {
+            string json =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":2,\"w\":32,\"h\":32," +
+                "\"layers\":[{\"ty\":4,\"ind\":1,\"ip\":0,\"op\":2,\"st\":0," +
+                "\"ks\":{\"o\":{\"a\":0,\"k\":100},\"r\":{\"a\":0,\"k\":0}," +
+                "\"p\":{\"a\":0,\"k\":[0,0]},\"a\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]}}," +
+                "\"shapes\":[{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[16,16],\"x\":" +
+                JToken.FromObject(expression).ToString(Newtonsoft.Json.Formatting.None) +
+                "},\"s\":{\"a\":0,\"k\":[16,16]},\"r\":{\"a\":0,\"k\":0}}," +
+                "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}]}]}";
+            File.WriteAllBytes(ProbePath, Gzip(Encoding.UTF8.GetBytes(json)));
+            AssetDatabase.ImportAsset(
+                ProbePath,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(ProbePath);
+            Assert.That(asset, Is.Not.Null);
+            return asset;
+        }
+
+        private static byte[] Gzip(byte[] source)
+        {
+            using var stream = new MemoryStream();
+            using (var gzip = new GZipStream(stream, CompressionLevel.Optimal, true))
+                gzip.Write(source, 0, source.Length);
+            return stream.ToArray();
+        }
+    }
+}

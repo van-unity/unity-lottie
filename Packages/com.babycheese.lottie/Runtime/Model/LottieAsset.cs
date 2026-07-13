@@ -66,6 +66,28 @@ namespace BabyCheese.Lottie
         }
     }
 
+    /// <summary>A dotLottie theme baked into the same zero-parse runtime formats as its animation.</summary>
+    [Serializable]
+    public sealed class LottieTheme
+    {
+        [SerializeField] private string id;
+        [SerializeField] private byte[] bakedIr = Array.Empty<byte>();
+        [SerializeField] private byte[] sourceJsonUtf8 = Array.Empty<byte>();
+
+        public string Id => id;
+
+        internal ReadOnlySpan<byte> BakedIr => bakedIr;
+        internal ReadOnlySpan<byte> SourceJsonUtf8 => sourceJsonUtf8;
+        internal byte[] BakedIrBytes => bakedIr;
+
+        internal LottieTheme(string importedId, byte[] importedBakedIr, byte[] importedSourceJson)
+        {
+            id = importedId ?? string.Empty;
+            bakedIr = importedBakedIr ?? Array.Empty<byte>();
+            sourceJsonUtf8 = importedSourceJson ?? Array.Empty<byte>();
+        }
+    }
+
     /// <summary>Immutable import result consumed by every renderer instance.</summary>
     public sealed class LottieAsset : ScriptableObject
     {
@@ -90,9 +112,14 @@ namespace BabyCheese.Lottie
         [SerializeField] private LottieMarker[] markers = Array.Empty<LottieMarker>();
         [SerializeField] private LottieLayerRouteInfo[] layerRoutes =
             Array.Empty<LottieLayerRouteInfo>();
+        [SerializeField] private string initialThemeId;
+        [SerializeField] private LottieTheme[] themes = Array.Empty<LottieTheme>();
+        [SerializeField] private LottieBinding[] bindings = Array.Empty<LottieBinding>();
 
         [NonSerialized] private LottieGeometryArena geometryArena;
         [NonSerialized] private int geometryArenaLeaseCount;
+        [NonSerialized] private LottieGeometryArena[] themeGeometryArenas;
+        [NonSerialized] private int[] themeGeometryArenaLeaseCounts;
 
         public bool IsValid => isValid;
         public string AnimationId => animationId;
@@ -112,6 +139,9 @@ namespace BabyCheese.Lottie
         public ReadOnlySpan<byte> SourceJsonUtf8 => sourceJsonUtf8;
         public ReadOnlySpan<LottieMarker> Markers => markers;
         public ReadOnlySpan<LottieLayerRouteInfo> LayerRoutes => layerRoutes;
+        public string InitialThemeId => initialThemeId;
+        public ReadOnlySpan<LottieTheme> Themes => themes;
+        public ReadOnlySpan<LottieBinding> Bindings => bindings;
 
         internal ReadOnlySpan<byte> BakedIr => bakedIr;
         internal int MaximumBakedVertexCount => maximumBakedVertexCount;
@@ -119,8 +149,26 @@ namespace BabyCheese.Lottie
 
         internal LottieGeometryArena AcquireGeometryArena()
         {
+            return AcquireGeometryArena(string.Empty);
+        }
+
+        internal LottieGeometryArena AcquireGeometryArena(string themeId)
+        {
             if (!isValid || bakedIr == null || bakedIr.Length == 0)
                 throw new InvalidOperationException("The Lottie asset has no valid baked IR. Reimport the source asset.");
+
+            int themeIndex = FindThemeIndex(themeId);
+            if (!string.IsNullOrEmpty(themeId) && themeIndex < 0)
+                throw new ArgumentException($"The Lottie asset has no compatible theme '{themeId}'.", nameof(themeId));
+
+            if (themeIndex >= 0)
+            {
+                EnsureThemeArenaStorage();
+                if (themeGeometryArenas[themeIndex] == null || !themeGeometryArenas[themeIndex].IsCreated)
+                    themeGeometryArenas[themeIndex] = new LottieGeometryArena(themes[themeIndex].BakedIrBytes);
+                themeGeometryArenaLeaseCounts[themeIndex]++;
+                return themeGeometryArenas[themeIndex];
+            }
 
             if (geometryArena == null || !geometryArena.IsCreated)
                 geometryArena = new LottieGeometryArena(bakedIr);
@@ -133,6 +181,23 @@ namespace BabyCheese.Lottie
         {
             if (lease == null)
                 return;
+            if (themeGeometryArenas != null)
+            {
+                for (var index = 0; index < themeGeometryArenas.Length; index++)
+                {
+                    if (!ReferenceEquals(themeGeometryArenas[index], lease))
+                        continue;
+                    if (themeGeometryArenaLeaseCounts[index] <= 0)
+                        throw new InvalidOperationException("A Lottie theme geometry arena lease count is corrupt.");
+                    themeGeometryArenaLeaseCounts[index]--;
+                    if (themeGeometryArenaLeaseCounts[index] == 0)
+                    {
+                        themeGeometryArenas[index].Dispose();
+                        themeGeometryArenas[index] = null;
+                    }
+                    return;
+                }
+            }
             if (geometryArena == null)
                 return;
             if (!ReferenceEquals(geometryArena, lease))
@@ -181,7 +246,9 @@ namespace BabyCheese.Lottie
                 importedBakedIr,
                 importedJson,
                 importedMarkers,
-                Array.Empty<LottieLayerRouteInfo>());
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                Array.Empty<LottieTheme>());
         }
 
         internal void SetImportedData(
@@ -201,6 +268,90 @@ namespace BabyCheese.Lottie
             byte[] importedJson,
             LottieMarker[] importedMarkers,
             LottieLayerRouteInfo[] importedLayerRoutes)
+        {
+            SetImportedData(
+                importedAnimationId,
+                importedName,
+                importedVersion,
+                importedWidth,
+                importedHeight,
+                importedFrameRate,
+                importedInFrame,
+                importedOutFrame,
+                importedRenderPath,
+                importedNativeFeatures,
+                importedFeatureReport,
+                importedDiagnostic,
+                importedBakedIr,
+                importedJson,
+                importedMarkers,
+                importedLayerRoutes,
+                string.Empty,
+                Array.Empty<LottieTheme>());
+        }
+
+        internal void SetImportedData(
+            string importedAnimationId,
+            string importedName,
+            string importedVersion,
+            int importedWidth,
+            int importedHeight,
+            float importedFrameRate,
+            float importedInFrame,
+            float importedOutFrame,
+            RenderPath importedRenderPath,
+            LottieFeature importedNativeFeatures,
+            string importedFeatureReport,
+            string importedDiagnostic,
+            byte[] importedBakedIr,
+            byte[] importedJson,
+            LottieMarker[] importedMarkers,
+            LottieLayerRouteInfo[] importedLayerRoutes,
+            string importedInitialThemeId,
+            LottieTheme[] importedThemes)
+        {
+            SetImportedData(
+                importedAnimationId,
+                importedName,
+                importedVersion,
+                importedWidth,
+                importedHeight,
+                importedFrameRate,
+                importedInFrame,
+                importedOutFrame,
+                importedRenderPath,
+                importedNativeFeatures,
+                importedFeatureReport,
+                importedDiagnostic,
+                importedBakedIr,
+                importedJson,
+                importedMarkers,
+                importedLayerRoutes,
+                importedInitialThemeId,
+                importedThemes,
+                Array.Empty<LottieBinding>());
+        }
+
+        internal void SetImportedData(
+            string importedAnimationId,
+            string importedName,
+            string importedVersion,
+            int importedWidth,
+            int importedHeight,
+            float importedFrameRate,
+            float importedInFrame,
+            float importedOutFrame,
+            RenderPath importedRenderPath,
+            LottieFeature importedNativeFeatures,
+            string importedFeatureReport,
+            string importedDiagnostic,
+            byte[] importedBakedIr,
+            byte[] importedJson,
+            LottieMarker[] importedMarkers,
+            LottieLayerRouteInfo[] importedLayerRoutes,
+            string importedInitialThemeId,
+            LottieTheme[] importedThemes,
+            LottieBinding[] importedBindings)
         {
             DisposeGeometryArena();
             animationId = importedAnimationId ?? string.Empty;
@@ -227,8 +378,26 @@ namespace BabyCheese.Lottie
             markers = importedMarkers ?? Array.Empty<LottieMarker>();
             SortMarkersByTime(markers);
             layerRoutes = importedLayerRoutes ?? Array.Empty<LottieLayerRouteInfo>();
+            initialThemeId = importedInitialThemeId ?? string.Empty;
+            themes = importedThemes ?? Array.Empty<LottieTheme>();
+            bindings = importedBindings ?? Array.Empty<LottieBinding>();
+            bool validThemes = ValidateThemes(themes, initialThemeId);
+            bool validBindings = ValidateBindings(bindings);
             isValid = width > 0 && height > 0 && frameRate > 0f && outFrame > inFrame &&
-                      sourceJsonUtf8.Length > 0 && validBakedIr;
+                      sourceJsonUtf8.Length > 0 && validBakedIr && validThemes && validBindings;
+        }
+
+        public bool HasTheme(string themeId)
+        {
+            return FindThemeIndex(themeId) >= 0;
+        }
+
+        internal ReadOnlySpan<byte> GetSourceJsonUtf8(string themeId)
+        {
+            int index = FindThemeIndex(themeId);
+            if (!string.IsNullOrEmpty(themeId) && index < 0)
+                throw new ArgumentException($"The Lottie asset has no compatible theme '{themeId}'.", nameof(themeId));
+            return index >= 0 ? themes[index].SourceJsonUtf8 : sourceJsonUtf8;
         }
 
         private void OnDisable()
@@ -241,6 +410,82 @@ namespace BabyCheese.Lottie
             geometryArena?.Dispose();
             geometryArena = null;
             geometryArenaLeaseCount = 0;
+            if (themeGeometryArenas != null)
+            {
+                for (var index = 0; index < themeGeometryArenas.Length; index++)
+                    themeGeometryArenas[index]?.Dispose();
+            }
+            themeGeometryArenas = null;
+            themeGeometryArenaLeaseCounts = null;
+        }
+
+        private void EnsureThemeArenaStorage()
+        {
+            if (themeGeometryArenas != null && themeGeometryArenas.Length == themes.Length)
+                return;
+            themeGeometryArenas = new LottieGeometryArena[themes.Length];
+            themeGeometryArenaLeaseCounts = new int[themes.Length];
+        }
+
+        private int FindThemeIndex(string themeId)
+        {
+            if (string.IsNullOrEmpty(themeId) || themes == null)
+                return -1;
+            for (var index = 0; index < themes.Length; index++)
+            {
+                if (themes[index] != null &&
+                    string.Equals(themes[index].Id, themeId, StringComparison.Ordinal))
+                {
+                    return index;
+                }
+            }
+            return -1;
+        }
+
+        private static bool ValidateThemes(LottieTheme[] importedThemes, string importedInitialThemeId)
+        {
+            for (var index = 0; index < importedThemes.Length; index++)
+            {
+                LottieTheme theme = importedThemes[index];
+                if (theme == null || string.IsNullOrEmpty(theme.Id) ||
+                    theme.SourceJsonUtf8.Length == 0 ||
+                    !LottieBakedIr.TryReadHeader(theme.BakedIr, out _, out _))
+                {
+                    return false;
+                }
+                for (var earlier = 0; earlier < index; earlier++)
+                {
+                    if (string.Equals(importedThemes[earlier].Id, theme.Id, StringComparison.Ordinal))
+                        return false;
+                }
+            }
+            if (string.IsNullOrEmpty(importedInitialThemeId))
+                return true;
+            for (var index = 0; index < importedThemes.Length; index++)
+            {
+                if (string.Equals(importedThemes[index].Id, importedInitialThemeId, StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool ValidateBindings(LottieBinding[] importedBindings)
+        {
+            for (var index = 0; index < importedBindings.Length; index++)
+            {
+                LottieBinding binding = importedBindings[index];
+                if (binding == null || string.IsNullOrEmpty(binding.Id) ||
+                    string.IsNullOrEmpty(binding.PropertyPath) || string.IsNullOrEmpty(binding.SlotId))
+                {
+                    return false;
+                }
+                for (var earlier = 0; earlier < index; earlier++)
+                {
+                    if (string.Equals(importedBindings[earlier].Id, binding.Id, StringComparison.Ordinal))
+                        return false;
+                }
+            }
+            return true;
         }
 
         private static void SortMarkersByTime(LottieMarker[] importedMarkers)

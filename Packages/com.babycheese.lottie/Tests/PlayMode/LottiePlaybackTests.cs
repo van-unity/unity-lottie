@@ -133,7 +133,131 @@ namespace BabyCheese.Lottie.Tests
             yield return null;
         }
 
+        [UnityTest]
+        public IEnumerator ThemeChangesPreservePlaybackAndRejectUnknownIds()
+        {
+            var golden = LoadValidGoldenAsset();
+            byte[] baked = CloneBakedIr(golden);
+            byte[] source = CloneBytes(golden.SourceJsonUtf8);
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            asset.SetImportedData(
+                "themed",
+                "Themed Playback Test",
+                golden.SourceVersion,
+                golden.Width,
+                golden.Height,
+                golden.FrameRate,
+                golden.InFrame,
+                golden.OutFrame,
+                RenderPath.Mesh,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                baked,
+                source,
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                "night",
+                new[] { new LottieTheme("night", CloneBytes(baked), CloneBytes(source)) });
+            var gameObject = new GameObject("Theme Playback Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.BackendPreference = LottieBackendPreference.Managed;
+            renderer.Asset = asset;
+            renderer.Play();
+            renderer.Advance(asset.DurationSeconds * 0.4f);
+            float retainedTime = renderer.TimeSeconds;
+
+            Assert.That(renderer.ActiveThemeId, Is.EqualTo("night"));
+            renderer.ClearTheme();
+            Assert.That(renderer.ActiveThemeId, Is.Empty);
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(retainedTime).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.True);
+            Assert.That(renderer.VertexCount, Is.GreaterThan(0));
+            Assert.That(renderer.SetTheme("missing"), Is.False);
+            Assert.That(renderer.ActiveThemeId, Is.Empty);
+            Assert.That(renderer.SetTheme("night"), Is.True);
+            Assert.That(renderer.ActiveThemeId, Is.EqualTo("night"));
+            Assert.That(renderer.TimeSeconds, Is.EqualTo(retainedTime).Within(0.00001f));
+            Assert.That(renderer.IsPlaying, Is.True);
+
+            renderer.Advance(1f / asset.FrameRate);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            renderer.Advance(1f / asset.FrameRate);
+            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+
+            Object.Destroy(gameObject);
+            Object.Destroy(asset);
+            yield return null;
+        }
+
 #if UNITY_EDITOR_OSX
+        [UnityTest]
+        public IEnumerator NativeTypedColorBindingAppliesThroughThorVGSlots()
+        {
+            const string json =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":32,\"h\":32," +
+                "\"slots\":{},\"layers\":[{\"ddd\":0,\"ind\":1,\"ty\":4,\"nm\":\"Bound\",\"sr\":1," +
+                "\"ks\":{\"o\":{\"a\":0,\"k\":100},\"r\":{\"a\":0,\"k\":0}," +
+                "\"p\":{\"a\":0,\"k\":[0,0]},\"a\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]}},\"ao\":0,\"shapes\":[{" +
+                "\"ty\":\"rc\",\"s\":{\"a\":0,\"k\":[24,24]},\"p\":{\"a\":0,\"k\":[16,16]}," +
+                "\"r\":{\"a\":0,\"k\":0}},{\"ty\":\"fl\"," +
+                "\"c\":{\"a\":0,\"k\":[1,0,0,1],\"sid\":\"dynamic_color\"}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}],\"ip\":0,\"op\":30,\"st\":0,\"bm\":0}]}";
+            var golden = LoadValidGoldenAsset();
+            var binding = new LottieBinding(
+                "animation:$/layers/0/shapes/1/c",
+                "$/layers/0/shapes/1/c",
+                "dynamic_color",
+                -1,
+                LottieBindingValueKind.Vector4,
+                new Vector4(1f, 0f, 0f, 1f),
+                false,
+                string.Empty,
+                "test");
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            asset.SetImportedData(
+                "native-binding",
+                "Native Binding Test",
+                "5.12.1",
+                32,
+                32,
+                30f,
+                0f,
+                30f,
+                RenderPath.Native,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                CloneBakedIr(golden),
+                Encoding.UTF8.GetBytes(json),
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                Array.Empty<LottieTheme>(),
+                new[] { binding });
+            var gameObject = new GameObject("Native Binding Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.Asset = asset;
+            uint redHash = TextureHash((Texture2D)renderer.OutputTexture);
+
+            Assert.That(renderer.TrySetBinding(binding.Id, Color.blue), Is.True);
+            uint blueHash = TextureHash((Texture2D)renderer.OutputTexture);
+            Assert.That(blueHash, Is.Not.EqualTo(redHash));
+            Color32 strongest = StrongestPixel((Texture2D)renderer.OutputTexture);
+            Assert.That(strongest.b, Is.GreaterThan(240));
+            Assert.That(strongest.r, Is.LessThan(15));
+
+            renderer.Advance(1f / asset.FrameRate);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            renderer.Advance(1f / asset.FrameRate);
+            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+
+            Object.Destroy(gameObject);
+            Object.Destroy(asset);
+            yield return null;
+        }
+
         [UnityTest]
         public IEnumerator NativeTextureUsesStraightRgbaForLinearSpacePremultiplication()
         {
@@ -325,6 +449,18 @@ namespace BabyCheese.Lottie.Tests
                 hash = (hash ^ pixels[i].a) * 16777619u;
             }
             return hash;
+        }
+
+        private static Color32 StrongestPixel(Texture2D texture)
+        {
+            var pixels = texture.GetRawTextureData<Color32>();
+            var strongest = default(Color32);
+            for (var index = 0; index < pixels.Length; index++)
+            {
+                if (pixels[index].a > strongest.a)
+                    strongest = pixels[index];
+            }
+            return strongest;
         }
 
         [UnityTest]

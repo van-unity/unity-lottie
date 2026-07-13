@@ -35,7 +35,7 @@ namespace BabyCheese.Lottie
             meshRenderer = renderer.MeshRenderer;
             try
             {
-                geometryArena = asset.AcquireGeometryArena();
+                geometryArena = asset.AcquireGeometryArena(renderer.ActiveThemeId);
                 sharedFrameMesh = geometryArena.GetOrCreateSharedFrameMesh(
                     $"{candidate.name} (Shared Managed IR)");
                 meshFilter.sharedMesh = sharedFrameMesh;
