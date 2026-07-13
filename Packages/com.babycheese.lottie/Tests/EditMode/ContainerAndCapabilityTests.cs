@@ -34,6 +34,19 @@ namespace BabyCheese.Lottie.Tests
             FormatException malformed = Assert.Throws<FormatException>(() =>
                 LottieContainer.Read("json", Encoding.UTF8.GetBytes("{\"v\":")));
             StringAssert.Contains("malformed JSON", malformed.Message);
+
+            Assert.That(
+                LottieContainer.LooksLikeLottieJson(
+                    Encoding.UTF8.GetBytes("{\"v\":\"5.12\",\"fr\":30,\"ip\":0,\"layers\":[]}")),
+                Is.True);
+            Assert.That(
+                LottieContainer.LooksLikeLottieJson(
+                    Encoding.UTF8.GetBytes("{\"v\":\"5.12\",\"fr\":30,\"ip\":")),
+                Is.True);
+            Assert.That(
+                LottieContainer.LooksLikeLottieJson(
+                    Encoding.UTF8.GetBytes("{\"unrelated\":true,\"layers\":[]}")),
+                Is.False);
         }
 
         [Test]

@@ -24,7 +24,8 @@ namespace BabyCheese.Lottie.Editor
             }
             catch (FormatException exception)
             {
-                if (string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase) &&
+                    !LottieContainer.LooksLikeLottieJson(sourceBytes))
                 {
                     ImportUnrelatedJson(context, sourceBytes);
                     return;
@@ -35,56 +36,96 @@ namespace BabyCheese.Lottie.Editor
             }
 
             var imported = new Dictionary<string, LottieAsset>(StringComparer.Ordinal);
-            for (var animationIndex = 0; animationIndex < container.Animations.Count; animationIndex++)
+            var importedInOrder = new List<LottieAsset>(container.Animations.Count);
+            try
             {
-                var animation = container.Animations[animationIndex];
-                var root = JObject.Parse(Encoding.UTF8.GetString(animation.JsonUtf8));
-                var capability = LottieCapabilityAnalysis.Analyze(root);
-                var animationName = root.Value<string>("nm") ?? animation.Id;
-                var frames = LottieMeshBaker.Bake(root, out var bakeDiagnostic);
-                var bakedIr = LottieBakedIrWriter.Write(frames);
-                var markers = ReadMarkers(root);
-                var featureReport = BuildFeatureReport(root, capability);
-                var diagnostic = BuildDiagnostic(capability, bakeDiagnostic);
+                for (var animationIndex = 0;
+                     animationIndex < container.Animations.Count;
+                     animationIndex++)
+                {
+                    var animation = container.Animations[animationIndex];
+                    var runtimeJson = container.Images.Count == 0
+                        ? animation.JsonUtf8
+                        : LottieNativeJsonResourceResolver.Resolve(
+                            animation.Id,
+                            animation.JsonUtf8,
+                            container);
+                    var root = JObject.Parse(Encoding.UTF8.GetString(runtimeJson));
+                    var capability = LottieCapabilityAnalysis.Analyze(root);
+                    var animationName = root.Value<string>("nm") ?? animation.Id;
+                    var frames = LottieMeshBaker.Bake(root, out var bakeDiagnostic);
+                    var bakedIr = LottieBakedIrWriter.Write(frames);
+                    var markers = ReadMarkers(root);
+                    var featureReport = BuildFeatureReport(root, capability);
+                    var diagnostic = BuildDiagnostic(capability, bakeDiagnostic);
 
-                var asset = ScriptableObject.CreateInstance<LottieAsset>();
-                asset.name = animationName;
-                asset.SetImportedData(
-                    animation.Id,
-                    animationName,
-                    root.Value<string>("v"),
-                    root.Value<int>("w"),
-                    root.Value<int>("h"),
-                    root.Value<float>("fr"),
-                    root.Value<float>("ip"),
-                    root.Value<float>("op"),
-                    capability.RenderPath,
-                    capability.Features,
-                    featureReport,
-                    diagnostic,
-                    bakedIr,
-                    animation.JsonUtf8,
-                    markers,
-                    BuildLayerRoutes(capability));
+                    var asset = ScriptableObject.CreateInstance<LottieAsset>();
+                    asset.name = animationName;
+                    asset.SetImportedData(
+                        animation.Id,
+                        animationName,
+                        root.Value<string>("v"),
+                        root.Value<int>("w"),
+                        root.Value<int>("h"),
+                        root.Value<float>("fr"),
+                        root.Value<float>("ip"),
+                        root.Value<float>("op"),
+                        capability.RenderPath,
+                        capability.Features,
+                        featureReport,
+                        diagnostic,
+                        bakedIr,
+                        runtimeJson,
+                        markers,
+                        BuildLayerRoutes(capability));
 
-                var objectId = $"animation-{animationIndex:000}-{animation.Id}";
-                context.AddObjectToAsset(objectId, asset);
-                imported.Add(animation.Id, asset);
-
-                Debug.Log(
-                    $"Lottie import '{context.assetPath}' [{animation.Id}]: {featureReport}" +
-                    (string.IsNullOrEmpty(diagnostic) ? string.Empty : $" {diagnostic}"),
-                    asset);
+                    imported.Add(animation.Id, asset);
+                    importedInOrder.Add(asset);
+                }
+            }
+            catch (Exception exception) when (
+                exception is FormatException ||
+                exception is Newtonsoft.Json.JsonException ||
+                exception is ArgumentException ||
+                exception is InvalidOperationException ||
+                exception is OverflowException)
+            {
+                DestroyTransientAssets(importedInOrder);
+                ImportInvalidLottie(context, exception.Message);
+                return;
             }
 
             if (!imported.TryGetValue(container.DefaultAnimationId, out var mainAsset))
             {
+                DestroyTransientAssets(importedInOrder);
                 ImportInvalidLottie(
                     context,
                     $"Container default animation '{container.DefaultAnimationId}' was not imported.");
                 return;
             }
+
+            for (var animationIndex = 0; animationIndex < container.Animations.Count; animationIndex++)
+            {
+                var animation = container.Animations[animationIndex];
+                var asset = importedInOrder[animationIndex];
+                context.AddObjectToAsset($"animation-{animationIndex:000}-{animation.Id}", asset);
+                Debug.Log(
+                    $"Lottie import '{context.assetPath}' [{animation.Id}]: {asset.FeatureReport}" +
+                    (string.IsNullOrEmpty(asset.ImportDiagnostic)
+                        ? string.Empty
+                        : $" {asset.ImportDiagnostic}"),
+                    asset);
+            }
             context.SetMainObject(mainAsset);
+        }
+
+        private static void DestroyTransientAssets(List<LottieAsset> assets)
+        {
+            for (var index = 0; index < assets.Count; index++)
+            {
+                if (assets[index] != null)
+                    UnityEngine.Object.DestroyImmediate(assets[index]);
+            }
         }
 
         private static void ImportUnrelatedJson(AssetImportContext context, byte[] sourceBytes)
@@ -246,12 +287,16 @@ namespace BabyCheese.Lottie.Editor
             bool isLottie;
             try
             {
-                LottieContainer.Read(".json", File.ReadAllBytes(assetPath));
-                isLottie = true;
-            }
-            catch (FormatException)
-            {
-                isLottie = false;
+                var sourceBytes = File.ReadAllBytes(assetPath);
+                try
+                {
+                    LottieContainer.Read(".json", sourceBytes);
+                    isLottie = true;
+                }
+                catch (FormatException)
+                {
+                    isLottie = LottieContainer.LooksLikeLottieJson(sourceBytes);
+                }
             }
             catch (Exception exception) when (
                 exception is IOException || exception is UnauthorizedAccessException)

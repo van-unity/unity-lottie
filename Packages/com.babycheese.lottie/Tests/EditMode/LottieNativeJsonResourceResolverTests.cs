@@ -1,0 +1,303 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using BabyCheese.Lottie.Editor;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+
+namespace BabyCheese.Lottie.Tests
+{
+    public sealed class LottieNativeJsonResourceResolverTests
+    {
+        [Test]
+        public void V1ImageBecomesDataUriWithCanonicalDeterministicJson()
+        {
+            const string firstJson =
+                "{\"nm\":\"Café \\\"ball\\\"\",\"assets\":[{" +
+                "\"p\":\"shared.png\",\"u\":\"images/\",\"id\":\"image\"}]," +
+                "\"layers\":[],\"op\":1,\"ip\":0,\"fr\":30,\"v\":\"5.12.1\"}";
+            const string reorderedJson =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":1," +
+                "\"layers\":[],\"assets\":[{\"id\":\"image\"," +
+                "\"u\":\"images/\",\"p\":\"shared.png\"}]," +
+                "\"nm\":\"Café \\\"ball\\\"\"}";
+            byte[] png =
+            {
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+                0x00, 0x00, 0x00, 0x00
+            };
+            LottieContainerContent content = Content(
+                "one",
+                Utf8(firstJson),
+                Resource("shared.png", "images/shared.png", png, "one"));
+
+            byte[] first = LottieNativeJsonResourceResolver.Resolve(
+                "one",
+                Utf8(firstJson),
+                content,
+                out string[] referencedPaths);
+            byte[] reordered = LottieNativeJsonResourceResolver.Resolve(
+                "one",
+                Utf8(reorderedJson),
+                content);
+
+            CollectionAssert.AreEqual(first, reordered);
+            CollectionAssert.AreEqual(new[] { "images/shared.png" }, referencedPaths);
+            string normalizedJson = Encoding.UTF8.GetString(first);
+            StringAssert.Contains("Caf\\u00e9", normalizedJson);
+
+            AssetRoot root = JsonUtility.FromJson<AssetRoot>(normalizedJson);
+            AssetRecord image = root.assets[0];
+            Assert.That(
+                image.p,
+                Is.EqualTo("data:image/png;base64," + Convert.ToBase64String(png)));
+            Assert.That(image.u, Is.Empty);
+            Assert.That(image.e, Is.EqualTo(1));
+            Assert.That(root.nm, Is.EqualTo("Café \"ball\""));
+        }
+
+        [Test]
+        public void V2AliasesAndSignatureInferenceSelectAnimationResource()
+        {
+            const string json =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":1," +
+                "\"layers\":[],\"assets\":[" +
+                "{\"id\":\"first\",\"u\":\"images/\",\"p\":\"shared.blob\"}," +
+                "{\"id\":\"second\",\"u\":\"\",\"p\":\"i/shared.blob\"}]}";
+            byte[] webp =
+            {
+                0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00,
+                0x57, 0x45, 0x42, 0x50
+            };
+            byte[] png =
+            {
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
+            };
+            LottieContainerContent content = Content(
+                "alpha",
+                Utf8(json),
+                Resource("legacy", "images/shared.blob", png, "beta"),
+                Resource("compact", "i/shared.blob", webp, "alpha"));
+
+            byte[] normalized = LottieNativeJsonResourceResolver.Resolve(
+                "alpha",
+                Utf8(json),
+                content,
+                out string[] referencedPaths);
+
+            AssetRecord[] assets = JsonUtility.FromJson<AssetRoot>(
+                Encoding.UTF8.GetString(normalized)).assets;
+            string expected = "data:image/webp;base64," + Convert.ToBase64String(webp);
+            Assert.That(assets[0].p, Is.EqualTo(expected));
+            Assert.That(assets[1].p, Is.EqualTo(expected));
+            CollectionAssert.AreEqual(new[] { "i/shared.blob" }, referencedPaths);
+        }
+
+        [Test]
+        public void ExistingDataAndHttpReferencesRemainExternal()
+        {
+            const string dataUri = "data:image/png;base64,iVBORw0KGgo=";
+            const string json =
+                "{\"assets\":[" +
+                "{\"id\":\"data\",\"u\":\"\",\"p\":\"" + dataUri + "\",\"e\":1}," +
+                "{\"id\":\"direct\",\"p\":\"https://cdn.example/image.webp\"}," +
+                "{\"id\":\"base\",\"u\":\"http://cdn.example/\",\"p\":\"image.png\"}" +
+                "]}";
+            LottieContainerContent content = Content("external", Utf8(json));
+
+            byte[] normalized = LottieNativeJsonResourceResolver.Resolve(
+                "external",
+                Utf8(json),
+                content,
+                out string[] referencedPaths);
+
+            AssetRecord[] assets = JsonUtility.FromJson<AssetRoot>(
+                Encoding.UTF8.GetString(normalized)).assets;
+            Assert.That(assets[0].p, Is.EqualTo(dataUri));
+            Assert.That(
+                assets[1].p,
+                Is.EqualTo("https://cdn.example/image.webp"));
+            Assert.That(
+                assets[2].u,
+                Is.EqualTo("http://cdn.example/"));
+            Assert.That(referencedPaths, Is.Empty);
+        }
+
+        [Test]
+        public void MissingAndUnsafeReferencesNameAnimationAndJsonPath()
+        {
+            const string missingJson =
+                "{\"assets\":[{\"id\":\"image\",\"u\":\"images/\"," +
+                "\"p\":\"missing.png\"}]}";
+            LottieContainerContent empty = Content("hero", Utf8(missingJson));
+            FormatException missing = Assert.Throws<FormatException>(() =>
+                LottieNativeJsonResourceResolver.Resolve("hero", Utf8(missingJson), empty));
+            StringAssert.Contains("animation 'hero'", missing.Message);
+            StringAssert.Contains("JSON path '$.assets[0].p'", missing.Message);
+            StringAssert.Contains("i/missing.png", missing.Message);
+            StringAssert.Contains("images/missing.png", missing.Message);
+
+            const string unsafeJson =
+                "{\"assets\":[{\"id\":\"image\",\"p\":\"../escape.png\"}]}";
+            FormatException unsafePath = Assert.Throws<FormatException>(() =>
+                LottieNativeJsonResourceResolver.Resolve("hero", Utf8(unsafeJson), empty));
+            StringAssert.Contains("animation 'hero'", unsafePath.Message);
+            StringAssert.Contains("JSON path '$.assets[0].p'", unsafePath.Message);
+            StringAssert.Contains("unsafe path", unsafePath.Message);
+        }
+
+        [Test]
+        public void AmbiguousReferenceListsCanonicalCandidates()
+        {
+            const string json =
+                "{\"assets\":[{\"id\":\"image\",\"p\":\"shared.png\"}]}";
+            byte[] png =
+            {
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
+            };
+            LottieContainerContent content = Content(
+                "hero",
+                Utf8(json),
+                Resource("legacy", "images/shared.png", png, "hero"),
+                Resource("compact", "i/shared.png", png, "hero"));
+
+            FormatException error = Assert.Throws<FormatException>(() =>
+                LottieNativeJsonResourceResolver.Resolve("hero", Utf8(json), content));
+
+            StringAssert.Contains("animation 'hero'", error.Message);
+            StringAssert.Contains("JSON path '$.assets[0].p'", error.Message);
+            StringAssert.Contains("ambiguous", error.Message);
+            StringAssert.Contains("images/shared.png", error.Message);
+            StringAssert.Contains("i/shared.png", error.Message);
+        }
+
+        [Test]
+        public void MimeExtensionMustAgreeWithImageSignature()
+        {
+            const string json =
+                "{\"assets\":[{\"id\":\"image\",\"p\":\"wrong.png\"}]}";
+            byte[] jpeg = { 0xff, 0xd8, 0xff, 0xe0 };
+            LottieContainerContent content = Content(
+                "hero",
+                Utf8(json),
+                Resource("wrong.png", "i/wrong.png", jpeg, "hero"));
+
+            FormatException error = Assert.Throws<FormatException>(() =>
+                LottieNativeJsonResourceResolver.Resolve("hero", Utf8(json), content));
+
+            StringAssert.Contains("animation 'hero'", error.Message);
+            StringAssert.Contains("JSON path '$.assets[0].p'", error.Message);
+            StringAssert.Contains("'image/png'", error.Message);
+            StringAssert.Contains("'image/jpeg'", error.Message);
+        }
+
+        [Test]
+        public void DotLottieImporterStoresSelfContainedNativeJsonForEmbeddedImages()
+        {
+            const string assetPath = "Assets/__BabyCheeseEmbeddedImage.lottie";
+            const string manifest =
+                "{\"version\":\"1\",\"activeAnimationId\":\"hero\"," +
+                "\"animations\":[{\"id\":\"hero\"}]}";
+            const string animation =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":1," +
+                "\"w\":1,\"h\":1,\"assets\":[{\"id\":\"image\"," +
+                "\"u\":\"images/\",\"p\":\"pixel.png\",\"e\":0}]," +
+                "\"layers\":[{\"ty\":2,\"ind\":1,\"refId\":\"image\"," +
+                "\"ip\":0,\"op\":1,\"ks\":{}}]}";
+            byte[] png = Convert.FromBase64String(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+
+            try
+            {
+                File.WriteAllBytes(
+                    assetPath,
+                    CreateZip(
+                        ("manifest.json", Utf8(manifest)),
+                        ("animations/hero.json", Utf8(animation)),
+                        ("images/pixel.png", png)));
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+                var imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(imported, Is.Not.Null);
+                Assert.That(imported.IsValid, Is.True, imported.ImportDiagnostic);
+                AssetRoot root = JsonUtility.FromJson<AssetRoot>(
+                    Encoding.UTF8.GetString(imported.SourceJsonUtf8));
+                AssetRecord image = root.assets[0];
+                Assert.That(image.p, Does.StartWith("data:image/png;base64,"));
+                Assert.That(image.u, Is.Empty);
+                Assert.That(image.e, Is.EqualTo(1));
+            }
+            finally
+            {
+                if (File.Exists(assetPath))
+                {
+                    AssetDatabase.ClearImporterOverride(assetPath);
+                    AssetDatabase.DeleteAsset(assetPath);
+                }
+            }
+        }
+
+        private static LottieContainerContent Content(
+            string animationId,
+            byte[] jsonUtf8,
+            params LottieContainerResource[] images)
+        {
+            return new LottieContainerContent(
+                animationId,
+                new[] { new LottieContainerAnimation(animationId, jsonUtf8) },
+                images,
+                Array.Empty<LottieContainerResource>(),
+                Array.Empty<LottieContainerResource>());
+        }
+
+        private static LottieContainerResource Resource(
+            string id,
+            string path,
+            byte[] bytes,
+            params string[] animationIds)
+        {
+            return new LottieContainerResource(id, path, bytes, animationIds);
+        }
+
+        private static byte[] Utf8(string value)
+        {
+            return Encoding.UTF8.GetBytes(value);
+        }
+
+        private static byte[] CreateZip(params (string Path, byte[] Bytes)[] entries)
+        {
+            using (var output = new MemoryStream())
+            {
+                using (var archive = new ZipArchive(output, ZipArchiveMode.Create, true))
+                {
+                    for (var index = 0; index < entries.Length; index++)
+                    {
+                        ZipArchiveEntry entry = archive.CreateEntry(entries[index].Path);
+                        using (Stream stream = entry.Open())
+                            stream.Write(entries[index].Bytes, 0, entries[index].Bytes.Length);
+                    }
+                }
+                return output.ToArray();
+            }
+        }
+
+        [Serializable]
+        private sealed class AssetRoot
+        {
+            public string nm;
+            public AssetRecord[] assets;
+        }
+
+        [Serializable]
+        private sealed class AssetRecord
+        {
+            public string p;
+            public string u;
+            public int e;
+        }
+    }
+}

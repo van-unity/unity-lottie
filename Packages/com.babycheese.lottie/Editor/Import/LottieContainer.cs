@@ -154,6 +154,62 @@ namespace BabyCheese.Lottie.Editor
             }
         }
 
+        internal static bool LooksLikeLottieJson(byte[] sourceBytes)
+        {
+            if (sourceBytes == null || sourceBytes.Length == 0)
+                return false;
+
+            string json;
+            try
+            {
+                json = StrictUtf8.GetString(sourceBytes);
+            }
+            catch (DecoderFallbackException)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (JToken.Parse(json) is JObject root)
+                {
+                    var signatureCount = 0;
+                    if (root["v"] != null)
+                        signatureCount++;
+                    if (root["fr"] != null)
+                        signatureCount++;
+                    if (root["ip"] != null)
+                        signatureCount++;
+                    if (root["op"] != null)
+                        signatureCount++;
+                    if (root["layers"] != null)
+                        signatureCount++;
+                    return signatureCount >= 4 ||
+                           root["layers"] != null && signatureCount >= 3;
+                }
+            }
+            catch (JsonReaderException)
+            {
+                // A truncated Lottie file can still be recognized by its root property names.
+            }
+
+            var rawSignatureCount = 0;
+            var hasVersion = json.IndexOf("\"v\"", StringComparison.Ordinal) >= 0;
+            var hasFrameRate = json.IndexOf("\"fr\"", StringComparison.Ordinal) >= 0;
+            if (hasVersion)
+                rawSignatureCount++;
+            if (hasFrameRate)
+                rawSignatureCount++;
+            if (json.IndexOf("\"ip\"", StringComparison.Ordinal) >= 0)
+                rawSignatureCount++;
+            if (json.IndexOf("\"op\"", StringComparison.Ordinal) >= 0)
+                rawSignatureCount++;
+            if (json.IndexOf("\"layers\"", StringComparison.Ordinal) >= 0)
+                rawSignatureCount++;
+            return rawSignatureCount >= 4 ||
+                   hasVersion && hasFrameRate && rawSignatureCount >= 3;
+        }
+
         private static string NormalizeExtension(string extension)
         {
             if (string.IsNullOrWhiteSpace(extension))
