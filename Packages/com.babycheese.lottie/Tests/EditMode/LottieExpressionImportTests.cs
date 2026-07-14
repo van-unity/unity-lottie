@@ -20,14 +20,24 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
-        public void PureTimeExpressionBakesDenseKeyframesAndKeepsMeshRoute()
+        public void PureTimeExpressionBakesDenseKeyframesAndRoutesIntegerFrameGeometryToNative()
         {
             LottieAsset asset = Import("[time * 30, 16]");
 
             Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
-            Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(
+                asset.NativeFeatures,
+                Is.EqualTo(LottieFeature.IntegerFrameBakedAnimation));
+            Assert.That(asset.LayerRoutes.Length, Is.EqualTo(1));
+            Assert.That(asset.LayerRoutes[0].RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(
+                asset.LayerRoutes[0].Features,
+                Is.EqualTo(LottieFeature.IntegerFrameBakedAnimation));
             Assert.That(asset.Bindings.Length, Is.Zero);
             StringAssert.Contains("Expressions: baked 1, bindings 0.", asset.ImportDiagnostic);
+            StringAssert.Contains("integer-frame baked sampling", asset.ImportDiagnostic);
+            StringAssert.Contains("$/layers/0/shapes/0/p", asset.ImportDiagnostic);
             JObject root = JObject.Parse(Encoding.UTF8.GetString(asset.SourceJsonUtf8));
             var position = (JObject)root["layers"][0]["shapes"][0]["p"];
             Assert.That(position["x"], Is.Null);

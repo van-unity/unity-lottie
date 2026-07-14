@@ -169,7 +169,7 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
-        public void AnimatedRoundedFractionalPolystarIncreasesCurvedGeometry()
+        public void AnimatedRoundedFractionalPolystarRetainsManagedBakedGeometryAndRoutesNative()
         {
             string shapes =
                 "{\"ty\":\"sr\",\"sy\":1,\"p\":{\"a\":0,\"k\":[100,100]}," +
@@ -184,7 +184,17 @@ namespace BabyCheese.Lottie.Tests
             LottieAsset asset = Import(Composition("Rounded polystar", 2, shapes));
 
             Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
-            Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(
+                asset.NativeFeatures,
+                Is.EqualTo(LottieFeature.IntegerFrameBakedAnimation));
+            Assert.That(asset.LayerRoutes.Length, Is.EqualTo(1));
+            Assert.That(asset.LayerRoutes[0].RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(
+                asset.LayerRoutes[0].Features,
+                Is.EqualTo(LottieFeature.IntegerFrameBakedAnimation));
+            StringAssert.Contains("integer-frame baked sampling", asset.ImportDiagnostic);
+            StringAssert.Contains("$/layers/0/shapes/0/os", asset.ImportDiagnostic);
             LottieGeometryArena arena = asset.AcquireGeometryArena();
             try
             {

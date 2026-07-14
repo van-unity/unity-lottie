@@ -42,7 +42,8 @@ or After Effects parity.
   golden animation.
 - Added lit/unlit premultiplied-alpha URP material variants, frame/gradient
   shader paths, two-sided plane normals, validated non-mutating material
-  overrides, sorting, billboard mode, and 4x MSAA project settings.
+  overrides, sorting, billboard mode, 4x MSAA project settings, and the URP
+  Forward+ cluster-light shader variant required for correct lit output.
 
 ### Native parity lane
 
@@ -54,12 +55,18 @@ or After Effects parity.
   merge modes 1–5. Merge handling preserves subtract order, group transforms,
   adaptive cubics, fill rules, Trim/Repeater ordering and transforms, nested
   modifier scope, one-operand semantics, and stroke boundaries.
+- Patched ThorVG rectangle position/size/radius slots to retain their geometry
+  owner, support backup/reset/copy, and reject unsupported ownerless targets
+  instead of crashing during slot application.
 - Added checked-in macOS universal dylibs, Android arm64-v8a/armeabi-v7a/x86_64
   shared libraries, WebGL archives, and iOS device/simulator XCFramework
   aggregates for renderer and text dependencies.
 - Added Android stripped/unversioned/16 KiB-aligned output, isolated WebGL text
   symbols, weak replaceable allocators for static ThorVG links, and iOS
   link-without-embed postprocessing.
+- Added full iOS private text-dependency isolation for FreeType, HarfBuzz,
+  HarfBuzz Subset, and SheenBidi, with archive-closure and public-ABI checks;
+  Unity's built-in text versions can no longer satisfy package-internal calls.
 - Added Unity 6 Roslyn 4.3-compatible source generation for authored
   `[LibraryImport]` declarations and a seven-path compiler smoke suite.
 
@@ -124,17 +131,22 @@ or After Effects parity.
 - Added generic two-loop, visible-output, zero-steady-state-GC acceptance plus
   repository-specific golden route/visual/performance regressions.
 - Added native Unicode/text and merge semantic smokes, including nested group
-  modifiers.
+  modifiers, plus a rectangle geometry-slot raster/apply/reset regression.
 
 ### Verification boundary
 
-- A successful Unity `6000.3.10f1` baseline recorded 180/180 EditMode and 26/26
-  PlayMode tests, plus a focused 2/2 MSAA/lit renderer run. The final source assemblies
-  rebuild with warnings as errors and focused standalone expression/container
-  and native smokes pass.
-- A fresh Unity process could not be launched after the final patches because
-  the execution environment exhausted its approval quota. Therefore the final
-  tree is not claimed as a fresh all-suite Unity run; see `RUN_REPORT.md`.
+- Final Unity `6000.3.10f1` certification passed 249/249 EditMode and 33/33
+  macOS Metal PlayMode tests with zero failures, skips, or package
+  compiler/shader diagnostics. This includes native and forced-managed
+  two-loop visible golden output, zero steady-state GC, 25 managed instances,
+  native geometry/color bindings and lifecycle, lit/Forward+/MSAA, merge
+  modes, and semantic snapshots.
+- All four native scripts rebuilt final artifacts from clean pins. Fresh Unity
+  players built with zero BuildReport errors/warnings for macOS Mono, Android
+  ARM64 IL2CPP, WebGL, and iOS DeviceSDK. macOS and WebGL runtime smokes passed;
+  Android packaging/alignment and the signing-disabled iOS device link passed.
+  Android/iOS signed-device runtime was not attempted because no device/signing
+  identity was available; see `RUN_REPORT.md`.
 
 ### Known boundaries
 

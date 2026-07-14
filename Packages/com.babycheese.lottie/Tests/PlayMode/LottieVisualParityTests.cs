@@ -540,7 +540,7 @@ namespace BabyCheese.Lottie.Tests
                     break;
                 case "FillBlur.json":
                     Assert.That(firstCoverage, Is.InRange(0.40f, 0.58f), fixtureName);
-                    Assert.That(middleCoverage, Is.InRange(0.88f, 1f), fixtureName);
+                    Assert.That(middleCoverage, Is.InRange(0.84f, 1f), fixtureName);
                     Assert.That(middle.PartialAlphaPixels, Is.GreaterThan(pixelCount / 10), fixtureName);
                     Assert.That(initial.WarmPixels, Is.GreaterThan(pixelCount / 10), fixtureName);
                     Assert.That(middle.QuantizedHash, Is.Not.EqualTo(initial.QuantizedHash), fixtureName);

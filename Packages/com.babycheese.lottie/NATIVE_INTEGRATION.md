@@ -43,10 +43,22 @@ patches:
   Clipper2 Boolean modes 1–5, with ordered subtract semantics, fill rules,
   transforms, adaptive cubic flattening, one-operand behavior, Trim/Repeater
   modifiers, transformed repeaters, and nested modifier scope;
+- `thorvg-lottie-geometry-slots.patch` retains the owner for rectangle
+  position/size/radius slots, implements backup/reset/copy semantics, and
+  rejects ownerless slot registration instead of dereferencing a null target;
 - `thorvg-static-weak-allocators.patch` makes four global C++ allocation
   operators weak for iOS/WebGL final links; and
 - `freetype-webgl-symbol-prefix.patch`, plus a generated exact symbol map,
   isolates the WebGL text aggregate from Unity's own FreeType symbols.
+
+The iOS builder additionally derives an exact symbol map from its pinned
+FreeType, HarfBuzz, HarfBuzz Subset, and SheenBidi archives. It rewrites every
+private definition and reference before aggregation, verifies closure and the
+unchanged 20 + 9 package ABI, and fails if any unprefixed dependency symbol
+survives. Archive table-of-contents timestamps and XCFramework library ordering
+are normalized; two clean final rebuilds were byte-identical. This prevents
+Unity's built-in HarfBuzz/FreeType from being mixed with opaque objects created
+by the package's newer pinned versions.
 
 The preparation functions apply with `git apply --check`, assert signature
 lines from each patch, and compare installed Clipper2 files byte-for-byte.
@@ -73,8 +85,9 @@ Run from the repository root:
 Prerequisites are Git, Meson, Ninja, pkg-config, and Perl `shasum` (or a
 compatible `CLIPPER2_SHASUM`). Android normalization uses patchelf. macOS/iOS
 use Xcode command-line tools, and iOS XCFramework creation requires full
-`xcodebuild`. Install Android and WebGL Build Support for the project's exact
-Unity version.
+`xcodebuild` plus `llvm-objcopy`; the script resolves the latter from PATH,
+`LLVM_OBJCOPY`, or the installed Unity Android/WebGL toolchain. Install Android
+and WebGL Build Support for the project's exact Unity version.
 
 By default, scripts read `ProjectSettings/ProjectVersion.txt` and resolve
 `/Applications/Unity/Hub/Editor/<version>`. Set `UNITY_ROOT` when Unity lives
@@ -103,7 +116,7 @@ target. Dynamic libraries are not preloaded.
 | macOS | `libthorvg.dylib`, `libbabycheese-lottie-text.dylib`, `libfreetype.dylib`, `libharfbuzz.dylib`, `libharfbuzz-subset.dylib`, `libsheenbidi.dylib` | Editor OS X + OS X universal player; arm64/x86_64; `@loader_path` dependencies; ad-hoc signed |
 | Android | The same six logical libraries as `.so` in `arm64-v8a`, `armeabi-v7a`, and `x86_64` | Android-only matching CPU; stripped; normalized SONAME/NEEDED; every LOAD segment at least 16 KiB aligned; `Is16KbAligned: true` |
 | WebGL | Six wasm32 `.a` archives | ThorVG and text aggregates enabled; four standalone dependency archives disabled; the enabled text aggregate prefixes its private FreeType symbols |
-| iOS | `BabyCheeseLottieNative.xcframework` | One aggregate per device/simulator slice containing all six components; linked into UnityFramework and never embedded |
+| iOS | `BabyCheeseLottieNative.xcframework` | One aggregate per device/simulator slice containing all six components; all private text dependencies namespaced; linked into UnityFramework and never embedded |
 
 The iOS XCFramework contains arm64 device and arm64/x86_64 simulator slices.
 The importer sets `AddToEmbeddedBinaries: false`.
@@ -177,26 +190,30 @@ The final 2026-07-14 build completed all four official scripts. Audits found:
 - six non-empty WebGL wasm32 archives, strong 20 + 9 APIs, weak replaceable
   allocators, isolated FreeType symbols, and no ThorVG text dependency;
 - valid iOS plist/slices, non-empty device/simulator architecture archives,
-  strong 20 + 9 APIs in device arm64/simulator arm64/simulator x86_64, and only
-  weak-external allocator definitions; and
+  strong 20 + 9 APIs in device arm64/simulator arm64/simulator x86_64, 3,686
+  namespaced private text symbols, zero unprefixed private dependency
+  definitions/references, and only weak-external allocator definitions; and
 - universal arm64/x86_64 macOS libraries with valid loader paths, signatures,
-  and Unicode/merge/text-selector smokes.
+  and Unicode/geometry/merge/text-selector smokes.
 
 | Artifact | SHA-256 |
 |---|---|
+| geometry-slot patch | `b59be6be97b8ff97f030e745e354217c0bdf82e6d23dceb02ee3e4cf0bd988d3` |
 | merge-path patch | `cca7a16cd1cb88c89de87586a8b7374f7c27dcb7cb01b2adb288890b89a48ff1` |
-| macOS `libthorvg.dylib` | `0576ae7d9ae5e1a427bcf2bf5a98af9b6e9d4e22c13a303c1450255ed81cbff3` |
-| Android arm64 text / ThorVG | `a51ec37a095722a40af9dd521d60891e73496c82e1b7725c701a4e187d2b6dd5` / `f3853ee8dfc38a4a46c1a3e85e167fabc8dcb71000c4f314ad1127ae39bd88ba` |
-| Android armv7 text / ThorVG | `60bf2b74229b84535a77c1b65d1f273fbefd8fd0bde9f37a3a5edf65d700aa51` / `6a2c2e5125c42df9885d392fe879fa9c21ace15778793ed3c4e28f63f6a303b8` |
-| Android x86_64 text / ThorVG | `faab81967ab3065c70a87b9f9c84021a41b8052171beffa006af3131a75f0a2d` / `e351dc5f2ba70b8472eaf6e54170ef0c8e9a1e2f3c739a78126dc38aad903a04` |
-| WebGL text / ThorVG | `75ca4e9a06a738c16460bb54dc154bc2175e5e027c2802e402114d8ae09533c0` / `ad7cfdac15cf5913758ef999811fb1e5b28baf150a04304e039dddd2804a3778` |
-| iOS device aggregate | `9e533bd98ab0a3296b9c329e4fda2265e16e8072a30bb330b944d11707b40ddb` |
-| iOS simulator aggregate | `ac578f1221ad3f85fad38e6e76bf688b38aafbd3d03f68b0e2a25882189a7f22` |
-| iOS `Info.plist` | `8a79e754bce52eb7aa1dc9818578d2adf7a53d916bf5ccc04420059b12aed20d` |
+| macOS `libthorvg.dylib` | `1a7c7e3050799724a64f27f0be64897e8403ef08c54c169ef5b47d9259fb6745` |
+| Android arm64 text / ThorVG | `a51ec37a095722a40af9dd521d60891e73496c82e1b7725c701a4e187d2b6dd5` / `a85b2080fa10b98b05b2a9a2d5fec1e759c48de586759181ee77bceeae1a2695` |
+| Android armv7 text / ThorVG | `60bf2b74229b84535a77c1b65d1f273fbefd8fd0bde9f37a3a5edf65d700aa51` / `06058cfad34d2fdbd13d65f54321174a56ce452639d1c70816217ca1986db464` |
+| Android x86_64 text / ThorVG | `faab81967ab3065c70a87b9f9c84021a41b8052171beffa006af3131a75f0a2d` / `03b0744d859b378385f29908bb463508981420045f92d137c20f1484341a73a6` |
+| WebGL text / ThorVG | `75ca4e9a06a738c16460bb54dc154bc2175e5e027c2802e402114d8ae09533c0` / `903527700e5ce95fd266bac94d252f03524f58824f67f2491cace59dcaab45a8` |
+| iOS device aggregate | `4d37d345dc3de12fa475ea6c67ea5a6e4b4d6e9290974b9f1bc927d79feb9d99` |
+| iOS simulator aggregate | `80c8ff4eaea5a0bf8a1d95e5fe94b5e00c290b8a8ea2fa00a6cce39a5361bb02` |
+| iOS `Info.plist` | `a857b3b382ad6a402fdb7892be8ba2b2a6a2716708e80c9f2608c63d4859972d` |
 
 Native smokes report:
 
 - `ThorVG Unicode selector smoke passed: opaque=2016 red=288`;
+- rectangle geometry-slot apply/reset changed opaque coverage from 144 to 784
+  pixels without crashing, while unsupported ownerless slots are ignored;
 - merge modes 1–5 plus one-operand, subtract-order, group-transform,
   adaptive-cubic, fill-rule, Trim, Repeater, Repeater-transform,
   nested-group-modifier, and stroke-boundary cases; and
@@ -219,7 +236,8 @@ When debugging:
 1. inspect `FeatureReport`, `ImportDiagnostic`, and `PreferredRenderPath`;
 2. verify platform/CPU importer settings and all dynamic dependencies;
 3. rebuild the exact target from clean pins;
-4. for iOS/WebGL, inspect the final player link for all 20 + 9 strong exports;
+4. for iOS/WebGL, inspect each input archive for all 20 + 9 strong exports and
+   the final dead-stripped player for every ABI entry referenced by that player;
 5. for text, confirm the asset was imported on a host carrying the text ABI;
    and
 6. treat a fail-closed feature diagnostic as a capability boundary, not a
@@ -232,9 +250,13 @@ fallback, but it is never reported as parity output.
 
 ## Unity/player verification boundary
 
-A prior Unity `6000.3.10f1` baseline verified macOS Mono, Android ARM64 IL2CPP,
-WebGL browser, and an iOS signing-disabled link. The final artifacts above were
-rebuilt and inspected after the last merge patch; a fresh Unity/player matrix
-could not be launched because the execution environment rejected Unity process
-approval. See [RUN_REPORT.md](RUN_REPORT.md) for exact baseline results and the
-required final commands.
+The final Unity `6000.3.10f1` matrix passed 249/249 EditMode and 33/33 macOS
+Metal PlayMode tests. Fresh players built with zero BuildReport errors/warnings
+for macOS Mono, Android ARM64 IL2CPP, WebGL, and iOS DeviceSDK. macOS GUI/Metal
+and WebGL browser runtime smokes reached two native loops with visible golden
+output and dynamic mixed-script text. Android packaging passed exact-library
+identity and 16 KiB zip alignment, but no Android device was attached. The iOS
+export linked the exact final isolated archive with signing disabled, no
+duplicate/package warnings, and no static archive embedded; no signing
+identity/device was available. See [RUN_REPORT.md](RUN_REPORT.md) for the exact
+results and non-blocking hardware boundaries.

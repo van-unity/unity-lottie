@@ -19,19 +19,23 @@ Unity-ignored `Plugins/sources~` and `Plugins/build~`.
 dirty existing worktrees. Clipper2's required ten-file source subset is tracked
 beside the scripts with `SHA256SUMS`; every build revalidates it.
 
-All ThorVG targets use clean archived source plus the tracked Unicode-text and
-Clipper2 merge-path patches. iOS and WebGL additionally apply weak allocator
-definitions for the final static link. WebGL builds a second isolated text
-dependency graph with prefixed FreeType symbols so Unity's own text exports
-cannot collide. Patch signature checks and Clipper2 byte comparisons are part
-of the scripts, not optional manual steps.
+All ThorVG targets use clean archived source plus the tracked Unicode-text,
+Clipper2 merge-path, and rectangle geometry-slot patches. iOS and WebGL
+additionally apply weak allocator definitions for the final static link.
+WebGL builds a second isolated text dependency graph with prefixed FreeType
+symbols. iOS rewrites every private FreeType, HarfBuzz, HarfBuzz Subset, and
+SheenBidi definition/reference into a package namespace before aggregation.
+Patch signature checks, symbol-closure checks, and Clipper2 byte comparisons
+are part of the scripts, not optional manual steps.
 
 ## Prerequisites
 
 - Git, Meson, Ninja, pkg-config, and Perl `shasum` (or a compatible
   `CLIPPER2_SHASUM`).
 - `patchelf` for Android SONAME/NEEDED normalization.
-- Xcode command-line tools for macOS; full `xcodebuild` for iOS.
+- Xcode command-line tools for macOS; full `xcodebuild` and `llvm-objcopy` for
+  iOS. The iOS script finds `llvm-objcopy` on PATH or in Unity's installed
+  Android/WebGL toolchain.
 - Android and WebGL modules for the exact Unity editor version in
   `ProjectSettings/ProjectVersion.txt`.
 
@@ -39,7 +43,8 @@ The default Unity root is
 `/Applications/Unity/Hub/Editor/<project-version>`. Override it with
 `UNITY_ROOT`. Tool overrides are `GIT`, `MESON`, `NINJA`, `PKG_CONFIG`,
 `XCRUN`, `XCODEBUILD`, `LIPO`, `OTOOL`, `INSTALL_NAME_TOOL`, `CODESIGN`,
-`LIBTOOL`, `PATCHELF`, and `CLIPPER2_SHASUM`.
+`LIBTOOL`, `PLUTIL`, `PATCHELF`, and `CLIPPER2_SHASUM`.
+Set `LLVM_OBJCOPY` when the iOS symbol-rewrite tool is elsewhere.
 
 Platform overrides:
 
@@ -82,8 +87,10 @@ Lottie slot generation/application/deletion for typed runtime bindings.
 The merge patch compiles the retained Clipper2 engine into ThorVG and implements
 Lottie merge modes 1–5 with ordered modifiers and bounded adaptive cubic
 flattening. The Unicode patch makes ThorVG's text selector iteration
-Unicode-scalar aware. Expression execution is intentionally absent from native
-runtime builds; editor Jint baking supplies ordinary keyframes/bindings.
+Unicode-scalar aware. The geometry patch gives rectangle position/size/radius
+slots their real owner, implements reset/copy semantics, and rejects ownerless
+targets. Expression execution is intentionally absent from native runtime
+builds; editor Jint baking supplies ordinary keyframes/bindings.
 
 ## Outputs
 
@@ -92,14 +99,19 @@ runtime builds; editor Jint baking supplies ordinary keyframes/bindings.
 | macOS | Six universal arm64/x86_64 dylibs in `Plugins/macOS/`, loader-path normalized and ad-hoc signed |
 | Android | Six stripped shared libraries in each of `arm64-v8a`, `armeabi-v7a`, and `x86_64`, with unversioned dependencies and 16 KiB alignment |
 | WebGL | Six wasm32 archives in `Plugins/WebGL/`; the enabled text aggregate prefixes its private FreeType symbols |
-| iOS | One XCFramework containing aggregate arm64 device and arm64/x86_64 simulator archives |
+| iOS | One XCFramework containing isolated aggregate arm64 device and arm64/x86_64 simulator archives |
 
 The six logical components are ThorVG, the Baby Cheese text ABI, FreeType,
 HarfBuzz, HarfBuzz Subset, and SheenBidi. On WebGL, the enabled text aggregate
 contains its dependency objects and prefixes FreeType only; HarfBuzz and
 SheenBidi retain their upstream C symbol names. The four standalone dependency
 archives are disabled and retained for build reproducibility. On iOS, all six
-components are folded into one aggregate per architecture.
+components are folded into one aggregate per architecture after all private
+text-dependency symbols are namespaced. The builder verifies zero surviving
+unprefixed dependency definitions/references, complete private closure, and the
+unchanged 20 + 9 public ABI. It also zeroes archive table-of-contents timestamps
+and canonicalizes the XCFramework plist; two clean final builds were
+byte-identical.
 
 ## Script checks and final artifact audit
 
@@ -107,6 +119,8 @@ The macOS script creates/validates universal inputs, rewrites loader paths,
 ad-hoc signs outputs, and runs:
 
 - the ThorVG Unicode rendering smoke;
+- a rectangle geometry-slot smoke proving apply/reset changes raster coverage
+  without an ownerless-slot crash;
 - merge modes 1–5 plus one-operand, ordering, transform, fill-rule, Trim,
   Repeater, nested-group, and stroke-boundary cases; and
 - a text-selector cluster smoke proving non-bijective Latin ligature, Arabic,
@@ -129,14 +143,15 @@ Primary hashes from that final build/audit:
 
 | Artifact | SHA-256 |
 |---|---|
+| geometry patch | `b59be6be97b8ff97f030e745e354217c0bdf82e6d23dceb02ee3e4cf0bd988d3` |
 | merge patch | `cca7a16cd1cb88c89de87586a8b7374f7c27dcb7cb01b2adb288890b89a48ff1` |
-| macOS ThorVG | `0576ae7d9ae5e1a427bcf2bf5a98af9b6e9d4e22c13a303c1450255ed81cbff3` |
-| Android arm64 text / ThorVG | `a51ec37a095722a40af9dd521d60891e73496c82e1b7725c701a4e187d2b6dd5` / `f3853ee8dfc38a4a46c1a3e85e167fabc8dcb71000c4f314ad1127ae39bd88ba` |
-| Android armv7 text / ThorVG | `60bf2b74229b84535a77c1b65d1f273fbefd8fd0bde9f37a3a5edf65d700aa51` / `6a2c2e5125c42df9885d392fe879fa9c21ace15778793ed3c4e28f63f6a303b8` |
-| Android x86_64 text / ThorVG | `faab81967ab3065c70a87b9f9c84021a41b8052171beffa006af3131a75f0a2d` / `e351dc5f2ba70b8472eaf6e54170ef0c8e9a1e2f3c739a78126dc38aad903a04` |
-| WebGL text / ThorVG | `75ca4e9a06a738c16460bb54dc154bc2175e5e027c2802e402114d8ae09533c0` / `ad7cfdac15cf5913758ef999811fb1e5b28baf150a04304e039dddd2804a3778` |
-| iOS device aggregate | `9e533bd98ab0a3296b9c329e4fda2265e16e8072a30bb330b944d11707b40ddb` |
-| iOS simulator aggregate | `ac578f1221ad3f85fad38e6e76bf688b38aafbd3d03f68b0e2a25882189a7f22` |
+| macOS ThorVG | `1a7c7e3050799724a64f27f0be64897e8403ef08c54c169ef5b47d9259fb6745` |
+| Android arm64 text / ThorVG | `a51ec37a095722a40af9dd521d60891e73496c82e1b7725c701a4e187d2b6dd5` / `a85b2080fa10b98b05b2a9a2d5fec1e759c48de586759181ee77bceeae1a2695` |
+| Android armv7 text / ThorVG | `60bf2b74229b84535a77c1b65d1f273fbefd8fd0bde9f37a3a5edf65d700aa51` / `06058cfad34d2fdbd13d65f54321174a56ce452639d1c70816217ca1986db464` |
+| Android x86_64 text / ThorVG | `faab81967ab3065c70a87b9f9c84021a41b8052171beffa006af3131a75f0a2d` / `03b0744d859b378385f29908bb463508981420045f92d137c20f1484341a73a6` |
+| WebGL text / ThorVG | `75ca4e9a06a738c16460bb54dc154bc2175e5e027c2802e402114d8ae09533c0` / `903527700e5ce95fd266bac94d252f03524f58824f67f2491cace59dcaab45a8` |
+| iOS device aggregate | `4d37d345dc3de12fa475ea6c67ea5a6e4b4d6e9290974b9f1bc927d79feb9d99` |
+| iOS simulator aggregate | `80c8ff4eaea5a0bf8a1d95e5fe94b5e00c290b8a8ea2fa00a6cce39a5361bb02` |
 
 See [../../NATIVE_INTEGRATION.md](../../NATIVE_INTEGRATION.md) for importer,
 ABI, lifetime, fallback, and final-link details.

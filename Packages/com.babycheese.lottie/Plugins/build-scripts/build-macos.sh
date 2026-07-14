@@ -158,6 +158,19 @@ readonly THORVG_UNICODE_SMOKE="$PLATFORM_BUILD_ROOT/thorvg-unicode-text-smoke"
   -o "$THORVG_UNICODE_SMOKE"
 "$THORVG_UNICODE_SMOKE"
 
+readonly THORVG_GEOMETRY_SLOTS_SMOKE="$PLATFORM_BUILD_ROOT/thorvg-geometry-slots-smoke"
+"$CLANGXX_BIN" \
+  -std=c++17 \
+  -arch "$(uname -m)" \
+  -isysroot "$SDK_PATH" \
+  "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
+  -I "$THORVG_BUILD_SOURCE/src/bindings/capi" \
+  "$SCRIPT_DIR/smoke~/thorvg_geometry_slots_smoke.cpp" \
+  "$OUTPUT_ROOT/libthorvg.dylib" \
+  -Wl,-rpath,"$OUTPUT_ROOT" \
+  -o "$THORVG_GEOMETRY_SLOTS_SMOKE"
+"$THORVG_GEOMETRY_SLOTS_SMOKE"
+
 readonly THORVG_MERGE_PATHS_SMOKE="$PLATFORM_BUILD_ROOT/thorvg-merge-paths-smoke"
 "$CLANGXX_BIN" \
   -std=c++17 \

@@ -1,0 +1,52 @@
+diff --git a/src/loaders/lottie/tvgLottieModel.h b/src/loaders/lottie/tvgLottieModel.h
+index efbead8..cd92a38 100644
+--- a/src/loaders/lottie/tvgLottieModel.h
++++ b/src/loaders/lottie/tvgLottieModel.h
+@@ -641,4 +641,23 @@ struct LottieRect : LottieShape
+ {
+     LottieRect() : LottieShape(LottieObject::Rect) {}
+-
++
++    LottieProperty* override(LottieProperty* prop, bool release) override
++    {
++        LottieProperty* backup = nullptr;
++        if (position.sid == prop->sid) {
++            if (release) position.release();
++            else backup = new LottieVector(position);
++            position.copy(*static_cast<LottieVector*>(prop), false);
++        } else if (size.sid == prop->sid) {
++            if (release) size.release();
++            else backup = new LottieScalar(size);
++            size.copy(*static_cast<LottieScalar*>(prop), false);
++        } else if (radius.sid == prop->sid) {
++            if (release) radius.release();
++            else backup = new LottieFloat(radius);
++            radius.copy(*static_cast<LottieFloat*>(prop), false);
++        }
++        return backup;
++    }
++
+     LottieProperty* property(uint16_t ix) override
+diff --git a/src/loaders/lottie/tvgLottieParser.cpp b/src/loaders/lottie/tvgLottieParser.cpp
+index ee2728b..6450fc0 100644
+--- a/src/loaders/lottie/tvgLottieParser.cpp
++++ b/src/loaders/lottie/tvgLottieParser.cpp
+@@ -483,4 +483,6 @@ void LottieParser::registerSlot(LottieObject* obj, const char* sid, LottieProper
+ {
+-    auto val = djb2Encode(sid);
+-
++    if (!obj || !sid) return;
++
++    auto val = djb2Encode(sid);
++
+     //append object if the slot already exists.
+@@ -550,6 +552,6 @@ LottieRect* LottieParser::parseRect()
+     while (auto key = nextObjectKey()) {
+         if (parseCommon(rect, key)) continue;
+-        else if (KEY_AS("s")) parseProperty(rect->size);
+-        else if (KEY_AS("p")) parseProperty(rect->position);
+-        else if (KEY_AS("r")) parseProperty(rect->radius);
++        else if (KEY_AS("s")) parseProperty(rect->size, rect);
++        else if (KEY_AS("p")) parseProperty(rect->position, rect);
++        else if (KEY_AS("r")) parseProperty(rect->radius, rect);
+         else if (parseDirection(rect, key)) continue;

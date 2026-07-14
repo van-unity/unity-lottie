@@ -29,6 +29,7 @@ readonly THORVG_SOURCE="$SOURCES_ROOT/thorvg"
 readonly THORVG_STATIC_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-static-weak-allocators.patch"
 readonly THORVG_UNICODE_TEXT_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-lottie-unicode-text.patch"
 readonly THORVG_MERGE_PATHS_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-lottie-merge-paths.patch"
+readonly THORVG_GEOMETRY_SLOTS_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-lottie-geometry-slots.patch"
 
 readonly CLIPPER2_VERSION="2.0.1"
 readonly CLIPPER2_REF="Clipper2_2.0.1"
@@ -311,6 +312,19 @@ verify_thorvg_merge_paths_patch() {
     die "ThorVG merge-path patch did not compile the pinned Clipper2 engine"
 }
 
+verify_thorvg_geometry_slots_patch() {
+  local destination="$1"
+  local model="$destination/src/loaders/lottie/tvgLottieModel.h"
+  local parser="$destination/src/loaders/lottie/tvgLottieParser.cpp"
+
+  grep -qF 'else if (size.sid == prop->sid)' "$model" ||
+    die "ThorVG geometry-slot patch did not install rectangle slot ownership"
+  grep -qF 'if (!obj || !sid) return;' "$parser" ||
+    die "ThorVG geometry-slot patch did not reject ownerless slot targets"
+  grep -qF 'parseProperty(rect->size, rect);' "$parser" ||
+    die "ThorVG geometry-slot patch did not register rectangle size slots"
+}
+
 prepare_thorvg_source() {
   local destination="$1"
 
@@ -318,10 +332,12 @@ prepare_thorvg_source() {
   install_clipper2_into_thorvg "$destination"
   apply_thorvg_patch "$destination" "$THORVG_UNICODE_TEXT_PATCH"
   apply_thorvg_patch "$destination" "$THORVG_MERGE_PATHS_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_GEOMETRY_SLOTS_PATCH"
   verify_thorvg_unicode_text_patch "$destination"
   verify_thorvg_merge_paths_patch "$destination"
+  verify_thorvg_geometry_slots_patch "$destination"
   THORVG_BUILD_SOURCE="$destination"
-  log "Prepared ThorVG source with Unicode text and Clipper2-backed Lottie merge paths"
+  log "Prepared ThorVG source with Unicode text, geometry slots, and Clipper2-backed Lottie merge paths"
 }
 
 prepare_static_thorvg_source() {
@@ -332,9 +348,11 @@ prepare_static_thorvg_source() {
   install_clipper2_into_thorvg "$destination"
   apply_thorvg_patch "$destination" "$THORVG_UNICODE_TEXT_PATCH"
   apply_thorvg_patch "$destination" "$THORVG_MERGE_PATHS_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_GEOMETRY_SLOTS_PATCH"
   apply_thorvg_patch "$destination" "$THORVG_STATIC_PATCH"
   verify_thorvg_unicode_text_patch "$destination"
   verify_thorvg_merge_paths_patch "$destination"
+  verify_thorvg_geometry_slots_patch "$destination"
   weak_allocator_count="$(grep -cF '__attribute__((weak))' "$destination/src/renderer/tvgInitializer.cpp" || true)"
   [[ "$weak_allocator_count" == 4 ]] || die "ThorVG static-link allocator patch verification failed"
 

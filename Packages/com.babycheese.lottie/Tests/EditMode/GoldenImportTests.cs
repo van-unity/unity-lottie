@@ -63,8 +63,19 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(asset.TextPlan.HasText, Is.False);
             Assert.That(asset.BakedIr.Length, Is.GreaterThan(64));
             Assert.That(asset.LayerRoutes.Length, Is.EqualTo(6));
-            for (var layerIndex = 0; layerIndex < asset.LayerRoutes.Length; layerIndex++)
+            Assert.That(asset.LayerRoutes[0].RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(asset.LayerRoutes[0].Features, Is.EqualTo(LottieFeature.TrackMattes));
+            Assert.That(asset.LayerRoutes[1].RenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(asset.LayerRoutes[1].Features, Is.EqualTo(LottieFeature.TrackMattes));
+            Assert.That(asset.LayerRoutes[2].RenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(asset.LayerRoutes[2].Features, Is.EqualTo(LottieFeature.None));
+            for (var layerIndex = 3; layerIndex < asset.LayerRoutes.Length; layerIndex++)
+            {
                 Assert.That(asset.LayerRoutes[layerIndex].RenderPath, Is.EqualTo(RenderPath.Native));
+                Assert.That(
+                    asset.LayerRoutes[layerIndex].Features,
+                    Is.EqualTo(LottieFeature.IntegerFrameBakedAnimation));
+            }
             StringAssert.Contains("156 shape items", asset.FeatureReport);
             StringAssert.Contains("track mattes", asset.FeatureReport);
             StringAssert.Contains(

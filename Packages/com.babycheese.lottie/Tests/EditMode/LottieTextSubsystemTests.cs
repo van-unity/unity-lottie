@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using BabyCheese.Lottie.Editor;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -547,7 +548,7 @@ namespace BabyCheese.Lottie.Tests
         public void UnavailableNativeTextAbiDoesNotMaskMalformedTextSource()
         {
             JObject root = BuildTextFixture("Hello");
-            root["layers"]?[0]?["t"]?["d"]?["k"]?.Remove();
+            ((JObject)root["layers"]?[0]?["t"]?["d"])?.Remove("k");
 
             LottieTextBakeResult bake = LottieTextPlanBaker.Bake(
                 "malformed-unavailable-text",
@@ -957,6 +958,7 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(bake.Plan.IsComplete, Is.True, Join(bake.Plan.Diagnostics));
             Assert.That(bake.RequiresDedicatedRuntimeText, Is.False, Join(bake.Plan.Diagnostics));
 
+            LogAssert.Expect(LogType.Log, new Regex("^Lottie import 'Assets/TestLottie/"));
             LottieAsset golden = GoldenTestAsset.LoadValid(out _);
             var asset = ScriptableObject.CreateInstance<LottieAsset>();
             var renderObject = new GameObject("Static Complex Text ThorVG Test");

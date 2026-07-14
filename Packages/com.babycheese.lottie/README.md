@@ -146,7 +146,10 @@ ThorVG 1.0.7 rasterizes the prepared animation into a persistent RGBA32 buffer
 shown on a world-space quad. The checked-in ThorVG patch adds Lottie merge-path
 parsing and Clipper2-backed Boolean modes 1–5, including transforms, fill rules,
 adaptive cubic flattening, Trim/Repeater ordering, and nested-group modifier
-scope. Another patch makes ThorVG text iteration Unicode-scalar aware.
+scope. A second patch makes ThorVG text iteration Unicode-scalar aware. A third
+patch gives rectangle position/size/radius slots their real geometry owner and
+rejects unsupported ownerless slots, preventing a native apply-time crash while
+preserving transactional reset/copy behavior.
 
 Native artifacts are checked in for:
 
@@ -156,6 +159,9 @@ Native artifacts are checked in for:
 - iOS arm64 device plus arm64/x86_64 simulator.
 
 The native text ABI combines HarfBuzz, FreeType, HarfBuzz Subset, and SheenBidi.
+WebGL isolates its private FreeType graph, while the iOS aggregate namespaces
+all private FreeType, HarfBuzz, HarfBuzz Subset, and SheenBidi symbols so Unity's
+built-in text engine cannot satisfy package-internal calls across versions.
 See [NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md) for exact pins, artifacts,
 hashes, link behavior, and reproducible build commands.
 
@@ -220,9 +226,10 @@ switches, backend changes, and text reloads dispose and reacquire shared/native
 state deterministically.
 
 The package shader is `BabyCheese/Lottie/Unlit`; its lit keyword variant is
-provided through `LottieLit`. Compatible material overrides are cloned so the
-user asset is never mutated. An incompatible material logs once and falls back
-to the package material.
+provided through `LottieLit`. The shader compiles URP's Forward+ cluster-light
+variant so main-light attenuation remains valid in the clustered loop.
+Compatible material overrides are cloned so the user asset is never mutated.
+An incompatible material logs once and falls back to the package material.
 
 Vector-edge antialiasing uses the URP target's MSAA resolve. This repository's
 mobile and PC URP assets and quality tiers use 4x MSAA. A consuming project
@@ -259,17 +266,24 @@ The `World-Space Playback` sample can be imported through Package Manager.
 
 ## Verification status
 
-The last successful Unity `6000.3.10f1` baseline ran 180/180 EditMode and 26/26
-PlayMode tests, including native/managed non-empty output, two-loop golden
-playback, zero steady-state managed allocation, and 25 managed instances. A
-focused MSAA/lit renderer run passed 2/2. Subsequent final patches compile with
-warnings as errors in isolated Unity-generated projects, and focused expression
-and container harnesses pass, but this environment's approval quota prevented a
-fresh Unity process from launching after those patches. Consequently the final
-tree is not represented as a fresh all-suite Unity certification.
+The final Unity `6000.3.10f1` macOS Metal certification passed 249/249 EditMode
+and 33/33 PlayMode tests with zero failures, skips, or inconclusive results and
+no package compiler/shader diagnostics. Coverage includes clean golden import,
+native and forced-managed two-loop visible playback, zero steady-state managed
+allocation, 25 managed instances, geometry/color bindings, native lifecycle,
+straight-alpha, lit/Forward+/MSAA, merge modes, and semantic parity snapshots.
 
-See [RUN_REPORT.md](RUN_REPORT.md) for the exact evidence and blocker, and
-[CHANGELOG.md](CHANGELOG.md) for the delivered feature list.
+All four native scripts rebuilt their final artifacts from clean pins. Fresh
+Unity players built with zero BuildReport errors/warnings for macOS Mono,
+Android ARM64 IL2CPP, WebGL, and iOS DeviceSDK. The macOS GUI/Metal and WebGL
+browser players completed the native two-loop/dynamic-text smoke. Android's APK
+passed 16 KiB zip alignment and exact packaged-library identity; no Android
+device was attached. The iOS export completed a signing-disabled device link
+with the exact isolated archive, zero duplicate/package warnings, and no static
+archive embedded in the app; no signing identity/device was available.
+
+See [RUN_REPORT.md](RUN_REPORT.md) for exact evidence and hardware boundaries,
+and [CHANGELOG.md](CHANGELOG.md) for the delivered feature list.
 
 ## License and provenance
 
