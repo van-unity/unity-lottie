@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
@@ -7,6 +8,7 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace BabyCheese.Lottie.Tests
 {
@@ -168,6 +170,245 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void NativeRenderScalePersistsWithoutChangingLogicalDimensionsOrFrameRate()
+        {
+            const string assetPath = "Assets/__BabyCheeseLottieNativeRenderScaleProbe.json";
+            const double sourceFrameRate = 29.9700012207031d;
+            const string json =
+                "{\"v\":\"5.12.1\",\"fr\":29.9700012207031,\"ip\":0,\"op\":2," +
+                "\"w\":101,\"h\":51,\"layers\":[{\"ty\":4,\"ind\":1,\"ip\":0,\"op\":2," +
+                "\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]},\"p\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]},\"r\":{\"a\":0,\"k\":0}," +
+                "\"o\":{\"a\":0,\"k\":100}},\"shapes\":[{" +
+                "\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[50.5,25.5]}," +
+                "\"s\":{\"a\":0,\"k\":[40,20]},\"r\":{\"a\":0,\"k\":0}},{" +
+                "\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}]}]}";
+            try
+            {
+                File.WriteAllText(assetPath, json, Encoding.UTF8);
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+                var imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(imported, Is.Not.Null);
+                Assert.That(imported.IsValid, Is.True, imported.ImportDiagnostic);
+                Assert.That(imported.NativeRenderScale, Is.EqualTo(1f));
+                Assert.That(imported.RequestedNativeTextureSize, Is.EqualTo(new Vector2Int(101, 51)));
+                AssertLogicalMetadata(imported, sourceFrameRate);
+
+                var importer = AssetImporter.GetAtPath(assetPath) as LottieImporter;
+                Assert.That(importer, Is.Not.Null);
+                var serialized = new SerializedObject(importer);
+                SerializedProperty scale = serialized.FindProperty("nativeRenderScale");
+                Assert.That(scale, Is.Not.Null);
+                Assert.That(scale.floatValue, Is.EqualTo(1f));
+                scale.floatValue = 0.5f;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                importer.SaveAndReimport();
+
+                imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(imported, Is.Not.Null);
+                Assert.That(imported.IsValid, Is.True, imported.ImportDiagnostic);
+                Assert.That(imported.NativeRenderScale, Is.EqualTo(0.5f));
+                Assert.That(imported.RequestedNativeTextureSize, Is.EqualTo(new Vector2Int(50, 25)));
+                AssertLogicalMetadata(imported, sourceFrameRate);
+
+                importer = AssetImporter.GetAtPath(assetPath) as LottieImporter;
+                Assert.That(importer, Is.Not.Null);
+                serialized = new SerializedObject(importer);
+                scale = serialized.FindProperty("nativeRenderScale");
+                Assert.That(scale, Is.Not.Null);
+                Assert.That(scale.floatValue, Is.EqualTo(0.5f));
+            }
+            finally
+            {
+                if (File.Exists(assetPath))
+                {
+                    AssetDatabase.ClearImporterOverride(assetPath);
+                    AssetDatabase.DeleteAsset(assetPath);
+                }
+            }
+        }
+
+        private static void AssertLogicalMetadata(LottieAsset imported, double sourceFrameRate)
+        {
+            Assert.That(imported.Width, Is.EqualTo(101));
+            Assert.That(imported.Height, Is.EqualTo(51));
+            Assert.That(imported.FrameRate, Is.EqualTo((float)sourceFrameRate));
+            JObject root = JObject.Parse(Encoding.UTF8.GetString(imported.SourceJsonUtf8));
+            Assert.That(root.Value<int>("w"), Is.EqualTo(101));
+            Assert.That(root.Value<int>("h"), Is.EqualTo(51));
+            Assert.That(root.Value<double>("fr"), Is.EqualTo(sourceFrameRate));
+        }
+
+        [Test]
+        public void RequestedNativeTextureSizeKeepsExtremePositiveDimensions()
+        {
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            try
+            {
+                var serialized = new SerializedObject(asset);
+                serialized.FindProperty("width").intValue = int.MaxValue;
+                serialized.FindProperty("height").intValue = int.MaxValue - 1;
+                SerializedProperty scale = serialized.FindProperty("nativeRenderScale");
+                scale.floatValue = 1f;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+
+                Assert.That(
+                    asset.RequestedNativeTextureSize,
+                    Is.EqualTo(new Vector2Int(int.MaxValue, int.MaxValue - 1)));
+
+                scale.floatValue = 0.5f;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                Assert.That(
+                    asset.RequestedNativeTextureSize,
+                    Is.EqualTo(new Vector2Int(1073741823, 1073741823)));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(asset);
+            }
+        }
+
+        [TestCase(200, 0.01f, 2)]
+        [TestCase(100, 0.7f, 70)]
+        [TestCase(500, 0.9f, 450)]
+        public void RequestedNativeTextureSizeUsesInspectorDecimalScale(
+            int logicalDimension,
+            float scaleValue,
+            int expectedDimension)
+        {
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            try
+            {
+                var serialized = new SerializedObject(asset);
+                serialized.FindProperty("width").intValue = logicalDimension;
+                serialized.FindProperty("height").intValue = logicalDimension;
+                serialized.FindProperty("nativeRenderScale").floatValue = scaleValue;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+
+                Assert.That(
+                    asset.RequestedNativeTextureSize,
+                    Is.EqualTo(new Vector2Int(expectedDimension, expectedDimension)));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(asset);
+            }
+        }
+
+        [Test]
+        public void NativeRenderScaleRejectsNonFiniteAndOutOfRangeImporterValues()
+        {
+            const string assetPath = "Assets/__BabyCheeseLottieInvalidNativeRenderScale.json";
+            var invalidScales = new[]
+            {
+                float.NaN,
+                float.PositiveInfinity,
+                0.009f,
+                1.001f
+            };
+            try
+            {
+                File.WriteAllText(
+                    assetPath,
+                    ValidAnimationJson("Invalid Native Render Scale"),
+                    Encoding.UTF8);
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+                for (var index = 0; index < invalidScales.Length; index++)
+                {
+                    var importer = AssetImporter.GetAtPath(assetPath) as LottieImporter;
+                    Assert.That(importer, Is.Not.Null);
+                    var serialized = new SerializedObject(importer);
+                    SerializedProperty scale = serialized.FindProperty("nativeRenderScale");
+                    Assert.That(scale, Is.Not.Null);
+                    scale.floatValue = invalidScales[index];
+                    serialized.ApplyModifiedPropertiesWithoutUndo();
+                    float storedScale = scale.floatValue;
+                    Assert.That(LottieAsset.IsNativeRenderScaleValid(storedScale), Is.False);
+
+                    string diagnostic =
+                        "Native Render Scale must be finite and in the inclusive range 0.01 to 1; " +
+                        $"received {storedScale.ToString("R", CultureInfo.InvariantCulture)}.";
+                    LogAssert.Expect(LogType.Error, diagnostic);
+                    importer.SaveAndReimport();
+
+                    LottieAsset imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                    Assert.That(imported, Is.Not.Null);
+                    Assert.That(imported.IsValid, Is.False);
+                    Assert.That(imported.ImportDiagnostic, Is.EqualTo(diagnostic));
+                }
+            }
+            finally
+            {
+                if (File.Exists(assetPath))
+                {
+                    AssetDatabase.ClearImporterOverride(assetPath);
+                    AssetDatabase.DeleteAsset(assetPath);
+                }
+            }
+        }
+
+        [Test]
+        public void NativeRenderScalePropagatesToEveryDotLottieAnimationSubasset()
+        {
+            const string assetPath = "Assets/__BabyCheeseLottieMultiAnimationScale.lottie";
+            const string manifest =
+                "{\"version\":\"1\",\"activeAnimationId\":\"two\",\"animations\":[" +
+                "{\"id\":\"one\"},{\"id\":\"two\"}]}";
+            try
+            {
+                File.WriteAllBytes(
+                    assetPath,
+                    CreateZip(
+                        manifest,
+                        "animations/one.json", ValidAnimationJson("One"),
+                        "animations/two.json", ValidAnimationJson("Two")));
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+                var importer = AssetImporter.GetAtPath(assetPath) as LottieImporter;
+                Assert.That(importer, Is.Not.Null);
+                var serialized = new SerializedObject(importer);
+                SerializedProperty scale = serialized.FindProperty("nativeRenderScale");
+                Assert.That(scale, Is.Not.Null);
+                scale.floatValue = 0.5f;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                importer.SaveAndReimport();
+
+                var animationCount = 0;
+                UnityEngine.Object[] importedObjects = AssetDatabase.LoadAllAssetsAtPath(assetPath);
+                for (var index = 0; index < importedObjects.Length; index++)
+                {
+                    if (importedObjects[index] is not LottieAsset animation)
+                        continue;
+                    animationCount++;
+                    Assert.That(animation.IsValid, Is.True, animation.ImportDiagnostic);
+                    Assert.That(animation.NativeRenderScale, Is.EqualTo(0.5f), animation.AnimationId);
+                    Assert.That(
+                        animation.RequestedNativeTextureSize,
+                        Is.EqualTo(new Vector2Int(32, 32)),
+                        animation.AnimationId);
+                }
+                Assert.That(animationCount, Is.EqualTo(2));
+            }
+            finally
+            {
+                if (File.Exists(assetPath))
+                {
+                    AssetDatabase.ClearImporterOverride(assetPath);
+                    AssetDatabase.DeleteAsset(assetPath);
+                }
+            }
+        }
+
+        [Test]
         public void TgsContainerChecksMagicAndDecodesGzip()
         {
             byte[] json = Encoding.UTF8.GetBytes(ValidAnimationJson("TGS"));
@@ -210,6 +451,38 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(content.Animations.Count, Is.EqualTo(2));
             Assert.That(content.Animations[0].Id, Is.EqualTo("one"));
             Assert.That(content.Animations[1].Id, Is.EqualTo("two"));
+        }
+
+        [Test]
+        public void DotLottieV1PointZeroUsesV1Directory()
+        {
+            string manifest =
+                "{\"version\":\"1.0\",\"animations\":[{\"id\":\"fire\"}]}";
+            byte[] archive = CreateZip(
+                manifest,
+                "animations/fire.json", ValidAnimationJson("Fire"));
+
+            LottieContainerContent content = LottieContainer.Read(".lottie", archive);
+
+            Assert.That(content.Animations.Count, Is.EqualTo(1));
+            Assert.That(content.Animations[0].Id, Is.EqualTo("fire"));
+        }
+
+        [TestCase("1.1")]
+        [TestCase("2.0")]
+        [TestCase("3")]
+        public void DotLottieRejectsUnsupportedManifestVersion(string version)
+        {
+            string manifest =
+                $"{{\"version\":\"{version}\",\"animations\":[{{\"id\":\"one\"}}]}}";
+            byte[] archive = CreateZip(
+                manifest,
+                "animations/one.json", ValidAnimationJson("One"));
+
+            FormatException error = Assert.Throws<FormatException>(() =>
+                LottieContainer.Read(".lottie", archive));
+
+            StringAssert.Contains($"version '{version}' is unsupported", error.Message);
         }
 
         [Test]

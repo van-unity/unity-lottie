@@ -213,6 +213,9 @@ namespace BabyCheese.Lottie.Tests
 
         internal static string FindOrCreatePath()
         {
+            if (File.Exists(RepositoryFixturePath))
+                return RepositoryFixturePath;
+
             for (var rootIndex = 0; rootIndex < SearchRoots.Length; rootIndex++)
             {
                 string root = SearchRoots[rootIndex];

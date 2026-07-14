@@ -1,0 +1,40 @@
+diff --git a/src/renderer/cpu_engine/tvgSwRasterTexmap.h b/src/renderer/cpu_engine/tvgSwRasterTexmap.h
+--- a/src/renderer/cpu_engine/tvgSwRasterTexmap.h
++++ b/src/renderer/cpu_engine/tvgSwRasterTexmap.h
+@@ -34,9 +34,9 @@ struct Polygon
+ };
+ 
+-//Careful! Shared resource, No support threading
++//Keep texture-mapping state isolated when external schedulers draw canvases concurrently.
+-static float dudx, dvdx;
+-static float dxdya, dxdyb, dudya, dvdya;
+-static float xa, xb, ua, va;
++static thread_local float dudx, dvdx;
++static thread_local float dxdya, dxdyb, dudya, dvdya;
++static thread_local float xa, xb, ua, va;
+ 
+ 
+ static inline int32_t _modf(float v)
+diff --git a/src/renderer/cpu_engine/tvgSwRenderer.cpp b/src/renderer/cpu_engine/tvgSwRenderer.cpp
+--- a/src/renderer/cpu_engine/tvgSwRenderer.cpp
++++ b/src/renderer/cpu_engine/tvgSwRenderer.cpp
+@@ -249,6 +249,8 @@ SwRenderer::~SwRenderer()
+     clearCompositors();
+ 
+     delete(surface);
++    delete(mpool);
++    mpool = nullptr;
+ 
+     _rendererMtx.lock();
+     --_rendererCnt;
+@@ -914,7 +916,9 @@ SwRenderer::SwRenderer(uint32_t threads, EngineOption op)
+     ++_rendererCnt;
+     _rendererMtx.unlock();
+ 
+-    mpool = mpoolReq();
++    //External schedulers may drive separate canvases concurrently, so scratch
++    //lanes cannot be shared according to the thread that created the canvases.
++    mpool = new SwMpool(threads);
+ 
+     auto byDefault = (op == EngineOption::Default);
+     dirtyRegion.support = (byDefault || (op & EngineOption::SmartRender));

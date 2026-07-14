@@ -187,6 +187,11 @@ namespace BabyCheese.Lottie
             }
         }
         public RenderPath ActiveRenderPath => backend is ThorVGBackend ? RenderPath.Native : RenderPath.Mesh;
+        /// <summary>
+        /// Returns the native output texture after completing work currently pending on this
+        /// renderer. A previously cached texture is CPU-readable only after LateUpdate (or while
+        /// playback is paused); normal GPU rendering remains synchronized by LateUpdate.
+        /// </summary>
         public Texture OutputTexture => (backend as ThorVGBackend)?.OutputTexture;
         public int VertexCount => meshFilter != null && meshFilter.sharedMesh != null
             ? meshFilter.sharedMesh.vertexCount
@@ -242,11 +247,23 @@ namespace BabyCheese.Lottie
             if (!Application.isPlaying || !playing || asset == null || backend == null)
                 return;
 
-            Advance(Time.deltaTime * speed);
+            var native = backend as ThorVGBackend;
+            native?.BeginDeferredEvaluation();
+            try
+            {
+                Advance(Time.deltaTime * speed);
+            }
+            finally
+            {
+                native?.EndDeferredEvaluation();
+            }
         }
 
         private void LateUpdate()
         {
+            if (backend is ThorVGBackend native)
+                native.CompletePendingEvaluation();
+
             if (!billboard)
                 return;
 

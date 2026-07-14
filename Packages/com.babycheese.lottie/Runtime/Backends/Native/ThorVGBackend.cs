@@ -2,6 +2,8 @@ using System;
 using System.Text;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
+using Unity.Jobs;
+using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
@@ -13,31 +15,61 @@ namespace BabyCheese.Lottie
         private const float PixelsPerUnit = 100f;
         private const int DefaultEngineOption = 1;
         private const int Abgr8888Straight = 2;
-        private const int MaxRenderPixels = 4 * 1024 * 1024;
 
         private static readonly int MainTextureId = Shader.PropertyToID("_MainTex");
         private static readonly int UseTextureId = Shader.PropertyToID("_UseTexture");
+        private static readonly ProfilerMarker EvaluateMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.ThorVG.Evaluate");
+        private static readonly ProfilerMarker TargetMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.ThorVG.Target");
+        private static readonly ProfilerMarker SetFrameMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.ThorVG.SetFrame");
+        private static readonly ProfilerMarker UpdateMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.ThorVG.Update");
+        private static readonly ProfilerMarker DrawMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.ThorVG.Draw");
+        private static readonly ProfilerMarker SyncMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.ThorVG.Sync");
+        private static readonly ProfilerMarker WaitMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.ThorVG.Wait");
+        private static readonly ProfilerMarker UploadMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.ThorVG.TextureApply");
 
         private readonly MaterialPropertyBlock materialProperties = new MaterialPropertyBlock();
 
         private MeshFilter meshFilter;
         private MeshRenderer meshRenderer;
-        private NativeArray<uint> pixels;
         private Texture2D texture;
         private Mesh quad;
+        private NativeArray<int> evaluationResults;
+        private JobHandle pendingEvaluation;
         private IntPtr canvas;
         private IntPtr animation;
+        private IntPtr textureDataPointer;
         private bool engineInitialized;
+        private bool deferEvaluation;
+        private bool evaluationPending;
+        private bool hasRenderedFrame;
+        private int renderWidth;
+        private int renderHeight;
         private float totalFrames;
         private float durationSeconds;
         private float displayedFrame = -1f;
+        private float pendingFrame;
         // ThorVG deletion resets shared targets, so delete only at defaults and retain at most
         // the current slot plus one non-current slot owned for rollback or deferred cleanup.
         private uint appliedSlotId;
         private uint retainedSlotId;
         private LottieRuntimeText runtimeText;
 
-        internal Texture2D OutputTexture => texture;
+        internal Texture2D OutputTexture
+        {
+            get
+            {
+                CompletePendingEvaluation();
+                return texture;
+            }
+        }
 
         public bool Supports(LottieAsset candidate, RenderPath path)
         {
@@ -72,6 +104,14 @@ namespace BabyCheese.Lottie
             catch (InvalidOperationException exception)
             {
                 failure = exception.Message;
+            }
+            catch (UnityException exception)
+            {
+                failure = $"Unity could not create the ThorVG render target ({exception.Message})";
+            }
+            catch (OutOfMemoryException exception)
+            {
+                failure = $"there was not enough memory for the ThorVG render target ({exception.Message})";
             }
             finally
             {
@@ -108,45 +148,46 @@ namespace BabyCheese.Lottie
                     "the assigned material does not expose the _MainTex and _UseTexture properties required by the native texture path");
             }
 
-            const uint workerThreads = 0;
-            Require(ThorVGNative.EngineInit(workerThreads), "engine initialization");
+            // ThorVG's internal workers regressed this workload on Android. Independent
+            // canvases are scheduled through Unity's existing worker pool instead.
+            Require(ThorVGNative.EngineInit(0), "engine initialization");
             engineInitialized = true;
 
+            Vector2Int requestedTextureSize = candidate.RequestedNativeTextureSize;
+            renderWidth = requestedTextureSize.x;
+            renderHeight = requestedTextureSize.y;
             var maximumTextureSize = Mathf.Max(1, SystemInfo.maxTextureSize);
-            var pixelBudgetScale = Mathf.Sqrt(MaxRenderPixels / (float)((double)candidate.Width * candidate.Height));
-            var renderScale = Mathf.Min(
-                1f,
-                maximumTextureSize / (float)candidate.Width,
-                maximumTextureSize / (float)candidate.Height,
-                pixelBudgetScale);
-            var renderWidth = Mathf.Max(1, Mathf.FloorToInt(candidate.Width * renderScale));
-            var renderHeight = Mathf.Max(1, Mathf.FloorToInt(candidate.Height * renderScale));
+            if (renderWidth > maximumTextureSize || renderHeight > maximumTextureSize)
+            {
+                throw new InvalidOperationException(
+                    $"asset '{candidate.name}' requests a {renderWidth}x{renderHeight} ThorVG texture, " +
+                    $"which exceeds this device's {maximumTextureSize}-pixel texture limit. " +
+                    "Lower Native Render Scale in the asset importer and reimport it");
+            }
             var pixelCount = (long)renderWidth * renderHeight;
             if (pixelCount > int.MaxValue)
-                throw new InvalidOperationException("ThorVG render target dimensions exceed Unity's native-array limit.");
-            if (renderWidth != candidate.Width || renderHeight != candidate.Height)
             {
-                Debug.LogWarning(
-                    $"Lottie asset '{candidate.name}' native render target was downscaled from " +
-                    $"{candidate.Width}x{candidate.Height} to {renderWidth}x{renderHeight} " +
-                    $"to stay within the {MaxRenderPixels:N0}-pixel safety budget and this device's texture limit.",
-                    renderer);
+                throw new InvalidOperationException(
+                    $"asset '{candidate.name}' requests a {renderWidth}x{renderHeight} ThorVG texture, " +
+                    "which exceeds Unity's texture-buffer element limit. " +
+                    "Lower Native Render Scale in the asset importer and reimport it");
             }
 
-            pixels = new NativeArray<uint>((int)pixelCount, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            texture = new Texture2D(renderWidth, renderHeight, TextureFormat.RGBA32, false, false)
+            {
+                name = $"{candidate.name} (ThorVG)",
+                hideFlags = HideFlags.DontSave,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+            evaluationResults = new NativeArray<int>(
+                4,
+                Allocator.Persistent,
+                NativeArrayOptions.UninitializedMemory);
             canvas = ThorVGNative.SoftwareCanvasCreate(DefaultEngineOption);
             if (canvas == IntPtr.Zero)
                 throw new InvalidOperationException("ThorVG could not create a software canvas.");
-
-            Require(
-                ThorVGNative.SoftwareCanvasSetTarget(
-                    canvas,
-                    (uint*)NativeArrayUnsafeUtility.GetUnsafePtr(pixels),
-                    (uint)renderWidth,
-                    (uint)renderWidth,
-                    (uint)renderHeight,
-                    Abgr8888Straight),
-                "software target setup");
+            BindTextureTarget();
 
             animation = ThorVGNative.AnimationCreate();
             if (animation == IntPtr.Zero)
@@ -205,13 +246,6 @@ namespace BabyCheese.Lottie
             if (totalFrames <= 0f || durationSeconds <= 0f)
                 throw new InvalidOperationException("ThorVG loaded the source but reported no animation frames.");
 
-            texture = new Texture2D(renderWidth, renderHeight, TextureFormat.RGBA32, false, false)
-            {
-                name = $"{candidate.name} (ThorVG)",
-                hideFlags = HideFlags.DontSave,
-                filterMode = FilterMode.Bilinear,
-                wrapMode = TextureWrapMode.Clamp
-            };
             quad = CreateQuad(candidate);
             meshFilter.sharedMesh = quad;
 
@@ -221,6 +255,7 @@ namespace BabyCheese.Lottie
             meshRenderer.SetPropertyBlock(materialProperties);
 
             displayedFrame = -1f;
+            hasRenderedFrame = false;
             if (!TryApplyBindings(renderer, out string bindingFailure))
                 throw new InvalidOperationException(bindingFailure);
             Evaluate(0f);
@@ -245,6 +280,8 @@ namespace BabyCheese.Lottie
 
         internal bool TryApplyBindings(LottieRenderer renderer, out string failure)
         {
+            CompletePendingEvaluation();
+
             if (animation == IntPtr.Zero)
             {
                 failure = "ThorVG cannot apply bindings before an animation is prepared.";
@@ -333,24 +370,80 @@ namespace BabyCheese.Lottie
 
         public void Evaluate(float timeSeconds)
         {
-            if (animation == IntPtr.Zero || canvas == IntPtr.Zero || !pixels.IsCreated || texture == null)
+            if (animation == IntPtr.Zero || canvas == IntPtr.Zero || texture == null)
                 return;
+
+            CompletePendingEvaluation();
 
             var normalized = durationSeconds > 0f ? Mathf.Clamp01(timeSeconds / durationSeconds) : 0f;
             var frame = Mathf.Min(normalized * totalFrames, Mathf.Max(0f, totalFrames - 0.001f));
             if (Mathf.Abs(frame - displayedFrame) < 0.001f)
                 return;
 
-            var frameResult = ThorVGNative.AnimationSetFrame(animation, frame);
-            if (frameResult != ThorVGResult.Success && frameResult != ThorVGResult.InsufficientCondition)
-                Require(frameResult, "frame selection");
-            Require(ThorVGNative.CanvasUpdate(canvas), "canvas update");
-            Require(ThorVGNative.CanvasDraw(canvas, 1), "canvas draw");
-            Require(ThorVGNative.CanvasSync(canvas), "canvas synchronization");
+            bool targetChanged;
+            NativeArray<uint> targetPixels;
+            using (TargetMarker.Auto())
+                targetChanged = BindTextureTarget(out targetPixels);
+            byte clear = hasRenderedFrame && !targetChanged ? (byte)0 : (byte)1;
 
-            texture.LoadRawTextureData(pixels);
-            texture.Apply(false, false);
-            displayedFrame = frame;
+            if (deferEvaluation && evaluationResults.IsCreated)
+            {
+                pendingFrame = frame;
+                pendingEvaluation = new NativeEvaluationJob
+                {
+                    Animation = animation,
+                    Canvas = canvas,
+                    Frame = frame,
+                    Clear = clear,
+                    Results = evaluationResults,
+                    TargetPixels = targetPixels
+                }.Schedule();
+                evaluationPending = true;
+                return;
+            }
+
+            using (EvaluateMarker.Auto())
+            {
+                ThorVGResult frameResult;
+                using (SetFrameMarker.Auto())
+                    frameResult = ThorVGNative.AnimationSetFrame(animation, frame);
+                RequireFrameSelection(frameResult);
+                using (UpdateMarker.Auto())
+                    Require(ThorVGNative.CanvasUpdate(canvas), "canvas update");
+                using (DrawMarker.Auto())
+                    Require(ThorVGNative.CanvasDraw(canvas, clear), "canvas draw");
+                using (SyncMarker.Auto())
+                    Require(ThorVGNative.CanvasSync(canvas), "canvas synchronization");
+            }
+            UploadCompletedFrame(frame);
+        }
+
+        internal void BeginDeferredEvaluation()
+        {
+#if !UNITY_WEBGL || UNITY_EDITOR
+            deferEvaluation = true;
+#endif
+        }
+
+        internal void EndDeferredEvaluation()
+        {
+            deferEvaluation = false;
+        }
+
+        internal void CompletePendingEvaluation()
+        {
+            if (!evaluationPending)
+                return;
+
+            using (WaitMarker.Auto())
+                pendingEvaluation.Complete();
+            evaluationPending = false;
+
+            RequireFrameSelection((ThorVGResult)evaluationResults[0]);
+            Require((ThorVGResult)evaluationResults[1], "canvas update");
+            Require((ThorVGResult)evaluationResults[2], "canvas draw");
+            Require((ThorVGResult)evaluationResults[3], "canvas synchronization");
+            UploadCompletedFrame(pendingFrame);
         }
 
         public void Render(CommandBuffer commandBuffer)
@@ -360,6 +453,13 @@ namespace BabyCheese.Lottie
 
         public void Dispose()
         {
+            if (evaluationPending)
+            {
+                // Release waits for memory safety but intentionally discards this renderer's
+                // unpublished frame and result codes; cleanup must not surface a stale failure.
+                pendingEvaluation.Complete();
+                evaluationPending = false;
+            }
             if (meshRenderer != null)
             {
                 meshRenderer.GetPropertyBlock(materialProperties);
@@ -394,8 +494,6 @@ namespace BabyCheese.Lottie
                 ThorVGNative.AnimationDestroy(animation);
                 animation = IntPtr.Zero;
             }
-            if (pixels.IsCreated)
-                pixels.Dispose();
             if (engineInitialized)
             {
                 ThorVGNative.EngineTerm();
@@ -403,6 +501,8 @@ namespace BabyCheese.Lottie
             }
             runtimeText?.Dispose();
             runtimeText = null;
+            if (evaluationResults.IsCreated)
+                evaluationResults.Dispose();
 
             DestroyUnityObject(quad);
             DestroyUnityObject(texture);
@@ -413,8 +513,56 @@ namespace BabyCheese.Lottie
             totalFrames = 0f;
             durationSeconds = 0f;
             displayedFrame = -1f;
+            textureDataPointer = IntPtr.Zero;
+            deferEvaluation = false;
+            hasRenderedFrame = false;
+            renderWidth = 0;
+            renderHeight = 0;
             appliedSlotId = 0;
             retainedSlotId = 0;
+        }
+
+        private void UploadCompletedFrame(float frame)
+        {
+            using (UploadMarker.Auto())
+                texture.Apply(false, false);
+            hasRenderedFrame = true;
+            displayedFrame = frame;
+        }
+
+        private bool BindTextureTarget()
+        {
+            return BindTextureTarget(out _);
+        }
+
+        private bool BindTextureTarget(out NativeArray<uint> texturePixels)
+        {
+            texturePixels = texture.GetRawTextureData<uint>();
+            int expectedLength = checked(renderWidth * renderHeight);
+            if (texturePixels.Length != expectedLength)
+            {
+                throw new InvalidOperationException(
+                    $"Unity exposed {texturePixels.Length} pixels for the {renderWidth}x{renderHeight} ThorVG texture; " +
+                    $"expected {expectedLength}.");
+            }
+
+            var currentPointer = (IntPtr)NativeArrayUnsafeUtility.GetUnsafePtr(texturePixels);
+            if (currentPointer == IntPtr.Zero)
+                throw new InvalidOperationException("Unity did not expose writable storage for the ThorVG texture.");
+            if (currentPointer == textureDataPointer)
+                return false;
+
+            Require(
+                ThorVGNative.SoftwareCanvasSetTarget(
+                    canvas,
+                    (uint*)currentPointer,
+                    (uint)renderWidth,
+                    (uint)renderWidth,
+                    (uint)renderHeight,
+                    Abgr8888Straight),
+                "software target setup");
+            textureDataPointer = currentPointer;
+            return true;
         }
 
         private static Mesh CreateQuad(LottieAsset asset)
@@ -456,6 +604,75 @@ namespace BabyCheese.Lottie
         {
             if (result != ThorVGResult.Success)
                 throw new InvalidOperationException($"ThorVG {operation} failed with {result} ({(int)result}).");
+        }
+
+        private static void RequireFrameSelection(ThorVGResult result)
+        {
+            if (result != ThorVGResult.Success && result != ThorVGResult.InsufficientCondition)
+                Require(result, "frame selection");
+        }
+
+        private struct NativeEvaluationJob : IJob
+        {
+            [NativeDisableUnsafePtrRestriction]
+            internal IntPtr Animation;
+            [NativeDisableUnsafePtrRestriction]
+            internal IntPtr Canvas;
+            internal float Frame;
+            internal byte Clear;
+            internal NativeArray<int> Results;
+            // ThorVG writes through the target pointer stored by the canvas. Carrying the view
+            // makes that write ownership visible to Unity's job safety/lifetime tracking.
+            [WriteOnly]
+            internal NativeArray<uint> TargetPixels;
+
+            public void Execute()
+            {
+                using (EvaluateMarker.Auto())
+                {
+                    ThorVGResult frameResult;
+                    using (SetFrameMarker.Auto())
+                        frameResult = ThorVGNative.AnimationSetFrame(Animation, Frame);
+                    Results[0] = (int)frameResult;
+                    if (frameResult != ThorVGResult.Success &&
+                        frameResult != ThorVGResult.InsufficientCondition)
+                    {
+                        SetSkippedResults(1);
+                        return;
+                    }
+
+                    ThorVGResult updateResult;
+                    using (UpdateMarker.Auto())
+                        updateResult = ThorVGNative.CanvasUpdate(Canvas);
+                    Results[1] = (int)updateResult;
+                    if (updateResult != ThorVGResult.Success)
+                    {
+                        SetSkippedResults(2);
+                        return;
+                    }
+
+                    ThorVGResult drawResult;
+                    using (DrawMarker.Auto())
+                        drawResult = ThorVGNative.CanvasDraw(Canvas, Clear);
+                    Results[2] = (int)drawResult;
+                    if (drawResult != ThorVGResult.Success)
+                    {
+                        SetSkippedResults(3);
+                        return;
+                    }
+
+                    ThorVGResult syncResult;
+                    using (SyncMarker.Auto())
+                        syncResult = ThorVGNative.CanvasSync(Canvas);
+                    Results[3] = (int)syncResult;
+                }
+            }
+
+            private void SetSkippedResults(int startIndex)
+            {
+                for (int index = startIndex; index < Results.Length; index++)
+                    Results[index] = (int)ThorVGResult.Unknown;
+            }
         }
 
         private static void DestroyUnityObject(Object value)

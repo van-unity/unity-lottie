@@ -342,6 +342,109 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [UnityTest]
+        public IEnumerator NativeDeferredJobsCompleteAcrossRenderersBeforeBindingMutation()
+        {
+            yield return null;
+
+            const string json =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":32,\"h\":32," +
+                "\"slots\":{},\"layers\":[{\"ddd\":0,\"ind\":1,\"ty\":4,\"nm\":\"Bound\",\"sr\":1," +
+                "\"ks\":{\"o\":{\"a\":0,\"k\":100},\"r\":{\"a\":0,\"k\":0}," +
+                "\"p\":{\"a\":0,\"k\":[0,0]},\"a\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]}},\"ao\":0,\"shapes\":[{" +
+                "\"ty\":\"rc\",\"s\":{\"a\":0,\"k\":[10,10]},\"p\":{\"a\":1,\"k\":[{" +
+                "\"t\":0,\"s\":[8,16],\"e\":[24,16],\"o\":{\"x\":0.333333,\"y\":0.333333}}," +
+                "{\"t\":29,\"s\":[24,16],\"i\":{\"x\":0.666667,\"y\":0.666667}}]}," +
+                "\"r\":{\"a\":0,\"k\":0}},{\"ty\":\"fl\"," +
+                "\"c\":{\"a\":0,\"k\":[1,0,0,1],\"sid\":\"dynamic_color\"}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}],\"ip\":0,\"op\":30,\"st\":0,\"bm\":0}]}";
+            var golden = LoadValidGoldenAsset();
+            var binding = new LottieBinding(
+                "animation:$/layers/0/shapes/1/c",
+                "$/layers/0/shapes/1/c",
+                "dynamic_color",
+                -1,
+                LottieBindingValueKind.Vector4,
+                new Vector4(1f, 0f, 0f, 1f),
+                false,
+                string.Empty,
+                "test");
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            asset.SetImportedData(
+                "native-deferred-jobs",
+                "Native Deferred Jobs Test",
+                "5.12.1",
+                32,
+                32,
+                30f,
+                0f,
+                30f,
+                RenderPath.Native,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                CloneBakedIr(golden),
+                Encoding.UTF8.GetBytes(json),
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                Array.Empty<LottieTheme>(),
+                new[] { binding });
+            var firstObject = new GameObject("First Deferred Native Lottie");
+            var secondObject = new GameObject("Second Deferred Native Lottie");
+            var first = firstObject.AddComponent<LottieRenderer>();
+            var second = secondObject.AddComponent<LottieRenderer>();
+            first.BackendPreference = LottieBackendPreference.Native;
+            second.BackendPreference = LottieBackendPreference.Native;
+            first.Asset = asset;
+            second.Asset = asset;
+
+            Assert.That(first.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(second.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+            var firstTexture = (Texture2D)first.OutputTexture;
+            var secondTexture = (Texture2D)second.OutputTexture;
+            uint firstInitialHash = TextureHash(firstTexture);
+            uint secondInitialHash = TextureHash(secondTexture);
+            Assert.That(Time.deltaTime, Is.GreaterThan(0f));
+            float speed = 0.25f / Time.deltaTime;
+            first.LoopMode = LottieLoopMode.Once;
+            second.LoopMode = LottieLoopMode.Once;
+            first.Speed = speed;
+            second.Speed = speed;
+            first.Play();
+            second.Play();
+
+            first.SendMessage("Update", SendMessageOptions.RequireReceiver);
+            second.SendMessage("Update", SendMessageOptions.RequireReceiver);
+            Assert.That(first.TimeSeconds, Is.EqualTo(0.25f).Within(0.00001f));
+            Assert.That(second.TimeSeconds, Is.EqualTo(first.TimeSeconds).Within(0.00001f));
+
+            Assert.That(first.TrySetBinding(binding.Id, Color.blue), Is.True);
+            first.SendMessage("LateUpdate", SendMessageOptions.RequireReceiver);
+            second.SendMessage("LateUpdate", SendMessageOptions.RequireReceiver);
+            first.Pause();
+            second.Pause();
+
+            Assert.That(TextureHash(firstTexture), Is.Not.EqualTo(firstInitialHash));
+            Assert.That(TextureHash(secondTexture), Is.Not.EqualTo(secondInitialHash));
+            Color32 firstStrongest = StrongestPixel(firstTexture);
+            Color32 secondStrongest = StrongestPixel(secondTexture);
+            Assert.That(firstStrongest.b, Is.GreaterThan(240));
+            Assert.That(firstStrongest.r, Is.LessThan(15));
+            Assert.That(secondStrongest.r, Is.GreaterThan(240));
+            Assert.That(secondStrongest.b, Is.LessThan(15));
+            int firstVisible = CountVisiblePixels(firstTexture, 0, firstTexture.width);
+            int secondVisible = CountVisiblePixels(secondTexture, 0, secondTexture.width);
+            Assert.That(firstVisible, Is.InRange(1, firstTexture.width * firstTexture.height - 1));
+            Assert.That(secondVisible, Is.InRange(1, secondTexture.width * secondTexture.height - 1));
+
+            Object.Destroy(firstObject);
+            Object.Destroy(secondObject);
+            Object.Destroy(asset);
+            yield return null;
+        }
+
+        [UnityTest]
         public IEnumerator ImportedGeometryBindingAutoRoutesNativeAndUpdatesThorVGSlot()
         {
             const string path = "Assets/__BabyCheeseNativeGeometryBinding.json";
@@ -392,7 +495,192 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [UnityTest]
-        public IEnumerator NativeTextureUsesStraightRgbaForLinearSpacePremultiplication()
+        public IEnumerator NativeRenderScaleChangesTextureResolutionWithoutChangingLogicalBounds()
+        {
+            const string json =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":2,\"w\":64,\"h\":40," +
+                "\"layers\":[{\"ty\":4,\"ind\":1,\"ip\":0,\"op\":2,\"st\":0," +
+                "\"ks\":{\"o\":{\"a\":0,\"k\":100},\"r\":{\"a\":0,\"k\":0}," +
+                "\"p\":{\"a\":0,\"k\":[0,0]},\"a\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]}},\"shapes\":[{" +
+                "\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[32,20]}," +
+                "\"s\":{\"a\":0,\"k\":[40,24]},\"r\":{\"a\":0,\"k\":0}},{" +
+                "\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}]}]}";
+            var golden = LoadValidGoldenAsset();
+            byte[] source = Encoding.UTF8.GetBytes(json);
+            var defaultAsset = ScriptableObject.CreateInstance<LottieAsset>();
+            defaultAsset.SetImportedData(
+                "native-scale-default",
+                "Native Scale Default Test",
+                "5.12.1",
+                64,
+                40,
+                30f,
+                0f,
+                2f,
+                RenderPath.Native,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                CloneBakedIr(golden),
+                CloneBytes(source),
+                Array.Empty<LottieMarker>());
+            var scaledAsset = ScriptableObject.CreateInstance<LottieAsset>();
+            scaledAsset.SetImportedData(
+                "native-scale-half",
+                "Native Scale Half Test",
+                "5.12.1",
+                64,
+                40,
+                30f,
+                0f,
+                2f,
+                RenderPath.Native,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                CloneBakedIr(golden),
+                source,
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                Array.Empty<LottieTheme>(),
+                Array.Empty<LottieBinding>(),
+                Array.Empty<byte>(),
+                LottieTextPlan.Empty(),
+                0.5f);
+            var gameObject = new GameObject("Native Render Scale Bounds Test");
+            gameObject.transform.position = new Vector3(3f, -2f, 0f);
+            gameObject.transform.localScale = new Vector3(1.5f, 2f, 1f);
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.BackendPreference = LottieBackendPreference.Native;
+
+            renderer.Asset = defaultAsset;
+            Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(defaultAsset.NativeRenderScale, Is.EqualTo(1f));
+            Assert.That(
+                defaultAsset.RequestedNativeTextureSize,
+                Is.EqualTo(new Vector2Int(64, 40)));
+            var fullTexture = renderer.OutputTexture as Texture2D;
+            Assert.That(fullTexture, Is.Not.Null);
+            Assert.That(fullTexture.width, Is.EqualTo(64));
+            Assert.That(fullTexture.height, Is.EqualTo(40));
+            Bounds fullLocalBounds = renderer.MeshFilter.sharedMesh.bounds;
+            Bounds fullWorldBounds = renderer.MeshRenderer.bounds;
+            Assert.That(fullLocalBounds.size.x, Is.EqualTo(0.64f).Within(0.00001f));
+            Assert.That(fullLocalBounds.size.y, Is.EqualTo(0.4f).Within(0.00001f));
+            Assert.That(fullWorldBounds.size.x, Is.EqualTo(0.96f).Within(0.00001f));
+            Assert.That(fullWorldBounds.size.y, Is.EqualTo(0.8f).Within(0.00001f));
+
+            renderer.Asset = scaledAsset;
+            Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(scaledAsset.NativeRenderScale, Is.EqualTo(0.5f));
+            Assert.That(
+                scaledAsset.RequestedNativeTextureSize,
+                Is.EqualTo(new Vector2Int(32, 20)));
+            var scaledTexture = renderer.OutputTexture as Texture2D;
+            Assert.That(scaledTexture, Is.Not.Null);
+            Assert.That(scaledTexture.width, Is.EqualTo(32));
+            Assert.That(scaledTexture.height, Is.EqualTo(20));
+            Bounds scaledLocalBounds = renderer.MeshFilter.sharedMesh.bounds;
+            Bounds scaledWorldBounds = renderer.MeshRenderer.bounds;
+            Assert.That(scaledLocalBounds.center, Is.EqualTo(fullLocalBounds.center));
+            Assert.That(scaledLocalBounds.size, Is.EqualTo(fullLocalBounds.size));
+            Assert.That(scaledWorldBounds.center, Is.EqualTo(fullWorldBounds.center));
+            Assert.That(scaledWorldBounds.size, Is.EqualTo(fullWorldBounds.size));
+
+            Object.Destroy(gameObject);
+            Object.Destroy(defaultAsset);
+            Object.Destroy(scaledAsset);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator NativeFramesClearTransparentAndPreviouslyDrawnPixelsAtReducedScale()
+        {
+            const string json =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":4,\"w\":64,\"h\":32," +
+                "\"layers\":[{\"ty\":4,\"ind\":1,\"ip\":1,\"op\":4,\"st\":0," +
+                "\"ks\":{\"o\":{\"a\":0,\"k\":100},\"r\":{\"a\":0,\"k\":0}," +
+                "\"p\":{\"a\":0,\"k\":[0,0]},\"a\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]}},\"shapes\":[{" +
+                "\"ty\":\"rc\",\"p\":{\"a\":1,\"k\":[{" +
+                "\"t\":1,\"s\":[10,16],\"e\":[54,16]," +
+                "\"o\":{\"x\":0.333333,\"y\":0.333333}},{" +
+                "\"t\":3,\"s\":[54,16],\"i\":{\"x\":0.666667,\"y\":0.666667}}]}," +
+                "\"s\":{\"a\":0,\"k\":[12,12]},\"r\":{\"a\":0,\"k\":0}},{" +
+                "\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                "\"o\":{\"a\":0,\"k\":50},\"r\":1}]}]}";
+            var golden = LoadValidGoldenAsset();
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            asset.SetImportedData(
+                "native-clear",
+                "Native Clear Test",
+                "5.12.1",
+                64,
+                32,
+                30f,
+                0f,
+                4f,
+                RenderPath.Native,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                CloneBakedIr(golden),
+                Encoding.UTF8.GetBytes(json),
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                Array.Empty<LottieTheme>(),
+                Array.Empty<LottieBinding>(),
+                Array.Empty<byte>(),
+                LottieTextPlan.Empty(),
+                0.5f);
+            var gameObject = new GameObject("Native Transparent And Dirty Clear Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.BackendPreference = LottieBackendPreference.Native;
+            renderer.Asset = asset;
+
+            Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+            var texture = renderer.OutputTexture as Texture2D;
+            Assert.That(texture, Is.Not.Null);
+            Assert.That(texture.width, Is.EqualTo(32));
+            Assert.That(texture.height, Is.EqualTo(16));
+            Assert.That(HasVisiblePixels(texture), Is.False, "The inactive first frame was not transparent.");
+
+            renderer.SeekFrame(1f);
+            int firstLeftPixels = CountVisiblePixels(texture, 0, 12);
+            int firstRightPixels = CountVisiblePixels(texture, 20, texture.width);
+            Assert.That(firstLeftPixels, Is.GreaterThan(10));
+            Assert.That(firstRightPixels, Is.Zero);
+            Color32 firstStrongest = StrongestPixel(texture);
+            Assert.That(firstStrongest.a, Is.InRange(120, 135));
+            Assert.That(firstStrongest.r, Is.GreaterThanOrEqualTo(250));
+            Assert.That(firstStrongest.g, Is.LessThanOrEqualTo(5));
+            Assert.That(firstStrongest.b, Is.LessThanOrEqualTo(5));
+
+            renderer.SeekFrame(3f);
+            int movedLeftPixels = CountVisiblePixels(texture, 0, 12);
+            int movedRightPixels = CountVisiblePixels(texture, 20, texture.width);
+            Assert.That(movedRightPixels, Is.GreaterThan(10));
+            Assert.That(
+                movedLeftPixels,
+                Is.Zero,
+                "Pixels from the previous dirty region remained after the shape moved.");
+            Color32 movedStrongest = StrongestPixel(texture);
+            Assert.That(movedStrongest.a, Is.InRange(120, 135));
+            Assert.That(movedStrongest.r, Is.GreaterThanOrEqualTo(250));
+            Assert.That(movedStrongest.g, Is.LessThanOrEqualTo(5));
+            Assert.That(movedStrongest.b, Is.LessThanOrEqualTo(5));
+
+            Object.Destroy(gameObject);
+            Object.Destroy(asset);
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator NativeTextureUsesStraightRgbaAtReducedRenderScale()
         {
             const string json =
                 "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":32,\"h\":32,\"layers\":[{" +
@@ -424,12 +712,22 @@ namespace BabyCheese.Lottie.Tests
                 string.Empty,
                 CloneBakedIr(goldenAsset),
                 Encoding.UTF8.GetBytes(json),
-                Array.Empty<LottieMarker>());
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                Array.Empty<LottieTheme>(),
+                Array.Empty<LottieBinding>(),
+                Array.Empty<byte>(),
+                LottieTextPlan.Empty(),
+                0.5f);
             var gameObject = new GameObject("Native Straight RGBA Test");
             var renderer = gameObject.AddComponent<LottieRenderer>();
             renderer.Asset = asset;
 
             Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(asset.RequestedNativeTextureSize, Is.EqualTo(new Vector2Int(16, 16)));
+            Assert.That(renderer.OutputTexture.width, Is.EqualTo(16));
+            Assert.That(renderer.OutputTexture.height, Is.EqualTo(16));
             var pixels = ((Texture2D)renderer.OutputTexture).GetRawTextureData<Color32>();
             var strongest = default(Color32);
             for (var i = 0; i < pixels.Length; i++)
@@ -448,8 +746,103 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [UnityTest]
+        public IEnumerator NativeThemeSwitchPreservesScaledTextureAndLogicalBoundsWhileChangingPixels()
+        {
+            const string redJson =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":2,\"w\":48,\"h\":32," +
+                "\"layers\":[{\"ty\":4,\"ind\":1,\"ip\":0,\"op\":2,\"st\":0," +
+                "\"ks\":{\"o\":{\"a\":0,\"k\":100},\"r\":{\"a\":0,\"k\":0}," +
+                "\"p\":{\"a\":0,\"k\":[0,0]},\"a\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]}},\"shapes\":[{" +
+                "\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[24,16]}," +
+                "\"s\":{\"a\":0,\"k\":[32,20]},\"r\":{\"a\":0,\"k\":0}},{" +
+                "\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}]}]}";
+            const string blueJson =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":2,\"w\":48,\"h\":32," +
+                "\"layers\":[{\"ty\":4,\"ind\":1,\"ip\":0,\"op\":2,\"st\":0," +
+                "\"ks\":{\"o\":{\"a\":0,\"k\":100},\"r\":{\"a\":0,\"k\":0}," +
+                "\"p\":{\"a\":0,\"k\":[0,0]},\"a\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]}},\"shapes\":[{" +
+                "\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[24,16]}," +
+                "\"s\":{\"a\":0,\"k\":[32,20]},\"r\":{\"a\":0,\"k\":0}},{" +
+                "\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[0,0,1,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}]}]}";
+            var golden = LoadValidGoldenAsset();
+            byte[] baked = CloneBakedIr(golden);
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            asset.SetImportedData(
+                "native-scaled-theme",
+                "Native Scaled Theme Test",
+                "5.12.1",
+                48,
+                32,
+                30f,
+                0f,
+                2f,
+                RenderPath.Native,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                CloneBytes(baked),
+                Encoding.UTF8.GetBytes(redJson),
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                new[]
+                {
+                    new LottieTheme(
+                        "blue",
+                        CloneBytes(baked),
+                        Encoding.UTF8.GetBytes(blueJson))
+                },
+                Array.Empty<LottieBinding>(),
+                Array.Empty<byte>(),
+                LottieTextPlan.Empty(),
+                0.5f);
+            var gameObject = new GameObject("Native Scaled Theme Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.BackendPreference = LottieBackendPreference.Native;
+            renderer.Asset = asset;
+
+            Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+            Assert.That(asset.RequestedNativeTextureSize, Is.EqualTo(new Vector2Int(24, 16)));
+            var redTexture = renderer.OutputTexture as Texture2D;
+            Assert.That(redTexture, Is.Not.Null);
+            Assert.That(redTexture.width, Is.EqualTo(24));
+            Assert.That(redTexture.height, Is.EqualTo(16));
+            uint redHash = TextureHash(redTexture);
+            Color32 redStrongest = StrongestPixel(redTexture);
+            Bounds redLocalBounds = renderer.MeshFilter.sharedMesh.bounds;
+            Bounds redWorldBounds = renderer.MeshRenderer.bounds;
+            Assert.That(redStrongest.r, Is.GreaterThan(240));
+            Assert.That(redStrongest.b, Is.LessThan(15));
+
+            Assert.That(renderer.SetTheme("blue"), Is.True);
+            Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+            var blueTexture = renderer.OutputTexture as Texture2D;
+            Assert.That(blueTexture, Is.Not.Null);
+            Assert.That(blueTexture.width, Is.EqualTo(24));
+            Assert.That(blueTexture.height, Is.EqualTo(16));
+            Assert.That(TextureHash(blueTexture), Is.Not.EqualTo(redHash));
+            Color32 blueStrongest = StrongestPixel(blueTexture);
+            Assert.That(blueStrongest.r, Is.LessThan(15));
+            Assert.That(blueStrongest.b, Is.GreaterThan(240));
+            Assert.That(renderer.MeshFilter.sharedMesh.bounds.center, Is.EqualTo(redLocalBounds.center));
+            Assert.That(renderer.MeshFilter.sharedMesh.bounds.size, Is.EqualTo(redLocalBounds.size));
+            Assert.That(renderer.MeshRenderer.bounds.center, Is.EqualTo(redWorldBounds.center));
+            Assert.That(renderer.MeshRenderer.bounds.size, Is.EqualTo(redWorldBounds.size));
+
+            Object.Destroy(gameObject);
+            Object.Destroy(asset);
+            yield return null;
+        }
+
+        [UnityTest]
         public IEnumerator NativePeerSurvivesDisabledAndDestroyedRendererLifecycle()
         {
+            yield return null;
+
             LottieAsset asset = LoadRepositoryFixture();
             var firstObject = new GameObject("First Native Lottie");
             var secondObject = new GameObject("Second Native Lottie");
@@ -460,10 +853,43 @@ namespace BabyCheese.Lottie.Tests
 
             Assert.That(first.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
             Assert.That(second.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
-            var initialSecondHash = TextureHash((Texture2D)second.OutputTexture);
+            var secondTexture = (Texture2D)second.OutputTexture;
+            uint initialSecondHash = TextureHash(secondTexture);
+            Assert.That(Time.deltaTime, Is.GreaterThan(0f));
+            float stepSeconds = Mathf.Min(0.25f, asset.DurationSeconds * 0.25f);
+            float speed = stepSeconds / Time.deltaTime;
+            first.LoopMode = LottieLoopMode.Once;
+            second.LoopMode = LottieLoopMode.Once;
+            first.Speed = speed;
+            second.Speed = speed;
+            first.Play();
+            second.Play();
+
+            first.SendMessage("Update", SendMessageOptions.RequireReceiver);
+            second.SendMessage("Update", SendMessageOptions.RequireReceiver);
+            Assert.That(first.TimeSeconds, Is.EqualTo(stepSeconds).Within(0.00001f));
+            Assert.That(second.TimeSeconds, Is.EqualTo(stepSeconds).Within(0.00001f));
 
             firstObject.SetActive(false);
             Assert.That(first.OutputTexture, Is.Null);
+            second.SendMessage("LateUpdate", SendMessageOptions.RequireReceiver);
+            second.Pause();
+            uint completedPeerHash = TextureHash(secondTexture);
+            Assert.That(completedPeerHash, Is.Not.EqualTo(initialSecondHash));
+
+            var referenceObject = new GameObject("Reference Native Lottie");
+            var reference = referenceObject.AddComponent<LottieRenderer>();
+            reference.Asset = asset;
+            reference.SeekSeconds(stepSeconds);
+            Assert.That(
+                completedPeerHash,
+                Is.EqualTo(TextureHash((Texture2D)reference.OutputTexture)),
+                "Disposing a pending renderer changed its peer's completed output.");
+            Object.DestroyImmediate(referenceObject);
+
+            second.SeekSeconds(asset.DurationSeconds * 0.5f);
+            Assert.That(TextureHash(secondTexture), Is.Not.EqualTo(completedPeerHash));
+
             first.Asset = null;
             first.Asset = asset;
             Assert.That(first.OutputTexture, Is.Null, "A disabled renderer recreated native resources.");
@@ -471,12 +897,26 @@ namespace BabyCheese.Lottie.Tests
             firstObject.SetActive(true);
             Assert.That(first.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
             Assert.That(first.OutputTexture, Is.Not.Null);
-            Object.Destroy(firstObject);
-            yield return null;
+            first.SeekSeconds(0f);
+            second.SeekSeconds(0f);
+            first.Speed = speed;
+            second.Speed = speed;
+            first.Play();
+            second.Play();
+
+            first.SendMessage("Update", SendMessageOptions.RequireReceiver);
+            second.SendMessage("Update", SendMessageOptions.RequireReceiver);
+            Object.DestroyImmediate(firstObject);
+            second.SendMessage("LateUpdate", SendMessageOptions.RequireReceiver);
+            second.Pause();
+            Assert.That(
+                TextureHash(secondTexture),
+                Is.EqualTo(completedPeerHash),
+                "Destroying a pending renderer changed its peer's completed output.");
 
             second.SeekSeconds(asset.DurationSeconds * 0.5f);
             Assert.That(second.OutputTexture, Is.Not.Null);
-            Assert.That(TextureHash((Texture2D)second.OutputTexture), Is.Not.EqualTo(initialSecondHash));
+            Assert.That(TextureHash(secondTexture), Is.Not.EqualTo(completedPeerHash));
 
             Object.Destroy(secondObject);
             yield return null;
@@ -736,6 +1176,24 @@ namespace BabyCheese.Lottie.Tests
                     return true;
             }
             return false;
+        }
+
+        private static int CountVisiblePixels(Texture2D texture, int minimumX, int maximumX)
+        {
+            Assert.That(minimumX, Is.InRange(0, texture.width));
+            Assert.That(maximumX, Is.InRange(minimumX, texture.width));
+            var pixels = texture.GetRawTextureData<Color32>();
+            var visible = 0;
+            for (var y = 0; y < texture.height; y++)
+            {
+                int row = y * texture.width;
+                for (var x = minimumX; x < maximumX; x++)
+                {
+                    if (pixels[row + x].a != 0)
+                        visible++;
+                }
+            }
+            return visible;
         }
 
         private static bool HasRenderableOutput(LottieRenderer renderer)
@@ -1353,6 +1811,9 @@ namespace BabyCheese.Lottie.Tests
 
         internal static string FindOrCreatePath()
         {
+            if (File.Exists(RepositoryFixturePath))
+                return RepositoryFixturePath;
+
             for (var rootIndex = 0; rootIndex < SearchRoots.Length; rootIndex++)
             {
                 string root = SearchRoots[rootIndex];

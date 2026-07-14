@@ -455,13 +455,17 @@ namespace BabyCheese.Lottie.Editor
         {
             JToken versionToken = manifest["version"];
             if (versionToken == null || versionToken.Type != JTokenType.String)
-                throw new FormatException("dotLottie manifest property 'version' must be string '1' or '2'.");
+                throw new FormatException(
+                    "dotLottie manifest property 'version' must be string '1', '1.0', or '2'.");
 
             string version = versionToken.Value<string>();
+            if (version == "1.0")
+                return "1";
+
             if (version != "1" && version != "2")
             {
                 throw new FormatException(
-                    $"dotLottie manifest version '{version}' is unsupported; expected '1' or '2'.");
+                    $"dotLottie manifest version '{version}' is unsupported; expected '1', '1.0', or '2'.");
             }
 
             return version;

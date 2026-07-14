@@ -1,0 +1,12 @@
+fileFormatVersion: 2
+guid: 085c36d953c4b434b8cae44d48aa5d64
+ScriptedImporter:
+  internalIDToNameTable: []
+  externalObjects: {}
+  serializedVersion: 2
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 
+  script: {fileID: 11500000, guid: 67ecbffae3df94e5b81224205fd878f1, type: 3}
+  fontMap: {instanceID: 0}
+  nativeRenderScale: 0.25

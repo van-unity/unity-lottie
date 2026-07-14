@@ -25,6 +25,9 @@ or After Effects parity.
   whose animation is not continuously represented in managed IR is tagged
   `IntegerFrameBakedAnimation` and routed native with an explicit fallback
   diagnostic.
+- Added serialized per-asset **Native Render Scale** import control, default
+  `1.0`, with deterministic requested dimensions and unchanged logical/world
+  size. Runtime never automatically downscales an asset.
 
 ### Managed mesh lane
 
@@ -44,6 +47,9 @@ or After Effects parity.
   shader paths, two-sided plane normals, validated non-mutating material
   overrides, sorting, billboard mode, 4x MSAA project settings, and the URP
   Forward+ cluster-light shader variant required for correct lit output.
+- Split the shader's exact managed and native `_UseTexture` branches so native
+  quads do not evaluate managed gradients/sRGB conversion and managed meshes do
+  not sample an unused texture.
 
 ### Native parity lane
 
@@ -58,6 +64,15 @@ or After Effects parity.
 - Patched ThorVG rectangle position/size/radius slots to retain their geometry
   owner, support backup/reset/copy, and reject unsupported ownerless targets
   instead of crashing during slot application.
+- Scheduled independent native canvases concurrently through Unity jobs while
+  keeping ThorVG's measured-best internal worker count at zero, isolated each
+  canvas's scratch state, restored Lottie child dirty-region tracking, limited
+  straight-alpha conversion to committed damage, and removed the extra
+  native-buffer-to-Unity-texture copy.
+- Added byte-exact opaque/translucent linear-gradient raster paths, a larger
+  bounded RLE scratch pool, a portable endpoint classifier, and a 16-pixel
+  interleaved-alpha arm64 scan; all real-animation frame streams remain
+  byte-identical.
 - Added checked-in macOS universal dylibs, Android arm64-v8a/armeabi-v7a/x86_64
   shared libraries, WebGL archives, and iOS device/simulator XCFramework
   aggregates for renderer and text dependencies.
@@ -117,6 +132,14 @@ or After Effects parity.
 - Added timeline scrubbing and live edit-mode preview through the real runtime
   path, plus importer font-map assignment controls.
 - Added the importable `World-Space Playback` sample.
+- Added a four-animation Android benchmark overlay with 60 FPS requested only
+  by the benchmark app, per-stage ThorVG timings, and requested/effective native
+  texture diagnostics. The library does not set `Application.targetFrameRate`.
+- The source-faithful OnePlus BE2013 scale-1 control improved measured
+  presentation from 20.916 to 35.070 FPS. The sample's explicit scale `0.25`,
+  4× MSAA, and disabled camera post-processing held 59.855 FPS across 750
+  presentation intervals at 60 Hz, with no interval over 20 ms. Importer and
+  library defaults remain scale `1.0`.
 
 ### Tests and conformance evidence
 
@@ -132,10 +155,13 @@ or After Effects parity.
   repository-specific golden route/visual/performance regressions.
 - Added native Unicode/text and merge semantic smokes, including nested group
   modifiers, plus a rectangle geometry-slot raster/apply/reset regression.
+- Added importer-default/persistence, exact requested dimensions, logical/world
+  bounds, straight-RGBA transparency, moving dirty clear, scaled masks, blur,
+  shadow, and theme-switch regressions without altering source frame rate.
 
 ### Verification boundary
 
-- Final Unity `6000.3.10f1` certification passed 249/249 EditMode and 33/33
+- Final Unity `6000.3.10f1` certification passed 262/262 EditMode and 38/38
   macOS Metal PlayMode tests with zero failures, skips, or package
   compiler/shader diagnostics. This includes native and forced-managed
   two-loop visible golden output, zero steady-state GC, 25 managed instances,
@@ -145,8 +171,9 @@ or After Effects parity.
   players built with zero BuildReport errors/warnings for macOS Mono, Android
   ARM64 IL2CPP, WebGL, and iOS DeviceSDK. macOS and WebGL runtime smokes passed;
   Android packaging/alignment and the signing-disabled iOS device link passed.
-  Android/iOS signed-device runtime was not attempted because no device/signing
-  identity was available; see `RUN_REPORT.md`.
+  Android arm64 exact-frame, blend, concurrency, and performance runs completed
+  on a OnePlus BE2013. iOS signed-device runtime was not attempted because no
+  signing identity/device was available; see `RUN_REPORT.md`.
 
 ### Known boundaries
 
@@ -159,7 +186,7 @@ or After Effects parity.
   authored unit order is preserved, including multi-glyph clusters and
   reordering within a unit.
 - Windows/Linux native binaries are not shipped.
-- Android/iOS signed-device runtime, CoreCLR, macOS IL2CPP, Windows/Linux
+- iOS signed-device runtime, CoreCLR, macOS IL2CPP, Windows/Linux
   players, and a broad reference-image/device performance matrix remain
   additional release validation.
 - Missing `__Internal` symbols on iOS/WebGL are player-link failures rather than

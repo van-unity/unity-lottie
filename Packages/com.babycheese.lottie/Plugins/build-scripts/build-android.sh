@@ -82,6 +82,11 @@ build_abi() {
   local cc="$NDK_TOOLCHAIN/bin/${clang_triple}${ANDROID_API}-clang"
   local cxx="$NDK_TOOLCHAIN/bin/${clang_triple}${ANDROID_API}-clang++"
   local output_directory="$OUTPUT_ROOT/$abi"
+  local simd_support=false
+
+  if [[ "$abi" == arm64-v8a ]]; then
+    simd_support=true
+  fi
 
   [[ -x "$cc" && -x "$cxx" ]] || die "NDK compiler wrappers for $abi API $ANDROID_API are missing under $NDK_TOOLCHAIN/bin"
   mkdir -p -- "$variant_root" "$prefix" "$output_directory"
@@ -110,7 +115,14 @@ c_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384']
 cpp_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384']
 EOF
 
-  build_all_libraries "$variant_root" "$cross_file" shared true
+  build_all_libraries "$variant_root" "$cross_file" shared true "$simd_support" true
+
+  if [[ "$simd_support" == true ]]; then
+    grep -qF '#define THORVG_NEON_VECTOR_SUPPORT 1' "$variant_root/thorvg/config.h" ||
+      die "Android arm64 ThorVG did not select neon-aarch SIMD"
+  elif grep -qF '#define THORVG_NEON_VECTOR_SUPPORT 1' "$variant_root/thorvg/config.h"; then
+    die "Android $abi unexpectedly enabled ThorVG NEON SIMD"
+  fi
 
   find "$output_directory" -maxdepth 1 -type f \
     \( -name 'libfreetype.so.*' -o -name 'libharfbuzz.so.*' -o -name 'libharfbuzz-subset.so.*' -o -name 'libSheenBidi.so.*' -o -name 'libbabycheese-lottie-text.so.*' -o -name 'libthorvg-1.so.*' \) \
@@ -144,7 +156,7 @@ EOF
   "$LLVM_STRIP" --strip-unneeded "$output_directory/libthorvg.so"
 }
 
-build_abi arm64-v8a aarch64-linux-android aarch64 armv8
+build_abi arm64-v8a aarch64-linux-android aarch64 aarch64
 build_abi armeabi-v7a armv7a-linux-androideabi arm armv7
 build_abi x86_64 x86_64-linux-android x86_64 x86_64
 

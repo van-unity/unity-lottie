@@ -111,7 +111,8 @@ c_link_args = ['-arch', '$arch', '-isysroot', '$sdk_path', '$minimum_flag=$IOS_D
 cpp_link_args = ['-arch', '$arch', '-isysroot', '$sdk_path', '$minimum_flag=$IOS_DEPLOYMENT_TARGET']
 EOF
 
-  build_all_libraries "$variant_root" "$cross_file" static true
+  # The archive must remain readable by llvm-objcopy for private text-symbol isolation.
+  build_all_libraries "$variant_root" "$cross_file" static true false false
 }
 
 create_aggregate_archive() {

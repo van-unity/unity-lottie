@@ -751,7 +751,11 @@ namespace BabyCheese.Lottie.Editor
             {
                 expected = ExpectedValue.Infer;
                 kind = LottiePropertyKind.Shape;
-                spatial = string.Equals(fieldName, "p", StringComparison.Ordinal);
+                bool gradientPosition =
+                    (ownerType is "gf" or "gs") &&
+                    (fieldName is "s" or "e");
+                spatial = string.Equals(fieldName, "p", StringComparison.Ordinal) ||
+                    gradientPosition;
             }
 
             property = CreateProperty(

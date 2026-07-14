@@ -20,8 +20,10 @@ dirty existing worktrees. Clipper2's required ten-file source subset is tracked
 beside the scripts with `SHA256SUMS`; every build revalidates it.
 
 All ThorVG targets use clean archived source plus the tracked Unicode-text,
-Clipper2 merge-path, and rectangle geometry-slot patches. iOS and WebGL
-additionally apply weak allocator definitions for the final static link.
+Clipper2 merge-path, rectangle geometry-slot, Lottie dirty-region,
+concurrent-canvas, exact-NEON-blend, and raster-hotpath patches.
+iOS and WebGL additionally apply weak allocator definitions for the final
+static link.
 WebGL builds a second isolated text dependency graph with prefixed FreeType
 symbols. iOS rewrites every private FreeType, HarfBuzz, HarfBuzz Subset, and
 SheenBidi definition/reference into a package namespace before aggregation.
@@ -76,7 +78,10 @@ verification step.
 
 ThorVG enables the CPU renderer, C API, partial rendering, file input, and
 Lottie/SVG/PNG/JPEG/WebP loaders. Its `extra` option is empty, so JerryScript and
-OpenMP do not ship. WebGL disables native threading.
+OpenMP do not ship. WebGL disables native threading. ThorVG LTO is enabled on
+Android, macOS, and WebGL; iOS disables it so `llvm-objcopy` can namespace the
+ordinary Mach-O members before aggregation. ThorVG SIMD is enabled only for
+Android arm64, with portable exact paths on the other targets.
 
 HarfBuzz is built with FreeType and subsetting. The package text ABI adds
 SheenBidi and exposes exactly nine functions for font lifetime, coverage,
@@ -89,8 +94,17 @@ Lottie merge modes 1–5 with ordered modifiers and bounded adaptive cubic
 flattening. The Unicode patch makes ThorVG's text selector iteration
 Unicode-scalar aware. The geometry patch gives rectangle position/size/radius
 slots their real owner, implements reset/copy semantics, and rejects ownerless
-targets. Expression execution is intentionally absent from native runtime
-builds; editor Jint baking supplies ordinary keyframes/bindings.
+targets. The dirty-region patch retains child damage below the clipped Lottie
+root and restricts straight-alpha conversion to committed damage after the
+first full draw. The exact blend and raster patches skip unchanged
+transparent/opaque pixels, use a 16-pixel interleaved-alpha scan on arm64 and a
+portable four-pixel scan elsewhere, specialize exact linear-gradient spans,
+and enlarge the bounded RLE scratch pool.
+The concurrent-canvas patch gives every software renderer its
+own scratch lanes and makes image texture-mapping coefficients thread-local, so
+separate canvases can be driven concurrently by an external scheduler.
+Expression execution is intentionally absent from native runtime builds; editor
+Jint baking supplies ordinary keyframes/bindings.
 
 ## Outputs
 
@@ -110,8 +124,7 @@ components are folded into one aggregate per architecture after all private
 text-dependency symbols are namespaced. The builder verifies zero surviving
 unprefixed dependency definitions/references, complete private closure, and the
 unchanged 20 + 9 public ABI. It also zeroes archive table-of-contents timestamps
-and canonicalizes the XCFramework plist; two clean final builds were
-byte-identical.
+and canonicalizes the XCFramework plist for reproducible output.
 
 ## Script checks and final artifact audit
 
@@ -121,6 +134,8 @@ ad-hoc signs outputs, and runs:
 - the ThorVG Unicode rendering smoke;
 - a rectangle geometry-slot smoke proving apply/reset changes raster coverage
   without an ownerless-slot crash;
+- a four-canvas concurrency smoke comparing 1,440 vector-and-image renders with
+  sequential golden hashes while ThorVG's internal worker count is zero;
 - merge modes 1–5 plus one-operand, ordering, transform, fill-rule, Trim,
   Repeater, nested-group, and stroke-boundary cases; and
 - a text-selector cluster smoke proving non-bijective Latin ligature, Arabic,
@@ -145,13 +160,17 @@ Primary hashes from that final build/audit:
 |---|---|
 | geometry patch | `b59be6be97b8ff97f030e745e354217c0bdf82e6d23dceb02ee3e4cf0bd988d3` |
 | merge patch | `cca7a16cd1cb88c89de87586a8b7374f7c27dcb7cb01b2adb288890b89a48ff1` |
-| macOS ThorVG | `1a7c7e3050799724a64f27f0be64897e8403ef08c54c169ef5b47d9259fb6745` |
-| Android arm64 text / ThorVG | `a51ec37a095722a40af9dd521d60891e73496c82e1b7725c701a4e187d2b6dd5` / `a85b2080fa10b98b05b2a9a2d5fec1e759c48de586759181ee77bceeae1a2695` |
-| Android armv7 text / ThorVG | `60bf2b74229b84535a77c1b65d1f273fbefd8fd0bde9f37a3a5edf65d700aa51` / `06058cfad34d2fdbd13d65f54321174a56ce452639d1c70816217ca1986db464` |
-| Android x86_64 text / ThorVG | `faab81967ab3065c70a87b9f9c84021a41b8052171beffa006af3131a75f0a2d` / `03b0744d859b378385f29908bb463508981420045f92d137c20f1484341a73a6` |
-| WebGL text / ThorVG | `75ca4e9a06a738c16460bb54dc154bc2175e5e027c2802e402114d8ae09533c0` / `903527700e5ce95fd266bac94d252f03524f58824f67f2491cace59dcaab45a8` |
-| iOS device aggregate | `4d37d345dc3de12fa475ea6c67ea5a6e4b4d6e9290974b9f1bc927d79feb9d99` |
-| iOS simulator aggregate | `80c8ff4eaea5a0bf8a1d95e5fe94b5e00c290b8a8ea2fa00a6cce39a5361bb02` |
+| dirty-region patch | `12ed95802d6a2ecb803d02d304a32fab3c069ca886797068a2e6e161fb0a5838` |
+| concurrent-canvas patch | `ea4ea79afb580683e367917e2847f021e22e634a7c4ff8cc9161feaee09d78e3` |
+| exact-NEON-blend patch | `137520bd6411817cd765d150e5124304b79b72c9c23596ba46775b52a845300c` |
+| raster-hotpaths patch | `b8326f54b2c5e36fbec92cd8a7942023e3cc66cd8b635981164e8065a47128f1` |
+| macOS ThorVG | `74dd5d184569600519fad77dacee1f12649cfe9adf390eedf3ea5fb397f351aa` |
+| Android arm64 text / ThorVG | `a51ec37a095722a40af9dd521d60891e73496c82e1b7725c701a4e187d2b6dd5` / `df090ac6c324d64a536b5c46183293cda01ea38156fe380773946275dbd87d0c` |
+| Android armv7 text / ThorVG | `60bf2b74229b84535a77c1b65d1f273fbefd8fd0bde9f37a3a5edf65d700aa51` / `ca0692890e83b0322d1dd391942ba1a67ba73edb35129e12b9074e6b7449de19` |
+| Android x86_64 text / ThorVG | `faab81967ab3065c70a87b9f9c84021a41b8052171beffa006af3131a75f0a2d` / `c96dab8db90c92bf4325510dc245ded8f9e49a8d069aaeb561cf4d6aa90828c7` |
+| WebGL text / ThorVG | `75ca4e9a06a738c16460bb54dc154bc2175e5e027c2802e402114d8ae09533c0` / `1925886852348d36099cd4eaa77a37a1535d031afa7e3afb80321b8d09e532a7` |
+| iOS device aggregate | `b83e3681d65bcc751c04b67cc1bf7f526e26cddecedaa563d9216fb31f793daa` |
+| iOS simulator aggregate | `b073b9fc4c4854f87737b62403e2e92f449ad713b948848bb05e45c969535769` |
 
 See [../../NATIVE_INTEGRATION.md](../../NATIVE_INTEGRATION.md) for importer,
 ABI, lifetime, fallback, and final-link details.

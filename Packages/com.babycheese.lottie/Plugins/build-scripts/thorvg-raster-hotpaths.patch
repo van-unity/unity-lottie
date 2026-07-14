@@ -1,0 +1,282 @@
+--- a/src/renderer/cpu_engine/tvgSwCommon.h
++++ b/src/renderer/cpu_engine/tvgSwCommon.h
+@@ -318,7 +318,7 @@
+ 
+ struct SwCellPool
+ {
+-    #define DEFAULT_POOL_SIZE 16368
++    #define DEFAULT_POOL_SIZE 65520
+ 
+     uint32_t size;
+     SwCell* buffer;
+@@ -489,6 +489,8 @@
+ // OPTIMIZE_ME: Skip the function pointer access
+ void fillLinear(const SwFill* fill, uint8_t* dst, uint32_t y, uint32_t x, uint32_t len, SwMask maskOp, uint8_t opacity);                                      // composite masking ver.
+ void fillLinear(const SwFill* fill, uint8_t* dst, uint32_t y, uint32_t x, uint32_t len, uint8_t* cmp, SwMask maskOp, uint8_t opacity);                        // direct masking ver.
++void fillLinearSolid(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len);                                                               // direct opaque source ver.
++void fillLinearTranslucent(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len);                                                         // premultiplied source-over ver.
+ void fillLinear(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len, SwBlenderA op, uint8_t a);                                           // blending ver.
+ void fillLinear(const SwSurface* surface, const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len, SwBlenderA op, SwBlender op2, uint8_t a);  // blending + BlendingMethod(op2) ver.
+ void fillLinear(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len, uint8_t* cmp, SwAlpha alpha, uint8_t csize, uint8_t opacity);        // matting ver.
+--- a/src/renderer/cpu_engine/tvgSwFill.cpp
++++ b/src/renderer/cpu_engine/tvgSwFill.cpp
+@@ -22,6 +22,10 @@
+ 
+ #include "tvgSwCommon.h"
+ #include "tvgFill.h"
++
++#ifdef THORVG_NEON_VECTOR_SUPPORT
++#include <arm_neon.h>
++#endif
+ 
+ /************************************************************************/
+ /* Internal Class Implementation                                        */
+@@ -307,6 +311,23 @@
+ {
+     auto i = static_cast<int32_t>(pos * (SW_COLOR_TABLE - 1) + 0.5f);
+     return fill->ctable[_clamp(fill, i)];
++}
++
++
++static inline void _fillPreNormalRun(uint32_t* dst, uint32_t source, uint32_t len)
++{
++#ifdef THORVG_NEON_VECTOR_SUPPORT
++    auto vSource = vreinterpretq_u8_u32(vdupq_n_u32(source));
++    auto vInverseAlpha = vdupq_n_u8(IA(source));
++    for (; len >= 4; len -= 4, dst += 4) {
++        auto destination = vld1q_u8(reinterpret_cast<const uint8_t*>(dst));
++        auto lo = vaddw_u8(vmull_u8(vget_low_u8(destination), vget_low_u8(vInverseAlpha)), vget_low_u8(destination));
++        auto hi = vaddw_u8(vmull_u8(vget_high_u8(destination), vget_high_u8(vInverseAlpha)), vget_high_u8(destination));
++        auto blended = vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8));
++        vst1q_u8(reinterpret_cast<uint8_t*>(dst), vaddq_u8(vSource, blended));
++    }
++#endif
++    for (; len > 0; --len, ++dst) *dst = opBlendPreNormal(source, *dst, 255);
+ }
+ 
+ 
+@@ -651,12 +672,135 @@
+             *dst = tmp + MULTIPLY(*dst, ~tmp);
+             ++dst;
+             ++cmp;
++            t += inc;
++        }
++    }
++}
++
++
++void fillLinearSolid(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len)
++{
++    //Rotation
++    float rx = x + 0.5f;
++    float ry = y + 0.5f;
++    float t = (fill->linear.dx * rx + fill->linear.dy * ry + fill->linear.offset) * (SW_COLOR_TABLE - 1);
++    float inc = (fill->linear.dx) * (SW_COLOR_TABLE - 1);
++
++    if (tvg::zero(inc)) {
++        auto color = _fixedPixel(fill, static_cast<int32_t>(t * FIXPT_SIZE));
++        std::fill_n(dst, len, color);
++        return;
++    }
++
++    auto vMax = static_cast<float>(INT32_MAX >> (FIXPT_BITS + 1));
++    auto vMin = -vMax;
++    auto v = t + (inc * len);
++
++    //we can use fixed point math
++    if (v < vMax && v > vMin) {
++        auto t2 = static_cast<int32_t>(t * FIXPT_SIZE);
++        auto inc2 = static_cast<int32_t>(inc * FIXPT_SIZE);
++        if (fill->spread == FillSpread::Pad) {
++            uint32_t remaining = len;
++            while (remaining > 0) {
++                auto color = _fixedPixel(fill, t2);
++                uint32_t run = remaining;
++
++                auto index = (t2 + (FIXPT_SIZE / 2)) >> FIXPT_BITS;
++                if (inc2 > 0 && index < SW_COLOR_TABLE - 1) {
++                    auto boundaryIndex = index <= 0 ? 1 : index + 1;
++                    auto boundary = static_cast<int64_t>(boundaryIndex) * FIXPT_SIZE - (FIXPT_SIZE / 2);
++                    auto distance = boundary - t2;
++                    run = static_cast<uint32_t>((distance + inc2 - 1) / inc2);
++                } else if (inc2 < 0 && index > 0) {
++                    auto boundaryIndex = index >= SW_COLOR_TABLE ? SW_COLOR_TABLE - 1 : index;
++                    auto boundary = static_cast<int64_t>(boundaryIndex) * FIXPT_SIZE - (FIXPT_SIZE / 2);
++                    auto distance = static_cast<int64_t>(t2) - boundary;
++                    run = static_cast<uint32_t>(distance / -static_cast<int64_t>(inc2) + 1);
++                }
++
++                run = std::max(1u, std::min(run, remaining));
++                std::fill_n(dst, run, color);
++                dst += run;
++                remaining -= run;
++                t2 = static_cast<int32_t>(static_cast<int64_t>(t2) + static_cast<int64_t>(inc2) * run);
++            }
++            return;
++        }
++        for (uint32_t j = 0; j < len; ++j, ++dst) {
++            *dst = _fixedPixel(fill, t2);
++            t2 += inc2;
++        }
++    //we have to fallback to float math
++    } else {
++        uint32_t counter = 0;
++        while (counter++ < len) {
++            *dst = _pixel(fill, t / SW_COLOR_TABLE);
++            ++dst;
+             t += inc;
+         }
+     }
+ }
+ 
+ 
++void fillLinearTranslucent(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len)
++{
++    float rx = x + 0.5f;
++    float ry = y + 0.5f;
++    float t = (fill->linear.dx * rx + fill->linear.dy * ry + fill->linear.offset) * (SW_COLOR_TABLE - 1);
++    float inc = fill->linear.dx * (SW_COLOR_TABLE - 1);
++
++    if (tvg::zero(inc)) {
++        _fillPreNormalRun(dst, _fixedPixel(fill, static_cast<int32_t>(t * FIXPT_SIZE)), len);
++        return;
++    }
++
++    auto vMax = static_cast<float>(INT32_MAX >> (FIXPT_BITS + 1));
++    auto vMin = -vMax;
++    auto v = t + (inc * len);
++
++    if (v < vMax && v > vMin) {
++        auto t2 = static_cast<int32_t>(t * FIXPT_SIZE);
++        auto inc2 = static_cast<int32_t>(inc * FIXPT_SIZE);
++        if (fill->spread == FillSpread::Pad) {
++            uint32_t remaining = len;
++            while (remaining > 0) {
++                auto source = _fixedPixel(fill, t2);
++                uint32_t run = remaining;
++                auto index = (t2 + (FIXPT_SIZE / 2)) >> FIXPT_BITS;
++                if (inc2 > 0 && index < SW_COLOR_TABLE - 1) {
++                    auto boundaryIndex = index <= 0 ? 1 : index + 1;
++                    auto boundary = static_cast<int64_t>(boundaryIndex) * FIXPT_SIZE - (FIXPT_SIZE / 2);
++                    auto distance = boundary - t2;
++                    run = static_cast<uint32_t>((distance + inc2 - 1) / inc2);
++                } else if (inc2 < 0 && index > 0) {
++                    auto boundaryIndex = index >= SW_COLOR_TABLE ? SW_COLOR_TABLE - 1 : index;
++                    auto boundary = static_cast<int64_t>(boundaryIndex) * FIXPT_SIZE - (FIXPT_SIZE / 2);
++                    auto distance = static_cast<int64_t>(t2) - boundary;
++                    run = static_cast<uint32_t>(distance / -static_cast<int64_t>(inc2) + 1);
++                }
++
++                run = std::max(1u, std::min(run, remaining));
++                _fillPreNormalRun(dst, source, run);
++                dst += run;
++                remaining -= run;
++                t2 = static_cast<int32_t>(static_cast<int64_t>(t2) + static_cast<int64_t>(inc2) * run);
++            }
++            return;
++        }
++        for (uint32_t i = 0; i < len; ++i, ++dst) {
++            *dst = opBlendPreNormal(_fixedPixel(fill, t2), *dst, 255);
++            t2 += inc2;
++        }
++    } else {
++        for (uint32_t i = 0; i < len; ++i, ++dst) {
++            *dst = opBlendPreNormal(_pixel(fill, t / SW_COLOR_TABLE), *dst, 255);
++            t += inc;
++        }
++    }
++}
++
++
+ void fillLinear(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len, SwBlenderA op, uint8_t a)
+ {
+     //Rotation
+--- a/src/renderer/cpu_engine/tvgSwRaster.cpp
++++ b/src/renderer/cpu_engine/tvgSwRaster.cpp
+@@ -51,6 +51,16 @@
+         fillLinear(fill, dst, y, x, len, op, a);
+     }
+ 
++    void solid(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len)
++    {
++        fillLinearSolid(fill, dst, y, x, len);
++    }
++
++    void translucent(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len)
++    {
++        fillLinearTranslucent(fill, dst, y, x, len);
++    }
++
+     void operator()(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len, uint8_t* cmp, SwAlpha alpha, uint8_t csize, uint8_t opacity)
+     {
+         fillLinear(fill, dst, y, x, len, cmp, alpha, csize, opacity);
+@@ -78,6 +88,16 @@
+     void operator()(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len, SwBlenderA op, uint8_t a)
+     {
+         fillRadial(fill, dst, y, x, len, op, a);
++    }
++
++    void solid(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len)
++    {
++        fillRadial(fill, dst, y, x, len, opBlendSrcOver, 255);
++    }
++
++    void translucent(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len)
++    {
++        fillRadial(fill, dst, y, x, len, opBlendPreNormal, 255);
+     }
+ 
+     void operator()(const SwFill* fill, uint32_t* dst, uint32_t y, uint32_t x, uint32_t len, uint8_t* cmp, SwAlpha alpha, uint8_t csize, uint8_t opacity)
+@@ -1283,7 +1303,7 @@
+     if (surface->channelSize == sizeof(uint32_t)) {
+         auto buffer = surface->buf32 + (bbox.min.y * surface->stride) + bbox.min.x;
+         for (uint32_t y = 0; y < bbox.h(); ++y) {
+-            fillMethod()(fill, buffer, bbox.min.y + y, bbox.min.x, bbox.w(), opBlendSrcOver, 255);
++            fillMethod().solid(fill, buffer, bbox.min.y + y, bbox.min.x, bbox.w());
+             buffer += surface->stride;
+         }
+     //8 bits
+@@ -1420,7 +1440,7 @@
+     if (surface->channelSize == sizeof(uint32_t)) {
+         for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
+             auto dst = &surface->buf32[span->y * surface->stride + span->x];
+-            if (span->coverage == 255) fillMethod()(fill, dst, span->y, span->x, span->len, opBlendPreNormal, 255);
++            if (span->coverage == 255) fillMethod().translucent(fill, dst, span->y, span->x, span->len);
+             else fillMethod()(fill, dst, span->y, span->x, span->len, opBlendNormal, span->coverage);
+         }
+     //8 bits
+@@ -1443,7 +1463,7 @@
+     if (surface->channelSize == sizeof(uint32_t)) {
+         for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
+             auto dst = &surface->buf32[span->y * surface->stride + span->x];
+-            if (span->coverage == 255) fillMethod()(fill, dst, span->y, span->x, span->len, opBlendSrcOver, 255);
++            if (span->coverage == 255) fillMethod().solid(fill, dst, span->y, span->x, span->len);
+             else fillMethod()(fill, dst, span->y, span->x, span->len, opBlendInterp, span->coverage);
+         }
+     //8 bits
+@@ -1605,13 +1625,11 @@
+     for (uint32_t y = 0; y < region.h(); ++y, buffer += surface->stride) {
+         uint32_t x = 0;
+ #if defined(__aarch64__)
+-        for (; x + 8 <= region.w(); x += 8) {
+-            auto alpha0 = vshrq_n_u32(vld1q_u32(buffer + x), 24);
+-            auto alpha1 = vshrq_n_u32(vld1q_u32(buffer + x + 4), 24);
+-            auto endpoint0 = vorrq_u32(vceqq_u32(alpha0, vdupq_n_u32(0)), vceqq_u32(alpha0, vdupq_n_u32(255)));
+-            auto endpoint1 = vorrq_u32(vceqq_u32(alpha1, vdupq_n_u32(0)), vceqq_u32(alpha1, vdupq_n_u32(255)));
+-            if (vminvq_u32(vandq_u32(endpoint0, endpoint1)) == 0xffffffffu) continue;
+-            for (uint32_t i = 0; i < 8; ++i) {
++        for (; x + 16 <= region.w(); x += 16) {
++            auto pixels = vld4q_u8(reinterpret_cast<const uint8_t*>(buffer + x));
++            auto endpoint = vorrq_u8(vceqq_u8(pixels.val[3], vdupq_n_u8(0)), vceqq_u8(pixels.val[3], vdupq_n_u8(255)));
++            if (vminvq_u8(endpoint) == 0xffu) continue;
++            for (uint32_t i = 0; i < 16; ++i) {
+                 auto data = buffer[x + i];
+                 auto alpha = A(data);
+                 if (alpha != 0 && alpha != 255) buffer[x + i] = rasterUnpremultiply(data);
+@@ -1860,4 +1878,4 @@
+             }
+         }
+     }
+-}
+\ No newline at end of file
++}

@@ -10,10 +10,21 @@ namespace BabyCheese.Lottie.Editor
     [CustomEditor(typeof(LottieImporter))]
     internal sealed class LottieImporterEditor : ScriptedImporterEditor
     {
+        private bool inspectMissingFontSlots;
+
+        // The imported object contains large baked buffers that must not be materialized just
+        // because its importer settings are visible.
+        public override bool showImportedObject => false;
+
+        protected override bool useAssetDrawPreview => false;
+
         public override void OnInspectorGUI()
         {
             serializedObject.Update();
             SerializedProperty fontMapProperty = serializedObject.FindProperty("fontMap");
+            SerializedProperty nativeRenderScaleProperty =
+                serializedObject.FindProperty("nativeRenderScale");
+            EditorGUILayout.PropertyField(nativeRenderScaleProperty);
             EditorGUILayout.PropertyField(fontMapProperty);
             serializedObject.ApplyModifiedProperties();
 
@@ -27,6 +38,13 @@ namespace BabyCheese.Lottie.Editor
             LottieImporter importer,
             SerializedProperty fontMapProperty)
         {
+            if (!inspectMissingFontSlots)
+            {
+                if (!GUILayout.Button("Inspect Missing Font Slots"))
+                    return;
+                inspectMissingFontSlots = true;
+            }
+
             var imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(importer.assetPath);
             string[] missingFonts = FindMissingFonts(imported);
             if (missingFonts.Length == 0)

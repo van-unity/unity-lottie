@@ -527,6 +527,70 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(color.Kind, Is.EqualTo(LottiePropertyKind.Color));
         }
 
+        [TestCase("gf")]
+        [TestCase("gs")]
+        public void GradientEndpointsPreserveSpatialTangents(string shapeType)
+        {
+            const string template = @"
+            {
+              ""layers"": [{
+                ""shapes"": [{
+                  ""ty"": ""$type"",
+                  ""s"": { ""a"": 1, ""k"": [
+                    { ""t"": 0, ""s"": [10, 20], ""to"": [1, 2], ""ti"": [-3, -4] },
+                    { ""t"": 10, ""s"": [30, 40] }
+                  ] },
+                  ""e"": { ""a"": 1, ""k"": [
+                    { ""t"": 0, ""s"": [50, 60], ""to"": [5, 6], ""ti"": [-7, -8] },
+                    { ""t"": 10, ""s"": [70, 80] }
+                  ] }
+                }]
+              }]
+            }";
+            byte[] bytes = LottiePropertyIrWriter.WriteJson(
+                template.Replace("$type", shapeType));
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(bytes, out var header, out var error),
+                Is.True,
+                error);
+
+            using var storage = new NativeArray<byte>(bytes, Allocator.Temp);
+            LottiePropertyIrPropertyRecord start = FindProperty(
+                bytes,
+                storage,
+                header,
+                "$/layers/0/shapes/0/s");
+            LottiePropertyIrPropertyRecord end = FindProperty(
+                bytes,
+                storage,
+                header,
+                "$/layers/0/shapes/0/e");
+
+            Assert.That(start.Kind, Is.EqualTo(LottiePropertyKind.Shape));
+            Assert.That(start.ValueType, Is.EqualTo(LottiePropertyValueType.Float2));
+            Assert.That(start.UsesSpatialTangents, Is.True);
+            Assert.That(end.Kind, Is.EqualTo(LottiePropertyKind.Shape));
+            Assert.That(end.ValueType, Is.EqualTo(LottiePropertyValueType.Float2));
+            Assert.That(end.UsesSpatialTangents, Is.True);
+
+            LottiePropertyIrKeyframeRecord startKeyframe = LottiePropertyIr.ReadKeyframe(
+                storage,
+                header,
+                start.FirstKeyframe);
+            LottiePropertyIrKeyframeRecord endKeyframe = LottiePropertyIr.ReadKeyframe(
+                storage,
+                header,
+                end.FirstKeyframe);
+            Assert.That(startKeyframe.HasSpatialOut, Is.True);
+            Assert.That(startKeyframe.HasSpatialIn, Is.True);
+            AssertFloat4(startKeyframe.SpatialOut, new float4(1f, 2f, 0f, 0f));
+            AssertFloat4(startKeyframe.SpatialIn, new float4(-3f, -4f, 0f, 0f));
+            Assert.That(endKeyframe.HasSpatialOut, Is.True);
+            Assert.That(endKeyframe.HasSpatialIn, Is.True);
+            AssertFloat4(endKeyframe.SpatialOut, new float4(5f, 6f, 0f, 0f));
+            AssertFloat4(endKeyframe.SpatialIn, new float4(-7f, -8f, 0f, 0f));
+        }
+
         [Test]
         public void PropertyIrScheduledAndDirectEvaluationMatchStaticHoldEasingSpatialAndEndpoints()
         {
@@ -898,6 +962,18 @@ namespace BabyCheese.Lottie.Tests
                     ] } }
                   }]
                 }") ,
+                Throws.TypeOf<FormatException>().With.Message.Contains("spatial tangents"));
+
+            Assert.That(
+                () => LottiePropertyIrWriter.WriteJson(@"
+                {
+                  ""layers"": [{
+                    ""shapes"": [{ ""ty"": ""rc"", ""s"": { ""a"": 1, ""k"": [
+                      { ""t"": 0, ""s"": [10, 20], ""to"": [1, 2] },
+                      { ""t"": 1, ""s"": [20, 30] }
+                    ] } }]
+                  }]
+                }"),
                 Throws.TypeOf<FormatException>().With.Message.Contains("spatial tangents"));
 
             Assert.That(

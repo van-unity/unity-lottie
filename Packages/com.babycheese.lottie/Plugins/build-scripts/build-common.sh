@@ -30,6 +30,10 @@ readonly THORVG_STATIC_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-static-weak-allocators.
 readonly THORVG_UNICODE_TEXT_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-lottie-unicode-text.patch"
 readonly THORVG_MERGE_PATHS_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-lottie-merge-paths.patch"
 readonly THORVG_GEOMETRY_SLOTS_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-lottie-geometry-slots.patch"
+readonly THORVG_DIRTY_REGIONS_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-lottie-dirty-regions.patch"
+readonly THORVG_CONCURRENT_CANVASES_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-concurrent-canvases.patch"
+readonly THORVG_EXACT_NEON_BLEND_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-exact-neon-blend.patch"
+readonly THORVG_RASTER_HOTPATHS_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-raster-hotpaths.patch"
 
 readonly CLIPPER2_VERSION="2.0.1"
 readonly CLIPPER2_REF="Clipper2_2.0.1"
@@ -325,6 +329,98 @@ verify_thorvg_geometry_slots_patch() {
     die "ThorVG geometry-slot patch did not register rectangle size slots"
 }
 
+verify_thorvg_dirty_regions_patch() {
+  local destination="$1"
+  local builder="$destination/src/loaders/lottie/tvgLottieBuilder.cpp"
+  local raster="$destination/src/renderer/cpu_engine/tvgSwRaster.cpp"
+  local renderer="$destination/src/renderer/cpu_engine/tvgSwRenderer.cpp"
+
+  grep -qF 'keep the root unfixed so child damage remains available for partial rendering' "$builder" ||
+    die "ThorVG dirty-region patch did not enable Lottie child damage tracking"
+  if grep -qF 'to<SceneImpl>(comp->root->scene)->size({comp->w, comp->h});' "$builder"; then
+    die "ThorVG dirty-region patch left the Lottie root fixed"
+  fi
+  grep -qF 'void rasterUnpremultiply(RenderSurface* surface, const RenderRegion& region)' "$raster" ||
+    die "ThorVG dirty-region patch did not install region-scoped straight-alpha conversion"
+  grep -qF '#include <arm_neon.h>' "$raster" ||
+    die "ThorVG dirty-region patch did not install arm64 alpha endpoint classification"
+  [[ "$(grep -cF '#if defined(__aarch64__)' "$raster" || true)" == 2 ]] ||
+    die "ThorVG dirty-region patch did not isolate NEON code from non-arm64 builds"
+  grep -qF 'for (; x + 16 <= region.w(); x += 16)' "$raster" ||
+    die "ThorVG dirty-region patch did not scan arm64 alpha endpoints in sixteen-pixel blocks"
+  grep -qF 'vminvq_u8(endpoint) == 0xffu' "$raster" ||
+    die "ThorVG dirty-region patch did not require all sixteen arm64 alpha lanes to be endpoints"
+  grep -qF 'for (; x + 4 <= region.w(); x += 4)' "$raster" ||
+    die "ThorVG dirty-region patch did not retain the portable four-pixel endpoint scan"
+  grep -qF 'if (alpha == 0 || alpha == 255) continue;' "$raster" ||
+    die "ThorVG dirty-region patch did not skip conversion and stores in the scalar tail"
+  grep -qF 'buffer[x] = rasterUnpremultiply(data);' "$raster" ||
+    die "ThorVG dirty-region patch did not preserve partial-alpha conversion"
+  grep -qF 'if (fulldraw || dirtyRegion.deactivated())' "$renderer" ||
+    die "ThorVG dirty-region patch did not preserve full-frame straight-alpha conversion"
+  grep -qF 'rasterUnpremultiply(surface, *p);' "$renderer" ||
+    die "ThorVG dirty-region patch did not convert committed partial regions"
+}
+
+verify_thorvg_concurrent_canvases_patch() {
+  local destination="$1"
+  local raster="$destination/src/renderer/cpu_engine/tvgSwRasterTexmap.h"
+  local renderer="$destination/src/renderer/cpu_engine/tvgSwRenderer.cpp"
+
+  grep -qF 'Keep texture-mapping state isolated when external schedulers draw canvases concurrently.' "$raster" ||
+    die "ThorVG concurrent-canvas patch did not document thread-local texture-mapping state"
+  if grep -qF 'Shared resource, No support threading' "$raster"; then
+    die "ThorVG concurrent-canvas patch left the obsolete non-thread-safe texture-mapping warning"
+  fi
+  grep -qF 'static thread_local float dudx, dvdx;' "$raster" ||
+    die "ThorVG concurrent-canvas patch did not isolate texture-mapping coefficients"
+  grep -qF 'static thread_local float dxdya, dxdyb, dudya, dvdya;' "$raster" ||
+    die "ThorVG concurrent-canvas patch did not isolate texture-mapping edge increments"
+  grep -qF 'static thread_local float xa, xb, ua, va;' "$raster" ||
+    die "ThorVG concurrent-canvas patch did not isolate texture-mapping edge state"
+  if grep -qF 'mpool = mpoolReq();' "$renderer"; then
+    die "ThorVG concurrent-canvas patch left software-renderer scratch pools shared"
+  fi
+  [[ "$(grep -cF 'mpool = new SwMpool(threads);' "$renderer" || true)" == 1 ]] ||
+    die "ThorVG concurrent-canvas patch did not install one renderer-owned scratch pool"
+  [[ "$(grep -cF 'delete(mpool);' "$renderer" || true)" == 1 ]] ||
+    die "ThorVG concurrent-canvas patch did not install scratch-pool cleanup"
+}
+
+verify_thorvg_exact_neon_blend_patch() {
+  local destination="$1"
+  local raster="$destination/src/renderer/cpu_engine/tvgSwRasterNeon.h"
+
+  grep -qF 'uint16x8_t t = vaddw_u8(vmull_u8(c, a), c);' "$raster" ||
+    die "ThorVG exact-NEON patch did not install scalar-equivalent alpha blending"
+  if grep -qF 'uint16x8_t t = vmull_u8(c, a);' "$raster"; then
+    die "ThorVG exact-NEON patch left the inexact alpha blend active"
+  fi
+}
+
+verify_thorvg_raster_hotpaths_patch() {
+  local destination="$1"
+  local common="$destination/src/renderer/cpu_engine/tvgSwCommon.h"
+  local fill="$destination/src/renderer/cpu_engine/tvgSwFill.cpp"
+  local raster="$destination/src/renderer/cpu_engine/tvgSwRaster.cpp"
+
+  grep -qF '#define DEFAULT_POOL_SIZE 65520' "$common" ||
+    die "ThorVG raster-hotpath patch did not install the measured RLE cell-pool size"
+  grep -qF 'void fillLinearSolid(' "$fill" ||
+    die "ThorVG raster-hotpath patch did not install direct opaque linear-gradient fills"
+  grep -qF 'void fillLinearTranslucent(' "$fill" ||
+    die "ThorVG raster-hotpath patch did not install direct translucent linear-gradient fills"
+  grep -qF 'fillMethod().solid(fill, dst, span->y, span->x, span->len);' "$raster" ||
+    die "ThorVG raster-hotpath patch did not route opaque gradient runs directly"
+  grep -qF 'fillMethod().translucent(fill, dst, span->y, span->x, span->len);' "$raster" ||
+    die "ThorVG raster-hotpath patch did not route translucent gradient runs directly"
+  grep -qF 'auto pixels = vld4q_u8(reinterpret_cast<const uint8_t*>(buffer + x));' "$raster" ||
+    die "ThorVG raster-hotpath patch did not install the arm64 alpha-channel scan"
+  if grep -qF 'fillLinearSolidRle' "$common" "$fill" "$raster"; then
+    die "ThorVG raster-hotpath patch retained the rejected row-cache experiment"
+  fi
+}
+
 prepare_thorvg_source() {
   local destination="$1"
 
@@ -333,11 +429,19 @@ prepare_thorvg_source() {
   apply_thorvg_patch "$destination" "$THORVG_UNICODE_TEXT_PATCH"
   apply_thorvg_patch "$destination" "$THORVG_MERGE_PATHS_PATCH"
   apply_thorvg_patch "$destination" "$THORVG_GEOMETRY_SLOTS_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_DIRTY_REGIONS_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_CONCURRENT_CANVASES_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_EXACT_NEON_BLEND_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_RASTER_HOTPATHS_PATCH"
   verify_thorvg_unicode_text_patch "$destination"
   verify_thorvg_merge_paths_patch "$destination"
   verify_thorvg_geometry_slots_patch "$destination"
+  verify_thorvg_dirty_regions_patch "$destination"
+  verify_thorvg_concurrent_canvases_patch "$destination"
+  verify_thorvg_exact_neon_blend_patch "$destination"
+  verify_thorvg_raster_hotpaths_patch "$destination"
   THORVG_BUILD_SOURCE="$destination"
-  log "Prepared ThorVG source with Unicode text, geometry slots, and Clipper2-backed Lottie merge paths"
+  log "Prepared ThorVG source with Unicode text, geometry slots, dirty regions, concurrent canvases, exact raster hotpaths, and Clipper2-backed Lottie merge paths"
 }
 
 prepare_static_thorvg_source() {
@@ -349,10 +453,18 @@ prepare_static_thorvg_source() {
   apply_thorvg_patch "$destination" "$THORVG_UNICODE_TEXT_PATCH"
   apply_thorvg_patch "$destination" "$THORVG_MERGE_PATHS_PATCH"
   apply_thorvg_patch "$destination" "$THORVG_GEOMETRY_SLOTS_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_DIRTY_REGIONS_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_CONCURRENT_CANVASES_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_EXACT_NEON_BLEND_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_RASTER_HOTPATHS_PATCH"
   apply_thorvg_patch "$destination" "$THORVG_STATIC_PATCH"
   verify_thorvg_unicode_text_patch "$destination"
   verify_thorvg_merge_paths_patch "$destination"
   verify_thorvg_geometry_slots_patch "$destination"
+  verify_thorvg_dirty_regions_patch "$destination"
+  verify_thorvg_concurrent_canvases_patch "$destination"
+  verify_thorvg_exact_neon_blend_patch "$destination"
+  verify_thorvg_raster_hotpaths_patch "$destination"
   weak_allocator_count="$(grep -cF '__attribute__((weak))' "$destination/src/renderer/tvgInitializer.cpp" || true)"
   [[ "$weak_allocator_count" == 4 ]] || die "ThorVG static-link allocator patch verification failed"
 
@@ -535,10 +647,17 @@ build_thorvg() {
   local cross_file="$3"
   local library_type="$4"
   local thread_support="$5"
+  local simd_support="$6"
+  local lto_support="$7"
   local source="${THORVG_BUILD_SOURCE:-$THORVG_SOURCE}"
 
+  [[ "$simd_support" == true || "$simd_support" == false ]] ||
+    die "ThorVG SIMD selection must be true or false: $simd_support"
+  [[ "$lto_support" == true || "$lto_support" == false ]] ||
+    die "ThorVG LTO selection must be true or false: $lto_support"
+
   reset_build_directory "$build_directory"
-  log "Configuring ThorVG $THORVG_VERSION ($library_type, threads=$thread_support)"
+  log "Configuring ThorVG $THORVG_VERSION ($library_type, threads=$thread_support, SIMD=$simd_support, LTO=$lto_support)"
   "$MESON_BIN" setup "$build_directory" "$source" \
     --cross-file "$cross_file" \
     --prefix "$prefix" \
@@ -546,6 +665,7 @@ build_thorvg() {
     --buildtype release \
     --strip \
     --wrap-mode nodownload \
+    -Db_lto="$lto_support" \
     -Dcpp_std=c++17 \
     -Db_ndebug=true \
     -Ddefault_library="$library_type" \
@@ -557,7 +677,7 @@ build_thorvg() {
     -Dlog=false \
     -Dpartial=true \
     -Dsavers= \
-    -Dsimd=false \
+    -Dsimd="$simd_support" \
     -Dstatic=true \
     -Dtests=false \
     -Dthreads="$thread_support" \
@@ -596,6 +716,8 @@ build_all_libraries() {
   local cross_file="$2"
   local library_type="$3"
   local thread_support="$4"
+  local simd_support="$5"
+  local lto_support="$6"
   local prefix="$variant_root/prefix"
 
   mkdir -p -- "$prefix"
@@ -603,7 +725,7 @@ build_all_libraries() {
   build_harfbuzz "$variant_root/harfbuzz" "$prefix" "$cross_file" "$library_type"
   build_sheenbidi "$variant_root/sheenbidi" "$prefix" "$cross_file" "$library_type"
   build_text_native "$variant_root/text-native" "$prefix" "$cross_file" "$library_type"
-  build_thorvg "$variant_root/thorvg" "$prefix" "$cross_file" "$library_type" "$thread_support"
+  build_thorvg "$variant_root/thorvg" "$prefix" "$cross_file" "$library_type" "$thread_support" "$simd_support" "$lto_support"
 }
 
 require_artifact() {

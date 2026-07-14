@@ -65,7 +65,7 @@ c_link_args = ['-arch', '$arch', '-isysroot', '$SDK_PATH', '-mmacosx-version-min
 cpp_link_args = ['-arch', '$arch', '-isysroot', '$SDK_PATH', '-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET']
 EOF
 
-  build_all_libraries "$variant_root" "$cross_file" shared true
+  build_all_libraries "$variant_root" "$cross_file" shared true false true
 }
 
 make_universal() {
@@ -183,5 +183,18 @@ readonly THORVG_MERGE_PATHS_SMOKE="$PLATFORM_BUILD_ROOT/thorvg-merge-paths-smoke
   -Wl,-rpath,"$OUTPUT_ROOT" \
   -o "$THORVG_MERGE_PATHS_SMOKE"
 "$THORVG_MERGE_PATHS_SMOKE"
+
+readonly THORVG_CONCURRENT_CANVASES_SMOKE="$PLATFORM_BUILD_ROOT/thorvg-concurrent-canvases-smoke"
+"$CLANGXX_BIN" \
+  -std=c++17 \
+  -arch "$(uname -m)" \
+  -isysroot "$SDK_PATH" \
+  "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
+  -I "$THORVG_BUILD_SOURCE/src/bindings/capi" \
+  "$SCRIPT_DIR/smoke~/thorvg_concurrent_canvases_smoke.cpp" \
+  "$OUTPUT_ROOT/libthorvg.dylib" \
+  -Wl,-rpath,"$OUTPUT_ROOT" \
+  -o "$THORVG_CONCURRENT_CANVASES_SMOKE"
+"$THORVG_CONCURRENT_CANVASES_SMOKE"
 
 log "macOS universal libraries were written to $OUTPUT_ROOT"

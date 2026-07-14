@@ -142,14 +142,42 @@ actionable warning and displays only the baked mesh-able subset.
 
 ## Native parity lane
 
-ThorVG 1.0.7 rasterizes the prepared animation into a persistent RGBA32 buffer
-shown on a world-space quad. The checked-in ThorVG patch adds Lottie merge-path
-parsing and Clipper2-backed Boolean modes 1–5, including transforms, fill rules,
-adaptive cubic flattening, Trim/Repeater ordering, and nested-group modifier
-scope. A second patch makes ThorVG text iteration Unicode-scalar aware. A third
-patch gives rectangle position/size/radius slots their real geometry owner and
-rejects unsupported ownerless slots, preventing a native apply-time crash while
-preserving transactional reset/copy behavior.
+ThorVG 1.0.7 rasterizes the prepared animation directly into a persistent
+Unity RGBA32 texture shown on a world-space quad. Independent canvases are
+evaluated concurrently by Unity jobs while ThorVG's internal worker count stays
+at zero, the measured best setting for the four-animation Android workload.
+Tracked ThorVG changes isolate each canvas's scratch state and preserve Lottie
+child damage so moving content redraws and straight-alpha conversion stay
+within dirty regions. Unity's `Texture2D.Apply` still uploads each complete
+native surface; dirty tracking reduces CPU raster/conversion work, not the
+upload extent. The other checked-in patches provide Lottie merge modes
+1–5, Unicode-scalar text iteration, and safe rectangle position/size/radius
+slots.
+
+Each imported asset has a **Native Render Scale** setting from `0.01` through
+`1.0`, defaulting to `1.0`. It explicitly selects the ThorVG render-target
+resolution at import time; for example, a 500 × 300 animation at `0.5` requests
+a 250 × 150 texture while its logical dimensions and world-space quad remain
+500 × 300. The runtime never chooses a lower scale automatically. An oversized
+request fails native preparation with an instruction to lower the importer
+setting instead of silently changing fidelity.
+
+Playback passes continuous frame positions to the selected backend. The
+library neither quantizes source FPS nor writes `Application.targetFrameRate`;
+applications remain responsible for their own presentation target. The
+repository benchmark app requests 60 FPS explicitly.
+
+The four repository benchmark assets deliberately opt into Native Render Scale
+`0.25` to demonstrate application-owned quality/performance control. The
+importer and package defaults remain `1.0`, and both repository URP quality
+assets retain 4× MSAA. The benchmark scene also disables its decorative
+full-screen camera post-processing without changing the animation layers.
+
+On the OnePlus BE2013/N100, the optimized scale-1 control improved measured
+presentation from 20.916 to 35.070 FPS. The explicitly tailored sample held
+59.855 FPS across 750 presentation intervals at 60 Hz, with a 17.108 ms p95
+and no interval over 20 ms. See [RUN_REPORT.md](RUN_REPORT.md) for matched
+configuration, frame-pacing, CPU, memory, thermal, and artifact evidence.
 
 Native artifacts are checked in for:
 
@@ -239,8 +267,9 @@ must enable equivalent MSAA on every URP asset used by Lottie cameras.
 
 The `LottieRenderer` Inspector shows import metadata, feature/diagnostic text,
 runtime route, playback controls, and a scrubbable edit-mode timeline using the
-real runtime backend. The importer Inspector exposes missing font slots and a
-font-map assignment workflow.
+real runtime backend. The importer Inspector exposes **Native Render Scale**,
+missing font slots, and a font-map assignment
+workflow without materializing the imported animation's large baked buffers.
 
 The `World-Space Playback` sample can be imported through Package Manager.
 
@@ -260,25 +289,28 @@ The `World-Space Playback` sample can be imported through Package Manager.
   render text-only or other native-only content.
 - iOS and WebGL use `__Internal`; a missing/stripped archive or entry point is a
   player link failure and cannot be recovered by managed runtime fallback.
-- Android/iOS signed-device runtime, Windows/Linux players, CoreCLR players,
+- iOS signed-device runtime, Windows/Linux players, CoreCLR players,
   macOS IL2CPP, and a broad reference-image/device performance matrix remain
   additional release-validation work.
 
 ## Verification status
 
-The final Unity `6000.3.10f1` macOS Metal certification passed 249/249 EditMode
-and 33/33 PlayMode tests with zero failures, skips, or inconclusive results and
-no package compiler/shader diagnostics. Coverage includes clean golden import,
+The latest Unity `6000.3.10f1` certification passed 262/262 EditMode tests and
+38/38 macOS Metal PlayMode tests with zero failures, skips, or inconclusive
+results. Coverage includes clean golden import,
 native and forced-managed two-loop visible playback, zero steady-state managed
 allocation, 25 managed instances, geometry/color bindings, native lifecycle,
-straight-alpha, lit/Forward+/MSAA, merge modes, and semantic parity snapshots.
+straight-alpha, dimensions/transparency, masks/effects/themes at reduced native
+scale, lit/Forward+/MSAA, merge modes, and semantic parity snapshots.
 
 All four native scripts rebuilt their final artifacts from clean pins. Fresh
 Unity players built with zero BuildReport errors/warnings for macOS Mono,
 Android ARM64 IL2CPP, WebGL, and iOS DeviceSDK. The macOS GUI/Metal and WebGL
 browser players completed the native two-loop/dynamic-text smoke. Android's APK
-passed 16 KiB zip alignment and exact packaged-library identity; no Android
-device was attached. The iOS export completed a signing-disabled device link
+passed 16 KiB zip alignment and exact packaged-library identity. On the OnePlus
+BE2013, all four exact frame streams, the exhaustive arm64 blend probe, and the
+four-canvas concurrency stress passed; benchmark results are in
+`RUN_REPORT.md`. The iOS export completed a signing-disabled device link
 with the exact isolated archive, zero duplicate/package warnings, and no static
 archive embedded in the app; no signing identity/device was available.
 

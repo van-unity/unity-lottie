@@ -1,0 +1,132 @@
+diff --git a/src/loaders/lottie/tvgLottieBuilder.cpp b/src/loaders/lottie/tvgLottieBuilder.cpp
+--- a/src/loaders/lottie/tvgLottieBuilder.cpp
++++ b/src/loaders/lottie/tvgLottieBuilder.cpp
+@@ -1783,6 +1783,5 @@ void LottieBuilder::build(LottieComposition* comp)
+     clip->appendRect(0, 0, comp->w, comp->h);
+     comp->root->scene->clip(clip);
+ 
+-    //turn off partial rendering for children
+-    to<SceneImpl>(comp->root->scene)->size({comp->w, comp->h});
++    //keep the root unfixed so child damage remains available for partial rendering
+ }
+diff --git a/src/renderer/cpu_engine/tvgSwCommon.h b/src/renderer/cpu_engine/tvgSwCommon.h
+--- a/src/renderer/cpu_engine/tvgSwCommon.h
++++ b/src/renderer/cpu_engine/tvgSwCommon.h
+@@ -529,5 +529,6 @@ void rasterGrayscale8(uint8_t* dst, uint8_t val, uint32_t offset, int32_t len);
+ void rasterXYFlip(uint32_t* src, uint32_t* dst, int32_t stride, int32_t w, int32_t h, const RenderRegion& bbox, bool flipped);
+ void rasterUnpremultiply(RenderSurface* surface);
++void rasterUnpremultiply(RenderSurface* surface, const RenderRegion& region);
+ void rasterPremultiply(RenderSurface* surface);
+ bool rasterConvertCS(RenderSurface* surface, ColorSpace to);
+ uint32_t rasterUnpremultiply(uint32_t data);
+diff --git a/src/renderer/cpu_engine/tvgSwRaster.cpp b/src/renderer/cpu_engine/tvgSwRaster.cpp
+--- a/src/renderer/cpu_engine/tvgSwRaster.cpp
++++ b/src/renderer/cpu_engine/tvgSwRaster.cpp
+@@ -23,6 +23,10 @@
+ #include "tvgRender.h"
+ #include "tvgSwCommon.h"
+ 
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
++
+ /************************************************************************/
+ /* Internal Class Implementation                                        */
+ /************************************************************************/
+@@ -1592,23 +1596,68 @@ uint32_t rasterUnpremultiply(uint32_t data)
+ }
+ 
+ 
+-void rasterUnpremultiply(RenderSurface* surface)
++void rasterUnpremultiply(RenderSurface* surface, const RenderRegion& region)
+ {
+-    if (surface->channelSize != sizeof(uint32_t)) return;
+-
+-    TVGLOG("SW_ENGINE", "Unpremultiply [Size: %d x %d]", surface->w, surface->h);
++    if (surface->channelSize != sizeof(uint32_t) || region.invalid()) return;
+ 
+     //OPTIMIZE_ME: +SIMD
+-    for (uint32_t y = 0; y < surface->h; y++) {
+-        auto buffer = surface->buf32 + surface->stride * y;
+-        for (uint32_t x = 0; x < surface->w; ++x) {
++    auto buffer = surface->buf32 + (surface->stride * region.y()) + region.x();
++    for (uint32_t y = 0; y < region.h(); ++y, buffer += surface->stride) {
++        uint32_t x = 0;
++#if defined(__aarch64__)
++        for (; x + 8 <= region.w(); x += 8) {
++            auto alpha0 = vshrq_n_u32(vld1q_u32(buffer + x), 24);
++            auto alpha1 = vshrq_n_u32(vld1q_u32(buffer + x + 4), 24);
++            auto endpoint0 = vorrq_u32(vceqq_u32(alpha0, vdupq_n_u32(0)), vceqq_u32(alpha0, vdupq_n_u32(255)));
++            auto endpoint1 = vorrq_u32(vceqq_u32(alpha1, vdupq_n_u32(0)), vceqq_u32(alpha1, vdupq_n_u32(255)));
++            if (vminvq_u32(vandq_u32(endpoint0, endpoint1)) == 0xffffffffu) continue;
++            for (uint32_t i = 0; i < 8; ++i) {
++                auto data = buffer[x + i];
++                auto alpha = A(data);
++                if (alpha != 0 && alpha != 255) buffer[x + i] = rasterUnpremultiply(data);
++            }
++        }
++#else
++        for (; x + 4 <= region.w(); x += 4) {
++            auto data0 = buffer[x];
++            auto data1 = buffer[x + 1];
++            auto data2 = buffer[x + 2];
++            auto data3 = buffer[x + 3];
++            auto alpha0 = A(data0);
++            auto alpha1 = A(data1);
++            auto alpha2 = A(data2);
++            auto alpha3 = A(data3);
++            if ((alpha0 == 0 || alpha0 == 255) &&
++                (alpha1 == 0 || alpha1 == 255) &&
++                (alpha2 == 0 || alpha2 == 255) &&
++                (alpha3 == 0 || alpha3 == 255)) continue;
++            if (alpha0 != 0 && alpha0 != 255) buffer[x] = rasterUnpremultiply(data0);
++            if (alpha1 != 0 && alpha1 != 255) buffer[x + 1] = rasterUnpremultiply(data1);
++            if (alpha2 != 0 && alpha2 != 255) buffer[x + 2] = rasterUnpremultiply(data2);
++            if (alpha3 != 0 && alpha3 != 255) buffer[x + 3] = rasterUnpremultiply(data3);
++        }
++#endif
++        for (; x < region.w(); ++x) {
+-            buffer[x] = rasterUnpremultiply(buffer[x]);
++            auto data = buffer[x];
++            auto alpha = A(data);
++            if (alpha == 0 || alpha == 255) continue;
++            buffer[x] = rasterUnpremultiply(data);
+         }
+     }
+     surface->premultiplied = false;
+ }
+ 
+ 
++void rasterUnpremultiply(RenderSurface* surface)
++{
++    if (surface->channelSize != sizeof(uint32_t)) return;
++
++    TVGLOG("SW_ENGINE", "Unpremultiply [Size: %d x %d]", surface->w, surface->h);
++
++    rasterUnpremultiply(surface, {{0, 0}, {static_cast<int32_t>(surface->w), static_cast<int32_t>(surface->h)}});
++}
++
++
+ void rasterPremultiply(RenderSurface* surface)
+ {
+     ScopedLock lock(surface->key);
+diff --git a/src/renderer/cpu_engine/tvgSwRenderer.cpp b/src/renderer/cpu_engine/tvgSwRenderer.cpp
+--- a/src/renderer/cpu_engine/tvgSwRenderer.cpp
++++ b/src/renderer/cpu_engine/tvgSwRenderer.cpp
+@@ -350,7 +350,15 @@ bool SwRenderer::postRender()
+ {
+     //Unmultiply alpha if needed
+     if (surface->cs == ColorSpace::ABGR8888S || surface->cs == ColorSpace::ARGB8888S) {
+-        rasterUnpremultiply(surface);
++        if (fulldraw || dirtyRegion.deactivated()) {
++            rasterUnpremultiply(surface);
++        } else {
++            for (int idx = 0; idx < RenderDirtyRegion::PARTITIONING; ++idx) {
++                ARRAY_FOREACH(p, dirtyRegion.get(idx)) {
++                    rasterUnpremultiply(surface, *p);
++                }
++            }
++        }
+     }
+ 
+     dirtyRegion.clear();

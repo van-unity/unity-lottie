@@ -65,7 +65,7 @@ c_args = ['-DHB_NO_MT=1']
 cpp_args = ['-DHB_NO_MT=1']
 EOF
 
-build_all_libraries "$PLATFORM_BUILD_ROOT" "$CROSS_FILE" static false
+build_all_libraries "$PLATFORM_BUILD_ROOT" "$CROSS_FILE" static false false true
 
 copy_artifact "$PREFIX/lib/libfreetype.a" "$OUTPUT_ROOT/libfreetype.a" 644
 copy_artifact "$PREFIX/lib/libharfbuzz.a" "$OUTPUT_ROOT/libharfbuzz.a" 644

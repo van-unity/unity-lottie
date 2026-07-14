@@ -11,12 +11,18 @@ using UnityEngine;
 
 namespace BabyCheese.Lottie.Editor
 {
-    [ScriptedImporter(11, new[] { "tgs", "lottie" }, new[] { "json" })]
+    [ScriptedImporter(14, new[] { "tgs", "lottie" }, new[] { "json" })]
     internal sealed class LottieImporter : ScriptedImporter
     {
         [SerializeField, Tooltip(
             "Optional deterministic font mappings and dynamic-text declarations used while importing text layers.")]
         private LottieFontMapAsset fontMap;
+
+        [SerializeField, Range(
+            LottieAsset.MinimumNativeRenderScale,
+            LottieAsset.MaximumNativeRenderScale), Tooltip(
+            "Scales the native ThorVG render-target resolution without changing the animation's logical or world size.")]
+        private float nativeRenderScale = 1f;
 
         public override void OnImportAsset(AssetImportContext context)
         {
@@ -48,6 +54,14 @@ namespace BabyCheese.Lottie.Editor
                 }
 
                 ImportInvalidLottie(context, exception.Message);
+                return;
+            }
+            if (!LottieAsset.IsNativeRenderScaleValid(nativeRenderScale))
+            {
+                ImportInvalidLottie(
+                    context,
+                    "Native Render Scale must be finite and in the inclusive range 0.01 to 1; " +
+                    $"received {nativeRenderScale.ToString("R", CultureInfo.InvariantCulture)}.");
                 return;
             }
 
@@ -191,7 +205,8 @@ namespace BabyCheese.Lottie.Editor
                         themes,
                         importedBindings.ToArray(),
                         propertyIr,
-                        textBake.Plan);
+                        textBake.Plan,
+                        nativeRenderScale);
 
                     imported.Add(animation.Id, asset);
                     importedInOrder.Add(asset);

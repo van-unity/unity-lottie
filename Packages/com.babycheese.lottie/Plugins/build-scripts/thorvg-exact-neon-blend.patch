@@ -1,0 +1,14 @@
+diff --git a/src/renderer/cpu_engine/tvgSwRasterNeon.h b/src/renderer/cpu_engine/tvgSwRasterNeon.h
+--- a/src/renderer/cpu_engine/tvgSwRasterNeon.h
++++ b/src/renderer/cpu_engine/tvgSwRasterNeon.h
+@@ -35,7 +35,9 @@
+ 
+ static inline uint8x8_t ALPHA_BLEND(uint8x8_t c, uint8x8_t a)
+ {
+-    uint16x8_t t = vmull_u8(c, a);
++    //Match scalar ALPHA_BLEND's c * (a + 1) exactly, including a == 255.
++    //Adding c after widening avoids the uint8 overflow that a + 1 would cause.
++    uint16x8_t t = vaddw_u8(vmull_u8(c, a), c);
+     return vshrn_n_u16(t, 8);
+ }
+ 

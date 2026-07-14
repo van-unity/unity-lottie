@@ -356,26 +356,35 @@ Shader "BabyCheese/Lottie/Unlit"
             half4 Frag(Varyings input) : SV_Target
             {
                 UNITY_SETUP_INSTANCE_ID(input);
-                half4 paintColor = input.color;
-                if (abs(input.gradientSelector) > 0.5)
-                {
-                    paintColor = SampleLottieGradient(
-                        input.gradientCoordinate,
-                        input.gradientSelector);
-                    paintColor.a *= input.color.a;
-                }
-#if !defined(UNITY_COLORSPACE_GAMMA)
-                // Lottie JSON and ThorVG surface bytes are sRGB. Interpolate stop bytes in
-                // their source space, then decode once just like the native texture sampler.
-                paintColor.rgb = LottieSrgbToLinear(paintColor.rgb);
-#endif
-                half alpha = paintColor.a * _Opacity;
-                half4 vertexColor = half4(paintColor.rgb * alpha, alpha);
-                half4 textureColor = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, input.uv);
-                half textureAlpha = textureColor.a * input.color.a * _Opacity;
-                textureColor = half4(textureColor.rgb * input.color.rgb * textureAlpha, textureAlpha);
                 float useTexture = UNITY_ACCESS_INSTANCED_PROP(LottiePerInstance, _UseTexture);
-                half4 outputColor = lerp(vertexColor, textureColor, useTexture);
+                half4 outputColor;
+                UNITY_BRANCH
+                if (useTexture > 0.5)
+                {
+                    half4 textureColor = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, input.uv);
+                    half textureAlpha = textureColor.a * input.color.a * _Opacity;
+                    outputColor = half4(
+                        textureColor.rgb * input.color.rgb * textureAlpha,
+                        textureAlpha);
+                }
+                else
+                {
+                    half4 paintColor = input.color;
+                    if (abs(input.gradientSelector) > 0.5)
+                    {
+                        paintColor = SampleLottieGradient(
+                            input.gradientCoordinate,
+                            input.gradientSelector);
+                        paintColor.a *= input.color.a;
+                    }
+#if !defined(UNITY_COLORSPACE_GAMMA)
+                    // Lottie JSON and ThorVG surface bytes are sRGB. Interpolate stop bytes in
+                    // their source space, then decode once just like the native texture sampler.
+                    paintColor.rgb = LottieSrgbToLinear(paintColor.rgb);
+#endif
+                    half alpha = paintColor.a * _Opacity;
+                    outputColor = half4(paintColor.rgb * alpha, alpha);
+                }
 #if defined(_LOTTIE_LIT)
                 half3 normalWS = normalize(input.normalWS);
                 half3 directionToCameraWS = normalize(_WorldSpaceCameraPos.xyz - input.positionWS);

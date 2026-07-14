@@ -127,12 +127,16 @@ namespace BabyCheese.Lottie
     /// <summary>Immutable import result consumed by every renderer instance.</summary>
     public sealed class LottieAsset : ScriptableObject
     {
+        internal const float MinimumNativeRenderScale = 0.01f;
+        internal const float MaximumNativeRenderScale = 1f;
+
         [SerializeField] private bool isValid;
         [SerializeField] private string animationId;
         [SerializeField] private string animationName;
         [SerializeField] private string sourceVersion;
         [SerializeField] private int width;
         [SerializeField] private int height;
+        [SerializeField] private float nativeRenderScale = 1f;
         [SerializeField] private float frameRate;
         [SerializeField] private float inFrame;
         [SerializeField] private float outFrame;
@@ -166,6 +170,10 @@ namespace BabyCheese.Lottie
         public string SourceVersion => sourceVersion;
         public int Width => width;
         public int Height => height;
+        public float NativeRenderScale => nativeRenderScale;
+        public Vector2Int RequestedNativeTextureSize => new Vector2Int(
+            CalculateRequestedNativeTextureDimension(width, nativeRenderScale),
+            CalculateRequestedNativeTextureDimension(height, nativeRenderScale));
         public float FrameRate => frameRate;
         public float InFrame => inFrame;
         public float OutFrame => outFrame;
@@ -495,7 +503,8 @@ namespace BabyCheese.Lottie
             LottieTheme[] importedThemes,
             LottieBinding[] importedBindings,
             byte[] importedPropertyIr,
-            LottieTextPlan importedTextPlan)
+            LottieTextPlan importedTextPlan,
+            float importedNativeRenderScale = 1f)
         {
             DisposeGeometryArena();
             animationId = importedAnimationId ?? string.Empty;
@@ -503,6 +512,7 @@ namespace BabyCheese.Lottie
             sourceVersion = importedVersion ?? string.Empty;
             width = importedWidth;
             height = importedHeight;
+            nativeRenderScale = importedNativeRenderScale;
             frameRate = importedFrameRate;
             inFrame = importedInFrame;
             outFrame = importedOutFrame;
@@ -551,8 +561,27 @@ namespace BabyCheese.Lottie
                 textPlan);
             bool validBindings = ValidateBindings(bindings);
             isValid = width > 0 && height > 0 && frameRate > 0f && outFrame > inFrame &&
+                      IsNativeRenderScaleValid(nativeRenderScale) &&
                       sourceJsonUtf8.Length > 0 && validBakedIr && validPropertyIr &&
                       validThemes && validBindings && validTextPlan;
+        }
+
+        internal static bool IsNativeRenderScaleValid(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value) &&
+                   value >= MinimumNativeRenderScale && value <= MaximumNativeRenderScale;
+        }
+
+        private static int CalculateRequestedNativeTextureDimension(
+            int logicalDimension,
+            float scale)
+        {
+            if (logicalDimension <= 0 || !IsNativeRenderScaleValid(scale))
+                return 1;
+            decimal scaledDimension = decimal.Floor(logicalDimension * (decimal)scale);
+            if (scaledDimension < 1m)
+                return 1;
+            return scaledDimension >= int.MaxValue ? int.MaxValue : (int)scaledDimension;
         }
 
         public bool HasTheme(string themeId)

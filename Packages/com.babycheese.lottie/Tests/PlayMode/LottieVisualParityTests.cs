@@ -17,6 +17,8 @@ namespace BabyCheese.Lottie.Tests
         private const string RenderDrivenPath = "Assets/__BabyCheeseRenderDrivenVisual.json";
         private const string LinearGradientPath = "Assets/__BabyCheeseLinearGradientVisual.json";
         private const string RadialGradientPath = "Assets/__BabyCheeseRadialGradientVisual.json";
+        private const string DefaultScaleGoldenPath =
+            "Assets/__BabyCheeseDefaultScaleGolden.lottie";
         private const string AirbnbFixtureRoot =
             "Packages/com.babycheese.lottie/Tests/Fixtures/AirbnbSnapshots";
         private const int TestLayer = 30;
@@ -25,6 +27,7 @@ namespace BabyCheese.Lottie.Tests
         public void DeleteGeneratedGoldenFixture()
         {
             GoldenTestAsset.DeleteGeneratedFixture();
+            AssetDatabase.DeleteAsset(DefaultScaleGoldenPath);
         }
 
         [UnityTest]
@@ -37,12 +40,15 @@ namespace BabyCheese.Lottie.Tests
                     $"Repository regression requires '{GoldenTestAsset.RepositoryFixturePath}', " +
                     $"but deterministic discovery selected '{goldenPath}'.");
             }
+            AssetDatabase.DeleteAsset(DefaultScaleGoldenPath);
+            File.Copy(goldenPath, DefaultScaleGoldenPath, true);
             AssetDatabase.ImportAsset(
-                goldenPath,
+                DefaultScaleGoldenPath,
                 ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
-            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(goldenPath);
+            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(DefaultScaleGoldenPath);
             Assert.That(asset, Is.Not.Null);
             Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            Assert.That(asset.NativeRenderScale, Is.EqualTo(1f));
 
             var renderObject = new GameObject("Lottie Visual Parity Subject");
             renderObject.SetActive(false);
@@ -134,6 +140,7 @@ namespace BabyCheese.Lottie.Tests
                 Object.Destroy(target);
                 Object.Destroy(cameraObject);
                 Object.Destroy(renderObject);
+                AssetDatabase.DeleteAsset(DefaultScaleGoldenPath);
             }
 
             yield return null;
@@ -429,6 +436,107 @@ namespace BabyCheese.Lottie.Tests
                         $"{middle.VisibleFraction(texture.width * texture.height):0.0000}, " +
                         $"partial alpha {initial.PartialAlphaPixels} -> {middle.PartialAlphaPixels}, " +
                         $"semantic hash {initial.QuantizedHash:x16} -> {middle.QuantizedHash:x16}.");
+                }
+                finally
+                {
+                    Object.Destroy(renderObject);
+                    Object.Destroy(asset);
+                }
+                yield return null;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ScaledNativeMasksAndEffectsRetainCoverageAndPartialAlphaSemantics()
+        {
+            var fixtures = new (string Name, LottieFeature Feature)[]
+            {
+                ("Masks.json", LottieFeature.Masks),
+                ("StaticShadow.json", LottieFeature.Effects),
+                ("FillBlur.json", LottieFeature.Effects)
+            };
+            byte[] validationBakedIr = CreateEmptyValidationBakedIr();
+
+            for (var fixtureIndex = 0; fixtureIndex < fixtures.Length; fixtureIndex++)
+            {
+                (string fixtureName, LottieFeature feature) = fixtures[fixtureIndex];
+                byte[] source = File.ReadAllBytes(Path.Combine(AirbnbFixtureRoot, fixtureName));
+                SnapshotMetadata metadata = JsonUtility.FromJson<SnapshotMetadata>(
+                    Encoding.UTF8.GetString(source));
+                Assert.That(metadata, Is.Not.Null, fixtureName);
+
+                var asset = ScriptableObject.CreateInstance<LottieAsset>();
+                asset.name = $"{fixtureName} half scale";
+                asset.SetImportedData(
+                    fixtureName,
+                    fixtureName,
+                    metadata.v,
+                    metadata.w,
+                    metadata.h,
+                    metadata.fr,
+                    metadata.ip,
+                    metadata.op,
+                    RenderPath.Native,
+                    feature,
+                    "official Airbnb half-scale snapshot",
+                    string.Empty,
+                    validationBakedIr,
+                    source,
+                    Array.Empty<LottieMarker>(),
+                    Array.Empty<LottieLayerRouteInfo>(),
+                    string.Empty,
+                    Array.Empty<LottieTheme>(),
+                    Array.Empty<LottieBinding>(),
+                    Array.Empty<byte>(),
+                    LottieTextPlan.Empty(),
+                    0.5f);
+                Assert.That(asset.IsValid, Is.True, fixtureName);
+                Assert.That(asset.NativeRenderScale, Is.EqualTo(0.5f), fixtureName);
+                Assert.That(
+                    asset.RequestedNativeTextureSize,
+                    Is.EqualTo(new Vector2Int(
+                        Mathf.Max(1, Mathf.FloorToInt(metadata.w * 0.5f)),
+                        Mathf.Max(1, Mathf.FloorToInt(metadata.h * 0.5f)))),
+                    fixtureName);
+
+                var renderObject = new GameObject($"Scaled native snapshot {fixtureName}");
+                renderObject.SetActive(false);
+                var renderer = renderObject.AddComponent<LottieRenderer>();
+                renderer.PlayOnEnable = false;
+                renderer.BackendPreference = LottieBackendPreference.Native;
+                renderer.Asset = asset;
+                renderObject.SetActive(true);
+                yield return null;
+
+                try
+                {
+                    renderer.SeekFrame(metadata.ip);
+                    Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Native), fixtureName);
+                    var texture = renderer.OutputTexture as Texture2D;
+                    Assert.That(texture, Is.Not.Null, fixtureName);
+                    Assert.That(
+                        new Vector2Int(texture.width, texture.height),
+                        Is.EqualTo(asset.RequestedNativeTextureSize),
+                        fixtureName);
+
+                    SnapshotSemantics initial = SummarizeSnapshot(
+                        texture.GetRawTextureData<Color32>());
+                    renderer.SeekFrame(Mathf.Lerp(metadata.ip, metadata.op, 0.5f));
+                    SnapshotSemantics middle = SummarizeSnapshot(
+                        texture.GetRawTextureData<Color32>());
+                    int pixelCount = texture.width * texture.height;
+                    AssertSnapshotSemantics(fixtureName, pixelCount, initial, middle);
+                    Assert.That(
+                        initial.PartialAlphaPixels + middle.PartialAlphaPixels,
+                        Is.GreaterThan(0),
+                        $"{fixtureName} lost all fractional coverage at half render scale.");
+
+                    Debug.Log(
+                        $"Lottie scaled native fixture {fixtureName}: " +
+                        $"{metadata.w}x{metadata.h} -> {texture.width}x{texture.height}, " +
+                        $"coverage {initial.VisibleFraction(pixelCount):0.0000} -> " +
+                        $"{middle.VisibleFraction(pixelCount):0.0000}, " +
+                        $"partial alpha {initial.PartialAlphaPixels} -> {middle.PartialAlphaPixels}.");
                 }
                 finally
                 {
