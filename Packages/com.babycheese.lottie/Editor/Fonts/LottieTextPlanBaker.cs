@@ -41,14 +41,17 @@ namespace BabyCheese.Lottie.Editor
             IReadOnlyList<LottieContainerResource> embeddedFonts,
             LottieFontMapAsset fontMap = null,
             IReadOnlyList<LottieBinding> runtimeBindings = null,
-            bool? nativeTextAvailable = null)
+            bool? nativeTextAvailable = null,
+            Func<float, string, bool> cancellation = null)
         {
             if (sourceRoot == null)
                 throw new ArgumentNullException(nameof(sourceRoot));
             embeddedFonts ??= Array.Empty<LottieContainerResource>();
             runtimeBindings ??= Array.Empty<LottieBinding>();
             string resolvedAnimationId = animationId ?? string.Empty;
+            ThrowIfCancelled(cancellation, 0f, "Cloning imported text data");
             var renderRoot = (JObject)sourceRoot.DeepClone();
+            ThrowIfCancelled(cancellation, 0.03f, "Scanning imported text layers");
             List<LayerSource> textLayers = FindTextLayers(renderRoot);
             if (textLayers.Count == 0)
             {
@@ -60,6 +63,7 @@ namespace BabyCheese.Lottie.Editor
                     mappedBindings,
                     emptyDiagnostics,
                     ref emptyComplete);
+                ThrowIfCancelled(cancellation, 1f, "Text preparation complete");
                 return new LottieTextBakeResult(
                     new LottieTextPlan(
                         Array.Empty<LottieTextFontPlan>(),
@@ -78,6 +82,10 @@ namespace BabyCheese.Lottie.Editor
                 var mappedRuntimeTextBindings = new HashSet<string>(StringComparer.Ordinal);
                 for (var layerIndex = 0; layerIndex < textLayers.Count; layerIndex++)
                 {
+                    ThrowIfCancelled(
+                        cancellation,
+                        Progress(0.08f, 0.9f, layerIndex, textLayers.Count),
+                        "Validating text while the native text ABI is unavailable");
                     LayerSource layer = textLayers[layerIndex];
                     string layerName = ReadString(layer.Json["nm"]);
                     int importedLayerIndex = ReadInt(layer.Json["ind"], -1);
@@ -112,6 +120,7 @@ namespace BabyCheese.Lottie.Editor
                     "variant; the renderer will use only the managed mesh-able subset. " +
                     "Reimport in an editor where the native text ABI is packaged to " +
                     "enable text rendering.");
+                ThrowIfCancelled(cancellation, 1f, "Text fallback preparation complete");
                 return new LottieTextBakeResult(
                     new LottieTextPlan(
                         Array.Empty<LottieTextFontPlan>(),
@@ -134,6 +143,7 @@ namespace BabyCheese.Lottie.Editor
             var requiresDedicatedRuntime = false;
             var staticRewriteFailed = false;
             var hasRuntimeTemplate = false;
+            ThrowIfCancelled(cancellation, 0.06f, "Parsing imported font declarations");
             List<FontRequest> requests = ParseFontRequests(renderRoot, diagnostics, ref complete);
             var resolvedFonts = new List<ResolvedFont>();
             var resolvedById = new Dictionary<string, ResolvedFont>(StringComparer.Ordinal);
@@ -142,6 +152,10 @@ namespace BabyCheese.Lottie.Editor
             {
                 for (var index = 0; index < requests.Count; index++)
                 {
+                    ThrowIfCancelled(
+                        cancellation,
+                        Progress(0.08f, 0.2f, index, requests.Count),
+                        "Resolving imported fonts");
                     FontRequest request = requests[index];
                     if (!TryResolveRequest(
                             resolvedAnimationId,
@@ -197,7 +211,12 @@ namespace BabyCheese.Lottie.Editor
                 IReadOnlyList<LottieBundledFont> bundledDefinitions;
                 try
                 {
-                    bundledDefinitions = LottieBundledNotoCatalog.Load();
+                    ThrowIfCancelled(cancellation, 0.2f, "Loading bundled font fallbacks");
+                    bundledDefinitions = LottieBundledNotoCatalog.Load(
+                        (progress, stage) => cancellation != null && cancellation(
+                            0.2f + 0.04f * Math.Max(0f, Math.Min(1f, progress)),
+                            stage));
+                    ThrowIfCancelled(cancellation, 0.24f, "Loaded bundled font fallbacks");
                 }
                 catch (Exception exception) when (
                     exception is InvalidDataException ||
@@ -214,6 +233,10 @@ namespace BabyCheese.Lottie.Editor
                 }
                 for (var index = 0; index < bundledDefinitions.Count; index++)
                 {
+                    ThrowIfCancelled(
+                        cancellation,
+                        Progress(0.24f, 0.3f, index, bundledDefinitions.Count),
+                        "Preparing bundled font fallbacks");
                     LottieBundledFont definition = bundledDefinitions[index];
                     if (!TryCreateResolved(
                             definition.Id,
@@ -263,6 +286,20 @@ namespace BabyCheese.Lottie.Editor
 
                 for (var layerNumber = 0; layerNumber < textLayers.Count; layerNumber++)
                 {
+                    float layerStart = Progress(
+                        0.3f,
+                        0.8f,
+                        layerNumber,
+                        textLayers.Count);
+                    float layerEnd = Progress(
+                        0.3f,
+                        0.8f,
+                        layerNumber + 1,
+                        textLayers.Count);
+                    ThrowIfCancelled(
+                        cancellation,
+                        layerStart,
+                        $"Preparing text layer {layerNumber + 1} of {textLayers.Count}");
                     LayerSource layer = textLayers[layerNumber];
                     string layerName = ReadString(layer.Json["nm"]);
                     int layerIndex = ReadInt(layer.Json["ind"], -1);
@@ -293,6 +330,15 @@ namespace BabyCheese.Lottie.Editor
                     var bakedDocuments = new List<BakedDocument>(documents.Count);
                     for (var documentIndex = 0; documentIndex < documents.Count; documentIndex++)
                     {
+                        float documentProgress = Progress(
+                            layerStart,
+                            layerEnd,
+                            documentIndex,
+                            Math.Max(1, documents.Count));
+                        ThrowIfCancelled(
+                            cancellation,
+                            documentProgress,
+                            $"Shaping text document {documentIndex + 1} of {documents.Count}");
                         DocumentSource document = documents[documentIndex];
                         string runtimeTextMarker = runtimeMarkerPrefix + "_text_" +
                             layer.CompositionSlot.ToString(CultureInfo.InvariantCulture) + "_" +
@@ -349,11 +395,22 @@ namespace BabyCheese.Lottie.Editor
                                 Array.Empty<ShapedRun>()));
                             continue;
                         }
+                        ThrowIfCancelled(
+                            cancellation,
+                            documentProgress,
+                            $"Shaped text document {documentIndex + 1} of {documents.Count}");
 
                         var shaped = new ShapedRun[runs.Length];
                         var planRuns = new LottieTextBakedRun[runs.Length];
                         for (var runIndex = 0; runIndex < runs.Length; runIndex++)
                         {
+                            if ((runIndex & 31) == 0)
+                            {
+                                ThrowIfCancelled(
+                                    cancellation,
+                                    documentProgress,
+                                    "Recording shaped text runs and glyph usage");
+                            }
                             ResolvedFont runFont = chain[runs[runIndex].FontIndex];
                             shaped[runIndex] = new ShapedRun(runFont, runs[runIndex]);
                             planRuns[runIndex] = new LottieTextBakedRun(runFont.Id, runs[runIndex]);
@@ -401,6 +458,10 @@ namespace BabyCheese.Lottie.Editor
                             $"Static text layer '{layerName}' could not be converted to ThorVG " +
                             $"local glyphs: {rewriteDiagnostic}");
                     }
+                    ThrowIfCancelled(
+                        cancellation,
+                        layerEnd,
+                        $"Prepared text layer {layerNumber + 1} of {textLayers.Count}");
 
                     if (runtimeGenerated)
                     {
@@ -431,12 +492,14 @@ namespace BabyCheese.Lottie.Editor
                         runtimeGenerated));
                 }
 
+                ThrowIfCancelled(cancellation, 0.81f, "Validating prepared text bindings");
                 ValidateRuntimeTextBindings(
                     runtimeBindings,
                     mappedRuntimeTextBindings,
                     diagnostics,
                     ref complete);
 
+                ThrowIfCancelled(cancellation, 0.83f, "Pruning unused render fonts");
                 PruneUnusedRenderFonts(renderRoot, renderFontList, syntheticCharacters);
                 if (hasRuntimeTemplate)
                 {
@@ -447,7 +510,9 @@ namespace BabyCheese.Lottie.Editor
                 LottieTextFontPlan[] fontPlans = BakeFontPlans(
                     resolvedFonts,
                     usage,
-                    diagnostics);
+                    diagnostics,
+                    cancellation);
+                ThrowIfCancelled(cancellation, 1f, "Text and font preparation complete");
                 return new LottieTextBakeResult(
                     new LottieTextPlan(
                         fontPlans,
@@ -984,11 +1049,17 @@ namespace BabyCheese.Lottie.Editor
         private static LottieTextFontPlan[] BakeFontPlans(
             List<ResolvedFont> fonts,
             Dictionary<ResolvedFont, FontUsage> usage,
-            List<string> diagnostics)
+            List<string> diagnostics,
+            Func<float, string, bool> cancellation)
         {
             var result = new List<LottieTextFontPlan>();
             for (var index = 0; index < fonts.Count; index++)
             {
+                float fontProgress = Progress(0.85f, 0.99f, index, fonts.Count);
+                ThrowIfCancelled(
+                    cancellation,
+                    fontProgress,
+                    $"Preparing font payload {index + 1} of {fonts.Count}");
                 ResolvedFont font = fonts[index];
                 if (!usage.TryGetValue(font, out FontUsage used))
                     continue;
@@ -1024,6 +1095,10 @@ namespace BabyCheese.Lottie.Editor
                             $"Font '{font.Id}' could not be safely subset ({subsetDiagnostic}); the " +
                             "full font was retained so rendering remains correct.");
                     }
+                    ThrowIfCancelled(
+                        cancellation,
+                        fontProgress,
+                        $"Prepared font payload {index + 1} of {fonts.Count}");
                 }
                 result.Add(new LottieTextFontPlan(
                     font.Id,
@@ -1037,6 +1112,31 @@ namespace BabyCheese.Lottie.Editor
                     subsetted ? 0 : font.FaceIndex));
             }
             return result.ToArray();
+        }
+
+        private static float Progress(
+            float start,
+            float end,
+            float completed,
+            int total)
+        {
+            if (total <= 0)
+                return end;
+            float ratio = Math.Max(0f, Math.Min(1f, completed / total));
+            return start + (end - start) * ratio;
+        }
+
+        private static void ThrowIfCancelled(
+            Func<float, string, bool> cancellation,
+            float progress,
+            string stage)
+        {
+            if (cancellation != null && cancellation(
+                    Math.Max(0f, Math.Min(1f, progress)),
+                    stage))
+            {
+                throw new OperationCanceledException("Lottie text and font preparation was cancelled.");
+            }
         }
 
         private static bool VerifySubset(

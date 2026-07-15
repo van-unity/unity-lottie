@@ -95,12 +95,14 @@ namespace BabyCheese.Lottie.Editor
         private readonly LottieContainerResource[] images;
         private readonly LottieContainerResource[] themes;
         private readonly LottieContainerResource[] fonts;
+        private readonly int packagedResourceCount;
 
         internal string DefaultAnimationId { get; }
         internal IReadOnlyList<LottieContainerAnimation> Animations => animations;
         internal IReadOnlyList<LottieContainerResource> Images => images;
         internal IReadOnlyList<LottieContainerResource> Themes => themes;
         internal IReadOnlyList<LottieContainerResource> Fonts => fonts;
+        internal int PackagedResourceCount => packagedResourceCount;
 
         internal LottieContainerContent(
             string defaultAnimationId,
@@ -110,7 +112,8 @@ namespace BabyCheese.Lottie.Editor
                 animations,
                 Array.Empty<LottieContainerResource>(),
                 Array.Empty<LottieContainerResource>(),
-                Array.Empty<LottieContainerResource>())
+                Array.Empty<LottieContainerResource>(),
+                0)
         {
         }
 
@@ -120,12 +123,30 @@ namespace BabyCheese.Lottie.Editor
             LottieContainerResource[] images,
             LottieContainerResource[] themes,
             LottieContainerResource[] fonts)
+            : this(
+                defaultAnimationId,
+                animations,
+                images,
+                themes,
+                fonts,
+                checked(images.Length + themes.Length + fonts.Length))
+        {
+        }
+
+        internal LottieContainerContent(
+            string defaultAnimationId,
+            LottieContainerAnimation[] animations,
+            LottieContainerResource[] images,
+            LottieContainerResource[] themes,
+            LottieContainerResource[] fonts,
+            int packagedResourceCount)
         {
             DefaultAnimationId = defaultAnimationId;
             this.animations = animations;
             this.images = images;
             this.themes = themes;
             this.fonts = fonts;
+            this.packagedResourceCount = Math.Max(0, packagedResourceCount);
         }
     }
 
@@ -138,20 +159,30 @@ namespace BabyCheese.Lottie.Editor
         private const int MaximumCompressionRatio = 512;
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
-        internal static LottieContainerContent Read(string extension, byte[] sourceBytes)
+        internal static LottieContainerContent Read(
+            string extension,
+            byte[] sourceBytes,
+            Func<float, string, bool> cancellation = null)
         {
             string normalizedExtension = NormalizeExtension(extension);
             if (sourceBytes == null || sourceBytes.Length == 0)
                 throw new FormatException($"Lottie {normalizedExtension} source is empty.");
 
+            ThrowIfCancelled(cancellation, 0f, "Opening the Lottie source container");
+
             switch (normalizedExtension)
             {
                 case ".json":
-                    return ReadSingleAnimation(sourceBytes, "Lottie JSON");
+                    return ReadSingleAnimation(
+                        sourceBytes,
+                        "Lottie JSON",
+                        cancellation,
+                        0f,
+                        1f);
                 case ".tgs":
-                    return ReadTgs(sourceBytes);
+                    return ReadTgs(sourceBytes, cancellation);
                 case ".lottie":
-                    return ReadDotLottie(sourceBytes);
+                    return ReadDotLottie(sourceBytes, cancellation);
                 default:
                     throw new FormatException(
                         $"Unsupported Lottie container extension '{normalizedExtension}'. " +
@@ -226,15 +257,28 @@ namespace BabyCheese.Lottie.Editor
             return normalized.ToLowerInvariant();
         }
 
-        private static LottieContainerContent ReadSingleAnimation(byte[] jsonUtf8, string context)
+        private static LottieContainerContent ReadSingleAnimation(
+            byte[] jsonUtf8,
+            string context,
+            Func<float, string, bool> cancellation,
+            float progressStart,
+            float progressEnd)
         {
             jsonUtf8 = RemoveUtf8Bom(jsonUtf8);
-            ParseLottieObject(jsonUtf8, context);
+            ParseLottieObject(
+                jsonUtf8,
+                context,
+                cancellation,
+                progressStart,
+                progressEnd);
             var animation = new LottieContainerAnimation("animation", jsonUtf8);
+            ThrowIfCancelled(cancellation, progressEnd, $"Validated {context}");
             return new LottieContainerContent("animation", new[] { animation });
         }
 
-        private static LottieContainerContent ReadTgs(byte[] sourceBytes)
+        private static LottieContainerContent ReadTgs(
+            byte[] sourceBytes,
+            Func<float, string, bool> cancellation)
         {
             if (sourceBytes.Length < 2 || sourceBytes[0] != 0x1f || sourceBytes[1] != 0x8b)
             {
@@ -254,7 +298,11 @@ namespace BabyCheese.Lottie.Editor
                     jsonUtf8 = ReadBounded(
                         gzip,
                         ratioLimit,
-                        "TGS gzip payload exceeds the decoded-size or compression-ratio safety limit.");
+                        "TGS gzip payload exceeds the decoded-size or compression-ratio safety limit.",
+                        cancellation: cancellation,
+                        progressStart: 0.02f,
+                        progressEnd: 0.65f,
+                        stage: "Decompressing the TGS animation payload");
                 }
             }
             catch (InvalidDataException exception)
@@ -269,16 +317,23 @@ namespace BabyCheese.Lottie.Editor
             if (jsonUtf8.Length == 0)
                 throw new FormatException("TGS gzip payload is empty.");
 
-            return ReadSingleAnimation(jsonUtf8, "TGS animation JSON");
+            return ReadSingleAnimation(
+                jsonUtf8,
+                "TGS animation JSON",
+                cancellation,
+                0.65f,
+                1f);
         }
 
-        private static LottieContainerContent ReadDotLottie(byte[] sourceBytes)
+        private static LottieContainerContent ReadDotLottie(
+            byte[] sourceBytes,
+            Func<float, string, bool> cancellation)
         {
             try
             {
                 using (var input = new MemoryStream(sourceBytes, false))
                 using (var archive = new ZipArchive(input, ZipArchiveMode.Read, false))
-                    return ReadDotLottieArchive(archive);
+                    return ReadDotLottieArchive(archive, cancellation);
             }
             catch (InvalidDataException exception)
             {
@@ -290,12 +345,19 @@ namespace BabyCheese.Lottie.Editor
             }
         }
 
-        private static LottieContainerContent ReadDotLottieArchive(ZipArchive archive)
+        private static LottieContainerContent ReadDotLottieArchive(
+            ZipArchive archive,
+            Func<float, string, bool> cancellation)
         {
             var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
             long decodedBytes = 0L;
+            var entryIndex = 0;
             foreach (ZipArchiveEntry entry in archive.Entries)
             {
+                ThrowIfCancelled(
+                    cancellation,
+                    0.02f + 0.13f * entryIndex / Math.Max(1, archive.Entries.Count),
+                    "Indexing dotLottie archive entries");
                 if (entries.Count >= MaximumArchiveEntryCount)
                 {
                     throw new FormatException(
@@ -326,14 +388,25 @@ namespace BabyCheese.Lottie.Editor
                 }
 
                 entries.Add(canonicalPath, entry);
+                entryIndex++;
             }
 
             if (!entries.TryGetValue("manifest.json", out ZipArchiveEntry manifestEntry) ||
                 IsDirectoryEntry(manifestEntry))
                 throw new FormatException("dotLottie ZIP is missing root entry 'manifest.json'.");
 
-            byte[] manifestUtf8 = ReadEntry(manifestEntry);
-            JObject manifest = ParseObject(manifestUtf8, "dotLottie manifest 'manifest.json'");
+            byte[] manifestUtf8 = ReadEntry(
+                manifestEntry,
+                cancellation,
+                0.15f,
+                0.2f,
+                "Reading the dotLottie manifest");
+            JObject manifest = ParseObject(
+                manifestUtf8,
+                "dotLottie manifest 'manifest.json'",
+                cancellation,
+                0.2f,
+                0.25f);
             string version = ReadManifestVersion(manifest);
             JArray descriptors = manifest["animations"] as JArray;
             if (descriptors == null || descriptors.Count == 0)
@@ -356,9 +429,16 @@ namespace BabyCheese.Lottie.Editor
             var themeReferences = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             var fontReferences = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             var ids = new HashSet<string>(StringComparer.Ordinal);
+            var animationEntryPaths = new HashSet<string>(StringComparer.Ordinal);
             var animations = new LottieContainerAnimation[descriptors.Count];
             for (int index = 0; index < descriptors.Count; index++)
             {
+                float animationStart = 0.25f + 0.35f * index / descriptors.Count;
+                float animationEnd = 0.25f + 0.35f * (index + 1) / descriptors.Count;
+                ThrowIfCancelled(
+                    cancellation,
+                    animationStart,
+                    "Validating dotLottie animation descriptors");
                 JObject descriptor = descriptors[index] as JObject;
                 if (descriptor == null)
                 {
@@ -371,6 +451,7 @@ namespace BabyCheese.Lottie.Editor
                     throw new FormatException($"dotLottie manifest contains duplicate animation id '{id}'.");
 
                 string entryPath = animationDirectory + id + ".json";
+                animationEntryPaths.Add(entryPath);
                 if (!entries.TryGetValue(entryPath, out ZipArchiveEntry animationEntry) ||
                     IsDirectoryEntry(animationEntry))
                 {
@@ -378,9 +459,22 @@ namespace BabyCheese.Lottie.Editor
                         $"dotLottie animation '{id}' is missing required ZIP entry '{entryPath}'.");
                 }
 
-                byte[] animationJson = RemoveUtf8Bom(ReadEntry(animationEntry));
+                float readEnd = animationStart + (animationEnd - animationStart) * 0.55f;
+                float referenceStart = animationStart +
+                    (animationEnd - animationStart) * 0.9f;
+                byte[] animationJson = RemoveUtf8Bom(ReadEntry(
+                    animationEntry,
+                    cancellation,
+                    animationStart,
+                    readEnd,
+                    $"Reading dotLottie animation '{id}'"));
                 JObject animationRoot =
-                    ParseLottieObject(animationJson, $"dotLottie animation entry '{entryPath}'");
+                    ParseLottieObject(
+                        animationJson,
+                        $"dotLottie animation entry '{entryPath}'",
+                        cancellation,
+                        readEnd,
+                        referenceStart);
                 string[] themeIds = ReadAnimationThemeIds(
                     descriptor,
                     index,
@@ -395,7 +489,12 @@ namespace BabyCheese.Lottie.Editor
                     id,
                     imageDirectory,
                     entries,
-                    imageReferences);
+                    imageReferences,
+                    cancellation,
+                    referenceStart,
+                    fontDirectory == null
+                        ? animationEnd
+                        : referenceStart + (animationEnd - referenceStart) * 0.5f);
                 if (fontDirectory != null)
                 {
                     CollectFontReferences(
@@ -403,7 +502,10 @@ namespace BabyCheese.Lottie.Editor
                         id,
                         fontDirectory,
                         entries,
-                        fontReferences);
+                        fontReferences,
+                        cancellation,
+                        referenceStart + (animationEnd - referenceStart) * 0.5f,
+                        animationEnd);
                 }
 
                 animations[index] = new LottieContainerAnimation(
@@ -426,29 +528,56 @@ namespace BabyCheese.Lottie.Editor
                 "image",
                 imageReferences,
                 null,
-                false);
+                false,
+                cancellation,
+                0.6f,
+                0.74f);
             LottieContainerResource[] themes = ReadResources(
                 entries,
                 themeDirectory,
                 "theme",
                 themeReferences,
                 themeIdsByPath,
-                true);
+                true,
+                cancellation,
+                0.74f,
+                0.84f);
             LottieContainerResource[] fonts = fontDirectory == null
-                ? Array.Empty<LottieContainerResource>()
+                ? CompleteEmptyResourcePhase(cancellation, 0.94f)
                 : ReadResources(
                     entries,
                     fontDirectory,
                     "font",
                     fontReferences,
                     null,
-                    false);
+                    false,
+                    cancellation,
+                    0.84f,
+                    0.94f);
+            var packagedResourceCount = 0;
+            var packagedIndex = 0;
+            foreach (KeyValuePair<string, ZipArchiveEntry> entry in entries)
+            {
+                ThrowIfCancelled(
+                    cancellation,
+                    0.94f + 0.05f * packagedIndex / Math.Max(1, entries.Count),
+                    "Finalizing dotLottie packaged-resource metrics");
+                if (!IsDirectoryEntry(entry.Value) &&
+                    !string.Equals(entry.Key, "manifest.json", StringComparison.Ordinal) &&
+                    !animationEntryPaths.Contains(entry.Key))
+                {
+                    packagedResourceCount++;
+                }
+                packagedIndex++;
+            }
+            ThrowIfCancelled(cancellation, 1f, "Validated the dotLottie archive");
             return new LottieContainerContent(
                 defaultAnimationId,
                 animations,
                 images,
                 themes,
-                fonts);
+                fonts,
+                packagedResourceCount);
         }
 
         private static string ReadManifestVersion(JObject manifest)
@@ -613,7 +742,10 @@ namespace BabyCheese.Lottie.Editor
             string animationId,
             string imageDirectory,
             Dictionary<string, ZipArchiveEntry> entries,
-            Dictionary<string, HashSet<string>> references)
+            Dictionary<string, HashSet<string>> references,
+            Func<float, string, bool> cancellation,
+            float progressStart,
+            float progressEnd)
         {
             JArray assets = animation["assets"] as JArray;
             if (assets == null)
@@ -621,6 +753,13 @@ namespace BabyCheese.Lottie.Editor
 
             for (var index = 0; index < assets.Count; index++)
             {
+                if ((index & 127) == 0)
+                {
+                    ThrowIfCancelled(
+                        cancellation,
+                        ProgressBetween(progressStart, progressEnd, index, assets.Count),
+                        $"Scanning dotLottie image references for '{animationId}'");
+                }
                 JObject asset = assets[index] as JObject;
                 JToken pathToken = asset?["p"];
                 if (pathToken == null)
@@ -658,6 +797,10 @@ namespace BabyCheese.Lottie.Editor
                 RequireReferencedResource(entries, path, animationId, "image");
                 AddResourceReference(references, path, animationId);
             }
+            ThrowIfCancelled(
+                cancellation,
+                progressEnd,
+                $"Scanned dotLottie image references for '{animationId}'");
         }
 
         private static void CollectFontReferences(
@@ -665,7 +808,10 @@ namespace BabyCheese.Lottie.Editor
             string animationId,
             string fontDirectory,
             Dictionary<string, ZipArchiveEntry> entries,
-            Dictionary<string, HashSet<string>> references)
+            Dictionary<string, HashSet<string>> references,
+            Func<float, string, bool> cancellation,
+            float progressStart,
+            float progressEnd)
         {
             JObject fonts = animation["fonts"] as JObject;
             JArray list = fonts?["list"] as JArray;
@@ -674,6 +820,13 @@ namespace BabyCheese.Lottie.Editor
 
             for (var index = 0; index < list.Count; index++)
             {
+                if ((index & 127) == 0)
+                {
+                    ThrowIfCancelled(
+                        cancellation,
+                        ProgressBetween(progressStart, progressEnd, index, list.Count),
+                        $"Scanning dotLottie font references for '{animationId}'");
+                }
                 JObject font = list[index] as JObject;
                 JToken pathToken = font?["fPath"];
                 if (pathToken == null || pathToken.Type == JTokenType.Null)
@@ -701,6 +854,10 @@ namespace BabyCheese.Lottie.Editor
                 RequireReferencedResource(entries, path, animationId, "font");
                 AddResourceReference(references, path, animationId);
             }
+            ThrowIfCancelled(
+                cancellation,
+                progressEnd,
+                $"Scanned dotLottie font references for '{animationId}'");
         }
 
         private static LottieContainerResource[] ReadResources(
@@ -709,17 +866,30 @@ namespace BabyCheese.Lottie.Editor
             string kind,
             Dictionary<string, HashSet<string>> references,
             Dictionary<string, string> declaredIdsByPath,
-            bool trimJsonExtension)
+            bool trimJsonExtension,
+            Func<float, string, bool> cancellation,
+            float progressStart,
+            float progressEnd)
         {
             var paths = new List<string>();
+            var entryIndex = 0;
             foreach (KeyValuePair<string, ZipArchiveEntry> pair in entries)
             {
+                ThrowIfCancelled(
+                    cancellation,
+                    ProgressBetween(
+                        progressStart,
+                        progressStart + (progressEnd - progressStart) * 0.15f,
+                        entryIndex,
+                        entries.Count),
+                    $"Indexing dotLottie {kind} resources");
                 if (!IsDirectoryEntry(pair.Value) &&
                     pair.Key.Length > directory.Length &&
                     pair.Key.StartsWith(directory, StringComparison.Ordinal))
                 {
                     paths.Add(pair.Key);
                 }
+                entryIndex++;
             }
             paths.Sort(StringComparer.Ordinal);
 
@@ -727,6 +897,16 @@ namespace BabyCheese.Lottie.Editor
             var resourceIds = new HashSet<string>(StringComparer.Ordinal);
             for (var index = 0; index < paths.Count; index++)
             {
+                float resourceStart = ProgressBetween(
+                    progressStart + (progressEnd - progressStart) * 0.15f,
+                    progressEnd,
+                    index,
+                    Math.Max(1, paths.Count));
+                float resourceEnd = ProgressBetween(
+                    progressStart + (progressEnd - progressStart) * 0.15f,
+                    progressEnd,
+                    index + 1,
+                    Math.Max(1, paths.Count));
                 string path = paths[index];
                 string relativePath = path.Substring(directory.Length);
                 string id;
@@ -762,11 +942,28 @@ namespace BabyCheese.Lottie.Editor
                 resources[index] = new LottieContainerResource(
                     id,
                     path,
-                    ReadEntry(entries[path]),
+                    ReadEntry(
+                        entries[path],
+                        cancellation,
+                        resourceStart,
+                        resourceEnd,
+                        $"Reading dotLottie {kind} resource '{path}'"),
                     animationIds);
             }
 
+            ThrowIfCancelled(
+                cancellation,
+                progressEnd,
+                $"Prepared dotLottie {kind} resources");
             return resources;
+        }
+
+        private static LottieContainerResource[] CompleteEmptyResourcePhase(
+            Func<float, string, bool> cancellation,
+            float progress)
+        {
+            ThrowIfCancelled(cancellation, progress, "Prepared dotLottie font resources");
+            return Array.Empty<LottieContainerResource>();
         }
 
         private static bool IsEmbeddedResource(JObject asset, string path)
@@ -931,7 +1128,12 @@ namespace BabyCheese.Lottie.Editor
             return defaultToken.Value<string>();
         }
 
-        private static byte[] ReadEntry(ZipArchiveEntry entry)
+        private static byte[] ReadEntry(
+            ZipArchiveEntry entry,
+            Func<float, string, bool> cancellation,
+            float progressStart,
+            float progressEnd,
+            string stage)
         {
             if (entry.Length <= 0)
                 throw new FormatException($"dotLottie ZIP entry '{entry.FullName}' is empty.");
@@ -944,7 +1146,11 @@ namespace BabyCheese.Lottie.Editor
                         input,
                         entry.Length,
                         $"dotLottie ZIP entry '{entry.FullName}' exceeds its declared decoded size.",
-                        (int)entry.Length);
+                        (int)entry.Length,
+                        cancellation,
+                        progressStart,
+                        progressEnd,
+                        stage);
             }
             catch (InvalidDataException exception)
             {
@@ -984,7 +1190,11 @@ namespace BabyCheese.Lottie.Editor
             Stream input,
             long maximumBytes,
             string limitMessage,
-            int initialCapacity = 0)
+            int initialCapacity = 0,
+            Func<float, string, bool> cancellation = null,
+            float progressStart = 0f,
+            float progressEnd = 1f,
+            string stage = "Reading the Lottie container payload")
         {
             var buffer = new byte[81920];
             using (var output = initialCapacity > 0
@@ -993,9 +1203,20 @@ namespace BabyCheese.Lottie.Editor
             {
                 while (true)
                 {
+                    ThrowIfCancelled(
+                        cancellation,
+                        ProgressBetween(
+                            progressStart,
+                            progressEnd,
+                            output.Length,
+                            maximumBytes),
+                        stage);
                     int read = input.Read(buffer, 0, buffer.Length);
                     if (read == 0)
+                    {
+                        ThrowIfCancelled(cancellation, progressEnd, stage);
                         return output.ToArray();
+                    }
                     if (output.Length > maximumBytes - read)
                         throw new FormatException(limitMessage);
                     output.Write(buffer, 0, read);
@@ -1003,9 +1224,19 @@ namespace BabyCheese.Lottie.Editor
             }
         }
 
-        private static JObject ParseLottieObject(byte[] jsonUtf8, string context)
+        private static JObject ParseLottieObject(
+            byte[] jsonUtf8,
+            string context,
+            Func<float, string, bool> cancellation,
+            float progressStart,
+            float progressEnd)
         {
-            JObject root = ParseObject(jsonUtf8, context);
+            JObject root = ParseObject(
+                jsonUtf8,
+                context,
+                cancellation,
+                progressStart,
+                progressEnd);
             RequireString(root, "v", context);
             double frameRate = RequireNumber(root, "fr", context);
             double inFrame = RequireNumber(root, "ip", context);
@@ -1031,34 +1262,51 @@ namespace BabyCheese.Lottie.Editor
             return normalized;
         }
 
-        private static JObject ParseObject(byte[] jsonUtf8, string context)
+        private static JObject ParseObject(
+            byte[] jsonUtf8,
+            string context,
+            Func<float, string, bool> cancellation,
+            float progressStart,
+            float progressEnd)
         {
-            string json;
             try
             {
-                json = StrictUtf8.GetString(jsonUtf8);
-                if (json.Length > 0 && json[0] == '\uFEFF')
-                    json = json.Substring(1);
-            }
-            catch (DecoderFallbackException exception)
-            {
-                throw new FormatException($"{context} is not valid UTF-8.", exception);
-            }
-
-            JToken token;
-            try
-            {
-                token = JToken.Parse(json);
+                using (var input = new MemoryStream(jsonUtf8, false))
+                using (var decoded = new StreamReader(
+                           input,
+                           StrictUtf8,
+                           true,
+                           4096,
+                           false))
+                using (var text = new CancellationTextReader(
+                           decoded,
+                           consumed => ThrowIfCancelled(
+                               cancellation,
+                               ProgressBetween(
+                                   progressStart,
+                                   progressEnd,
+                                   consumed,
+                                   jsonUtf8.LongLength),
+                               $"Parsing {context}")))
+                using (var reader = new JsonTextReader(text))
+                {
+                    JToken token = JToken.ReadFrom(reader);
+                    if (reader.Read())
+                        throw new FormatException($"{context} contains multiple root values.");
+                    if (token is not JObject root)
+                        throw new FormatException($"{context} must contain a JSON object at its root.");
+                    ThrowIfCancelled(cancellation, progressEnd, $"Parsed {context}");
+                    return root;
+                }
             }
             catch (JsonReaderException exception)
             {
                 throw new FormatException($"{context} is malformed JSON: {exception.Message}", exception);
             }
-
-            JObject root = token as JObject;
-            if (root == null)
-                throw new FormatException($"{context} must contain a JSON object at its root.");
-            return root;
+            catch (DecoderFallbackException exception)
+            {
+                throw new FormatException($"{context} is not valid UTF-8.", exception);
+            }
         }
 
         private static void RequireString(JObject root, string propertyName, string context)
@@ -1135,6 +1383,79 @@ namespace BabyCheese.Lottie.Editor
             }
 
             return true;
+        }
+
+        private static float ProgressBetween(
+            float start,
+            float end,
+            long completed,
+            long total)
+        {
+            if (total <= 0L)
+                return end;
+            double ratio = Math.Max(0d, Math.Min(1d, completed / (double)total));
+            return start + (end - start) * (float)ratio;
+        }
+
+        private static void ThrowIfCancelled(
+            Func<float, string, bool> cancellation,
+            float progress,
+            string stage)
+        {
+            if (cancellation != null && cancellation(
+                    Math.Max(0f, Math.Min(1f, progress)),
+                    stage))
+            {
+                throw new OperationCanceledException("Lottie container preparation was cancelled.");
+            }
+        }
+
+        private sealed class CancellationTextReader : TextReader
+        {
+            private readonly TextReader source;
+            private readonly Action<long> progress;
+            private long consumed;
+
+            internal CancellationTextReader(TextReader source, Action<long> progress)
+            {
+                this.source = source ?? throw new ArgumentNullException(nameof(source));
+                this.progress = progress;
+            }
+
+            public override int Peek()
+            {
+                return source.Peek();
+            }
+
+            public override int Read()
+            {
+                int value = source.Read();
+                if (value >= 0)
+                    Report(1);
+                return value;
+            }
+
+            public override int Read(char[] buffer, int index, int count)
+            {
+                int read = source.Read(buffer, index, count);
+                Report(read);
+                return read;
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                    source.Dispose();
+                base.Dispose(disposing);
+            }
+
+            private void Report(int read)
+            {
+                if (read <= 0)
+                    return;
+                consumed += read;
+                progress?.Invoke(consumed);
+            }
         }
     }
 }

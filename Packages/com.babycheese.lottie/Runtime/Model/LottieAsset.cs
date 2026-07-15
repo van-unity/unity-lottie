@@ -158,6 +158,8 @@ namespace BabyCheese.Lottie
         [SerializeField] private LottieTheme[] themes = Array.Empty<LottieTheme>();
         [SerializeField] private LottieBinding[] bindings = Array.Empty<LottieBinding>();
         [SerializeField] private LottieTextPlan textPlan = LottieTextPlan.Empty();
+        [SerializeField] private LottieOptimizationReport optimizationReport =
+            LottieOptimizationReport.Original();
 
         [NonSerialized] private LottieGeometryArena geometryArena;
         [NonSerialized] private int geometryArenaLeaseCount;
@@ -191,6 +193,8 @@ namespace BabyCheese.Lottie
         public ReadOnlySpan<LottieTheme> Themes => themes;
         public ReadOnlySpan<LottieBinding> Bindings => bindings;
         public LottieTextPlan TextPlan => textPlan;
+        public LottieOptimizationReport Optimization =>
+            optimizationReport ?? LottieOptimizationReport.Original();
 
         internal ReadOnlySpan<byte> BakedIr => bakedIr;
         internal ReadOnlySpan<byte> PropertyIr => propertyIr;
@@ -504,7 +508,8 @@ namespace BabyCheese.Lottie
             LottieBinding[] importedBindings,
             byte[] importedPropertyIr,
             LottieTextPlan importedTextPlan,
-            float importedNativeRenderScale = 1f)
+            float importedNativeRenderScale = 1f,
+            LottieOptimizationReport importedOptimizationReport = null)
         {
             DisposeGeometryArena();
             animationId = importedAnimationId ?? string.Empty;
@@ -545,6 +550,8 @@ namespace BabyCheese.Lottie
             themes = importedThemes ?? Array.Empty<LottieTheme>();
             bindings = importedBindings ?? Array.Empty<LottieBinding>();
             textPlan = importedTextPlan;
+            optimizationReport = importedOptimizationReport ??
+                LottieOptimizationReport.Original();
             bool declaresText =
                 (nativeFeatures & LottieFeature.Text) != LottieFeature.None;
             bool validTextDeclaration = textPlan != null &&

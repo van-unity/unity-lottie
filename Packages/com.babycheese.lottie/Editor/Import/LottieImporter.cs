@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using BabyCheese.Lottie;
 using Newtonsoft.Json.Linq;
@@ -11,7 +12,7 @@ using UnityEngine;
 
 namespace BabyCheese.Lottie.Editor
 {
-    [ScriptedImporter(14, new[] { "tgs", "lottie" }, new[] { "json" })]
+    [ScriptedImporter(15, new[] { "tgs", "lottie" }, new[] { "json" })]
     internal sealed class LottieImporter : ScriptedImporter
     {
         [SerializeField, Tooltip(
@@ -23,6 +24,574 @@ namespace BabyCheese.Lottie.Editor
             LottieAsset.MaximumNativeRenderScale), Tooltip(
             "Scales the native ThorVG render-target resolution without changing the animation's logical or world size.")]
         private float nativeRenderScale = 1f;
+
+        [SerializeField, HideInInspector]
+        private LottieOptimizationMode optimizationMode = LottieOptimizationMode.Off;
+
+        [SerializeField, HideInInspector]
+        private LottieVerificationMode optimizationVerificationMode =
+            LottieVerificationMode.Quick;
+
+        [SerializeField, HideInInspector, Min(0f)]
+        private float pathSimplificationTolerance = 0.5f;
+
+        [SerializeField, HideInInspector, Min(0f)]
+        private float keyframeReductionTolerance = 0.1f;
+
+        [SerializeField, HideInInspector, Range(0, 9)]
+        private int numericPrecision = 4;
+
+        [SerializeField, HideInInspector]
+        private bool reduceNumericPrecision;
+
+        [SerializeField, HideInInspector]
+        private bool recompressImages;
+
+        [SerializeField, HideInInspector, Range(0, 255)]
+        private int maximumPerChannelError = 8;
+
+        [SerializeField, HideInInspector, Range(0f, 100f)]
+        private float maximumChangedPixelPercentage = 1f;
+
+        [SerializeField, HideInInspector]
+        private string optimizationInputHash = string.Empty;
+
+        [SerializeField, HideInInspector]
+        private string optimizationProofSettingsHash = string.Empty;
+
+        [SerializeField, HideInInspector]
+        private string optimizationDependencyFingerprint = string.Empty;
+
+        [SerializeField, HideInInspector]
+        private LottieOptimizationReport optimizationReport;
+
+        internal LottieOptimizationMode OptimizationMode => optimizationMode;
+        internal LottieVerificationMode OptimizationVerificationMode =>
+            optimizationVerificationMode;
+        internal float PathSimplificationTolerance => pathSimplificationTolerance;
+        internal float KeyframeReductionTolerance => keyframeReductionTolerance;
+        internal int NumericPrecision => numericPrecision;
+        internal bool ReduceNumericPrecision => reduceNumericPrecision;
+        internal bool RecompressImages => recompressImages;
+        internal int MaximumPerChannelError => maximumPerChannelError;
+        internal float MaximumChangedPixelPercentage => maximumChangedPixelPercentage;
+        internal float NativeRenderScale => nativeRenderScale;
+        internal bool HasFontMap => fontMap != null;
+        internal string OptimizationInputHash => optimizationInputHash ?? string.Empty;
+        internal string OptimizationDependencyFingerprint =>
+            optimizationDependencyFingerprint ?? string.Empty;
+        internal LottieOptimizationReport OptimizationReport =>
+            optimizationReport ?? LottieOptimizationReport.Original();
+
+        internal void StoreAnalysis(
+            string inputHash,
+            LottieOptimizationReport report,
+            in LottieOptimizationSettings settings,
+            string dependencyFingerprint)
+        {
+            if (report == null)
+                throw new ArgumentNullException(nameof(report));
+            if (string.IsNullOrEmpty(dependencyFingerprint))
+                throw new ArgumentException(
+                    "Optimization evidence requires a source/dependency content fingerprint.",
+                    nameof(dependencyFingerprint));
+            StoreInactiveSettings(settings);
+            optimizationInputHash = inputHash ?? string.Empty;
+            optimizationDependencyFingerprint = dependencyFingerprint;
+            optimizationReport = report;
+            if (optimizationMode == LottieOptimizationMode.Off)
+                optimizationProofSettingsHash = string.Empty;
+        }
+
+        internal void StoreVerifiedOptimization(
+            string inputHash,
+            string proofSettingsHash,
+            in LottieOptimizationSettings settings,
+            int allowedMaximumPerChannelError,
+            float allowedChangedPixelPercentage,
+            LottieOptimizationReport report,
+            string dependencyFingerprint)
+        {
+            if (report == null)
+                throw new ArgumentNullException(nameof(report));
+            if (string.IsNullOrEmpty(dependencyFingerprint))
+                throw new ArgumentException(
+                    "Optimization evidence requires a source/dependency content fingerprint.",
+                    nameof(dependencyFingerprint));
+            if (!HasAuthoritativeRenderedProof(inputHash, report))
+            {
+                throw new ArgumentException(
+                    "Only an aggregate optimized report backed by coherent Native render " +
+                    "verification can authorize an import.",
+                    nameof(report));
+            }
+
+            int clampedChannelError = Mathf.Clamp(allowedMaximumPerChannelError, 0, 255);
+            float clampedChangedPixels = Mathf.Clamp(
+                allowedChangedPixelPercentage,
+                0f,
+                100f);
+            float normalizedChannelError = clampedChannelError / 255f;
+            string expectedSettingsHash = LottieOptimizer.ComputeSettingsHash(settings);
+            string expectedProofSettingsHash = ComputeProofSettingsHash(
+                expectedSettingsHash,
+                LottieOptimizer.OptimizerVersion,
+                clampedChannelError,
+                clampedChangedPixels);
+            if (report.Mode != settings.Mode ||
+                report.VerificationMode != settings.VerificationMode ||
+                settings.NativeRenderScale != nativeRenderScale ||
+                !string.Equals(report.SettingsHash, expectedSettingsHash, StringComparison.Ordinal) ||
+                !string.Equals(
+                    report.OptimizerVersion,
+                    LottieOptimizer.OptimizerVersion,
+                    StringComparison.Ordinal) ||
+                !Mathf.Approximately(
+                    report.AllowedMaximumPerChannelError,
+                    normalizedChannelError) ||
+                !Mathf.Approximately(
+                    report.AllowedChangedPixelPercentage,
+                    clampedChangedPixels) ||
+                !Mathf.Approximately(
+                    report.AllowedMeanAbsoluteError,
+                    normalizedChannelError) ||
+                !string.Equals(
+                    proofSettingsHash,
+                    expectedProofSettingsHash,
+                    StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    "The aggregate render report, optimizer settings, visual limits, and proof " +
+                    "hash must describe the same candidate.",
+                    nameof(report));
+            }
+
+            optimizationMode = settings.Mode;
+            optimizationVerificationMode = settings.VerificationMode;
+            pathSimplificationTolerance = settings.PathSimplificationTolerance;
+            keyframeReductionTolerance = settings.KeyframeReductionTolerance;
+            numericPrecision = settings.NumericPrecision;
+            reduceNumericPrecision = settings.RoundNumbers;
+            recompressImages = settings.RecompressImages;
+            maximumPerChannelError = clampedChannelError;
+            maximumChangedPixelPercentage = clampedChangedPixels;
+            optimizationInputHash = inputHash ?? string.Empty;
+            optimizationDependencyFingerprint = dependencyFingerprint;
+            optimizationProofSettingsHash = proofSettingsHash ?? string.Empty;
+            optimizationReport = report;
+        }
+
+        internal void StoreVerificationFailure(
+            string inputHash,
+            LottieOptimizationReport failedReport,
+            in LottieOptimizationSettings settings,
+            int allowedMaximumPerChannelError,
+            float allowedChangedPixelPercentage,
+            string dependencyFingerprint)
+        {
+            if (optimizationMode != LottieOptimizationMode.Off || failedReport == null)
+                return;
+            if (string.IsNullOrEmpty(dependencyFingerprint))
+                throw new ArgumentException(
+                    "Optimization evidence requires a source/dependency content fingerprint.",
+                    nameof(dependencyFingerprint));
+            StoreInactiveSettings(settings);
+            maximumPerChannelError = Mathf.Clamp(allowedMaximumPerChannelError, 0, 255);
+            maximumChangedPixelPercentage = Mathf.Clamp(
+                allowedChangedPixelPercentage,
+                0f,
+                100f);
+            optimizationInputHash = inputHash ?? string.Empty;
+            optimizationDependencyFingerprint = dependencyFingerprint;
+            optimizationProofSettingsHash = string.Empty;
+            optimizationReport = failedReport;
+        }
+
+        private void StoreInactiveSettings(in LottieOptimizationSettings settings)
+        {
+            optimizationVerificationMode = settings.VerificationMode;
+            pathSimplificationTolerance = settings.PathSimplificationTolerance;
+            keyframeReductionTolerance = settings.KeyframeReductionTolerance;
+            numericPrecision = settings.NumericPrecision;
+            reduceNumericPrecision = settings.RoundNumbers;
+            recompressImages = settings.RecompressImages;
+        }
+
+        internal void UseOriginalImport()
+        {
+            optimizationMode = LottieOptimizationMode.Off;
+            optimizationProofSettingsHash = string.Empty;
+            if (optimizationReport == null ||
+                optimizationReport.Status == LottieOptimizationStatus.Original)
+            {
+                optimizationReport = LottieOptimizationReport.Original();
+                return;
+            }
+
+            var noStatistics = default(LottieVisualVerificationStatistics);
+            optimizationReport = optimizationReport.WithVerification(
+                LottieOptimizationStatus.AnalysisAvailable,
+                LottieVerificationStrength.None,
+                false,
+                noStatistics,
+                "Original import selected; the prior candidate is not active.");
+        }
+
+        internal LottieOptimizationSettings CreateOptimizationSettings(
+            LottieOptimizationMode mode)
+        {
+            return new LottieOptimizationSettings(
+                mode,
+                pathSimplificationTolerance,
+                keyframeReductionTolerance,
+                numericPrecision,
+                reduceNumericPrecision,
+                recompressImages,
+                optimizationVerificationMode,
+                nativeRenderScale);
+        }
+
+        internal bool HasCurrentOptimizationProof(
+            string inputHash,
+            LottieOptimizationReport candidateReport)
+        {
+            if (candidateReport == null ||
+                candidateReport.Mode != optimizationMode ||
+                !HasCurrentStoredOptimizationProof(inputHash))
+            {
+                return false;
+            }
+
+            string expectedProofHash = ComputeProofSettingsHash(
+                candidateReport.SettingsHash,
+                candidateReport.OptimizerVersion,
+                maximumPerChannelError,
+                maximumChangedPixelPercentage);
+            return string.Equals(
+                optimizationProofSettingsHash,
+                expectedProofHash,
+                StringComparison.Ordinal);
+        }
+
+        internal bool HasCurrentStoredOptimizationProof(string inputHash)
+        {
+            if (optimizationMode == LottieOptimizationMode.Off ||
+                !HasAuthoritativeRenderedProof(inputHash, optimizationReport) ||
+                !string.Equals(
+                    optimizationInputHash,
+                    inputHash,
+                    StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            LottieOptimizationSettings settings = CreateOptimizationSettings(
+                optimizationMode);
+            string expectedProofHash = ComputeProofSettingsHash(
+                LottieOptimizer.ComputeSettingsHash(settings),
+                LottieOptimizer.OptimizerVersion,
+                maximumPerChannelError,
+                maximumChangedPixelPercentage);
+            float normalizedChannelError = maximumPerChannelError / 255f;
+            return Mathf.Approximately(
+                       optimizationReport.AllowedMaximumPerChannelError,
+                       normalizedChannelError) &&
+                   Mathf.Approximately(
+                       optimizationReport.AllowedChangedPixelPercentage,
+                       maximumChangedPixelPercentage) &&
+                   Mathf.Approximately(
+                       optimizationReport.AllowedMeanAbsoluteError,
+                       normalizedChannelError) &&
+                   string.Equals(
+                optimizationProofSettingsHash,
+                expectedProofHash,
+                StringComparison.Ordinal);
+        }
+
+        internal bool HasCurrentStoredOptimizationReport()
+        {
+            if (optimizationReport == null ||
+                optimizationReport.Status == LottieOptimizationStatus.Original)
+            {
+                return true;
+            }
+            if (string.IsNullOrEmpty(optimizationInputHash) ||
+                string.IsNullOrEmpty(optimizationDependencyFingerprint) ||
+                !string.Equals(
+                    optimizationDependencyFingerprint,
+                    ComputeCurrentOptimizationDependencyFingerprint(),
+                    StringComparison.Ordinal) ||
+                !string.Equals(
+                    optimizationReport.SourceHash,
+                    optimizationInputHash,
+                    StringComparison.Ordinal) ||
+                !string.Equals(
+                    optimizationReport.OptimizerVersion,
+                    LottieOptimizer.OptimizerVersion,
+                    StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            LottieOptimizationMode reportMode = optimizationReport.Mode ==
+                LottieOptimizationMode.Performance
+                ? LottieOptimizationMode.Performance
+                : LottieOptimizationMode.Safe;
+            LottieOptimizationSettings settings = CreateOptimizationSettings(reportMode);
+            if (!string.Equals(
+                    optimizationReport.SettingsHash,
+                    LottieOptimizer.ComputeSettingsHash(settings),
+                    StringComparison.Ordinal))
+            {
+                return false;
+            }
+            return optimizationMode == LottieOptimizationMode.Off ||
+                   HasCurrentStoredOptimizationProof(optimizationInputHash);
+        }
+
+        internal string ComputeCurrentOptimizationDependencyFingerprint(
+            Func<float, string, bool> cancellation = null)
+        {
+            var file = new FileInfo(assetPath);
+            if (!file.Exists)
+                throw new FileNotFoundException("The Lottie source no longer exists.", assetPath);
+            return ComputeOptimizationDependencyFingerprintFromSourceHash(
+                ComputeFileSha256(
+                    file.FullName,
+                    cancellation,
+                    0f,
+                    0.7f,
+                    "Hashing the current Lottie source"),
+                cancellation);
+        }
+
+        internal string ComputeOptimizationDependencyFingerprint(
+            byte[] sourceBytes,
+            Func<float, string, bool> cancellation = null)
+        {
+            if (sourceBytes == null)
+                throw new ArgumentNullException(nameof(sourceBytes));
+            return ComputeOptimizationDependencyFingerprintFromSourceHash(
+                ComputeSha256Cancelable(
+                    sourceBytes,
+                    cancellation,
+                    0f,
+                    0.7f,
+                    "Hashing the prepared Lottie source"),
+                cancellation);
+        }
+
+        private string ComputeOptimizationDependencyFingerprintFromSourceHash(
+            string sourceHash,
+            Func<float, string, bool> cancellation)
+        {
+            var fingerprint = new StringBuilder();
+            string[] dependencies = AssetDatabase.GetDependencies(assetPath, false);
+            var dependencyHashes = new Dictionary<string, string>(
+                dependencies.Length,
+                StringComparer.Ordinal);
+            for (var index = 0; index < dependencies.Length; index++)
+            {
+                ThrowIfOptimizationPreparationCancelled(
+                    cancellation,
+                    ProgressBetween(0.7f, 0.94f, index, dependencies.Length),
+                    "Hashing resolved Unity asset dependencies");
+                string dependency = dependencies[index].Replace('\\', '/');
+                if (string.Equals(dependency, assetPath, StringComparison.Ordinal))
+                    continue;
+                dependencyHashes.Add(
+                    dependency,
+                    AssetDatabase.GetAssetDependencyHash(dependency).ToString());
+            }
+            ThrowIfOptimizationPreparationCancelled(
+                cancellation,
+                0.95f,
+                "Hashing the Lottie font-map dependency");
+            fingerprint.Append(BuildOptimizationDependencyFingerprintInput(
+                sourceHash,
+                dependencyHashes,
+                GetFontMapDependencyHash()));
+            return ComputeSha256Cancelable(
+                Encoding.UTF8.GetBytes(fingerprint.ToString()),
+                cancellation,
+                0.96f,
+                1f,
+                "Finalizing the optimization dependency fingerprint");
+        }
+
+        internal static string BuildOptimizationDependencyFingerprintInput(
+            string sourceHash,
+            IReadOnlyDictionary<string, string> dependencyHashesByPath,
+            string fontMapDependencyHash)
+        {
+            if (sourceHash == null)
+                throw new ArgumentNullException(nameof(sourceHash));
+            if (dependencyHashesByPath == null)
+                throw new ArgumentNullException(nameof(dependencyHashesByPath));
+
+            var records = new List<string>(dependencyHashesByPath.Count);
+            foreach (KeyValuePair<string, string> dependency in dependencyHashesByPath)
+            {
+                if (string.IsNullOrEmpty(dependency.Key))
+                {
+                    throw new ArgumentException(
+                        "Optimization dependency paths must not be empty.",
+                        nameof(dependencyHashesByPath));
+                }
+                records.Add(string.Concat(
+                    dependency.Key.Replace('\\', '/'),
+                    "\0",
+                    dependency.Value ?? string.Empty));
+            }
+            records.Sort(StringComparer.Ordinal);
+
+            var fingerprint = new StringBuilder(sourceHash.Length + 1);
+            fingerprint.Append(sourceHash).Append('\n');
+            for (var index = 0; index < records.Count; index++)
+                fingerprint.Append(records[index]).Append('\n');
+            fingerprint.Append(fontMapDependencyHash ?? string.Empty);
+            return fingerprint.ToString();
+        }
+
+        internal string ComputeCurrentOptimizationDependencyCacheKey()
+        {
+            var file = new FileInfo(assetPath);
+            if (!file.Exists)
+                throw new FileNotFoundException("The Lottie source no longer exists.", assetPath);
+            string key = string.Concat(
+                assetPath.Replace('\\', '/'),
+                "\n",
+                file.Length.ToString(CultureInfo.InvariantCulture),
+                "\n",
+                file.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture),
+                "\n",
+                AssetDatabase.GetAssetDependencyHash(assetPath).ToString(),
+                "\n",
+                GetFontMapDependencyHash());
+            return ComputeSha256(Encoding.UTF8.GetBytes(key));
+        }
+
+        internal LottieOptimizationReport ApplyStoredVerification(
+            LottieOptimizationReport candidateReport)
+        {
+            if (candidateReport == null)
+                throw new ArgumentNullException(nameof(candidateReport));
+            if (!HasAuthoritativeRenderedProof(
+                    optimizationInputHash,
+                    optimizationReport))
+            {
+                throw new InvalidOperationException(
+                    "The stored optimization report no longer contains authoritative render evidence.");
+            }
+            return optimizationReport;
+        }
+
+        private static bool HasAuthoritativeRenderedProof(
+            string inputHash,
+            LottieOptimizationReport report)
+        {
+            if (report == null || string.IsNullOrEmpty(inputHash) ||
+                report.Status != LottieOptimizationStatus.Optimized ||
+                !report.VerificationPassed ||
+                !string.Equals(report.SourceHash, inputHash, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            bool coherentStrength = report.VerificationMode switch
+            {
+                LottieVerificationMode.Quick => report.VerificationStrength is
+                    LottieVerificationStrength.SampledNative or
+                    LottieVerificationStrength.SampledManagedAndNative,
+                LottieVerificationMode.Full => report.VerificationStrength is
+                    LottieVerificationStrength.FullNative or
+                    LottieVerificationStrength.FullManagedAndNative,
+                _ => false
+            };
+            LottieVisualVerificationStatistics statistics = report.VisualStatistics;
+            bool coherentFrameCoverage = statistics.VerifiedFrameCount > 0 &&
+                statistics.TotalFrameCount > 0 &&
+                statistics.VerifiedFrameCount <= statistics.TotalFrameCount &&
+                (report.VerificationMode != LottieVerificationMode.Full ||
+                 statistics.VerifiedFrameCount == statistics.TotalFrameCount);
+            bool coherentCounts = statistics.ComparedPixelCount > 0 &&
+                statistics.ChangedPixelCount >= 0 &&
+                statistics.ChangedPixelCount <= statistics.ComparedPixelCount;
+            float derivedChangedPercentage = coherentCounts
+                ? (float)(statistics.ChangedPixelCount * 100d /
+                          statistics.ComparedPixelCount)
+                : 0f;
+            bool coherentDifference = coherentCounts &&
+                Mathf.Abs(
+                    statistics.ChangedPixelPercentage - derivedChangedPercentage) <=
+                0.0001f + Mathf.Abs(derivedChangedPercentage) * 0.00001f &&
+                statistics.MaximumChangedPixelPercentage + 0.0001f >=
+                    statistics.ChangedPixelPercentage &&
+                statistics.MaximumMeanAbsoluteError + 0.000001f >=
+                    statistics.MeanAbsoluteError &&
+                (statistics.ChangedPixelCount == 0
+                    ? statistics.MaximumPerChannelError == 0f &&
+                      statistics.MeanAbsoluteError == 0f &&
+                      statistics.ChangedPixelPercentage == 0f &&
+                      statistics.MaximumChangedPixelPercentage == 0f &&
+                      statistics.MaximumMeanAbsoluteError == 0f
+                    : statistics.MaximumPerChannelError > 0f &&
+                      statistics.MeanAbsoluteError > 0f &&
+                      statistics.ChangedPixelPercentage > 0f &&
+                      statistics.MaximumChangedPixelPercentage > 0f &&
+                      statistics.MaximumMeanAbsoluteError > 0f) &&
+                statistics.ExactMatch ==
+                (statistics.MaximumPerChannelError == 0f &&
+                 statistics.ChangedPixelCount == 0);
+            bool finiteEvidence = IsFiniteInRange(
+                    statistics.MaximumPerChannelError,
+                    0f,
+                    1f) &&
+                IsFiniteInRange(statistics.ChangedPixelPercentage, 0f, 100f) &&
+                IsFiniteInRange(statistics.MeanAbsoluteError, 0f, 1f) &&
+                IsFiniteInRange(
+                    statistics.MaximumChangedPixelPercentage,
+                    0f,
+                    100f) &&
+                IsFiniteInRange(statistics.MaximumMeanAbsoluteError, 0f, 1f) &&
+                IsFiniteInRange(report.AllowedMaximumPerChannelError, 0f, 1f) &&
+                IsFiniteInRange(report.AllowedChangedPixelPercentage, 0f, 100f) &&
+                IsFiniteInRange(report.AllowedMeanAbsoluteError, 0f, 1f);
+            bool withinAcceptedLimits =
+                statistics.MaximumPerChannelError <=
+                report.AllowedMaximumPerChannelError &&
+                statistics.MaximumChangedPixelPercentage <=
+                report.AllowedChangedPixelPercentage &&
+                statistics.MaximumMeanAbsoluteError <= report.AllowedMeanAbsoluteError;
+            return coherentStrength && coherentFrameCoverage && coherentDifference &&
+                   finiteEvidence && withinAcceptedLimits &&
+                   statistics.ComparedTransparentRgb;
+        }
+
+        private static bool IsFiniteInRange(float value, float minimum, float maximum)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value) &&
+                   value >= minimum && value <= maximum;
+        }
+
+        internal static string ComputeProofSettingsHash(
+            string settingsHash,
+            string optimizerVersion,
+            int allowedMaximumPerChannelError,
+            float allowedChangedPixelPercentage)
+        {
+            string proof = string.Concat(
+                settingsHash ?? string.Empty,
+                "\n",
+                optimizerVersion ?? string.Empty,
+                "\n",
+                Mathf.Clamp(allowedMaximumPerChannelError, 0, 255)
+                    .ToString(CultureInfo.InvariantCulture),
+                "\n",
+                Mathf.Clamp(allowedChangedPixelPercentage, 0f, 100f)
+                    .ToString("R", CultureInfo.InvariantCulture));
+            return ComputeSha256(Encoding.UTF8.GetBytes(proof));
+        }
 
         public override void OnImportAsset(AssetImportContext context)
         {
@@ -69,18 +638,23 @@ namespace BabyCheese.Lottie.Editor
             var importedInOrder = new List<LottieAsset>(container.Animations.Count);
             try
             {
-                for (var animationIndex = 0;
-                    animationIndex < container.Animations.Count;
-                     animationIndex++)
+                bool evaluateOptimization = optimizationMode != LottieOptimizationMode.Off ||
+                    optimizationReport != null &&
+                    optimizationReport.Status != LottieOptimizationStatus.Original;
+                byte[][] preparedRuntimeJson = null;
+                string currentOptimizationInputHash = string.Empty;
+                if (evaluateOptimization)
                 {
-                    var animation = container.Animations[animationIndex];
-                    byte[] runtimeJson;
-                    if (string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase))
+                    preparedRuntimeJson = new byte[container.Animations.Count][];
+                    for (var animationIndex = 0;
+                         animationIndex < container.Animations.Count;
+                         animationIndex++)
                     {
-                        runtimeJson = LottieNativeJsonResourceResolver.ResolveProjectImages(
-                            animation.Id,
-                            animation.JsonUtf8,
+                        preparedRuntimeJson[animationIndex] = ResolveOptimizationInput(
+                            extension,
                             context.assetPath,
+                            container.Animations[animationIndex],
+                            container,
                             out string[] referencedImagePaths);
                         for (var imageIndex = 0;
                              imageIndex < referencedImagePaths.Length;
@@ -89,14 +663,147 @@ namespace BabyCheese.Lottie.Editor
                             context.DependsOnSourceAsset(referencedImagePaths[imageIndex]);
                         }
                     }
+                    currentOptimizationInputHash = ComputeOptimizationInputHash(
+                        sourceBytes,
+                        preparedRuntimeJson,
+                        GetFontMapDependencyHash());
+                }
+
+                for (var animationIndex = 0;
+                    animationIndex < container.Animations.Count;
+                     animationIndex++)
+                {
+                    var animation = container.Animations[animationIndex];
+                    byte[] runtimeJson;
+                    if (preparedRuntimeJson != null)
+                    {
+                        runtimeJson = preparedRuntimeJson[animationIndex];
+                    }
                     else
                     {
-                        runtimeJson = container.Images.Count == 0
-                            ? animation.JsonUtf8
-                            : LottieNativeJsonResourceResolver.Resolve(
-                                animation.Id,
-                                animation.JsonUtf8,
-                                container);
+                        runtimeJson = ResolveOptimizationInput(
+                            extension,
+                            context.assetPath,
+                            animation,
+                            container,
+                            out string[] referencedImagePaths);
+                        for (var imageIndex = 0;
+                             imageIndex < referencedImagePaths.Length;
+                             imageIndex++)
+                        {
+                            context.DependsOnSourceAsset(referencedImagePaths[imageIndex]);
+                        }
+                    }
+                    LottieOptimizationReport importedOptimizationReport =
+                        LottieOptimizationReport.Original();
+                    string optimizationDiagnostic = string.Empty;
+                    if (evaluateOptimization)
+                    {
+                        LottieOptimizationMode evaluatedMode = optimizationMode !=
+                            LottieOptimizationMode.Off
+                            ? optimizationMode
+                            : optimizationReport?.Mode == LottieOptimizationMode.Performance
+                                ? LottieOptimizationMode.Performance
+                                : LottieOptimizationMode.Safe;
+                        LottieOptimizationSettings settings =
+                            CreateOptimizationSettings(evaluatedMode);
+                        bool useCachedTerminalReport = optimizationMode ==
+                                                           LottieOptimizationMode.Off &&
+                            string.Equals(
+                                optimizationInputHash,
+                                currentOptimizationInputHash,
+                                StringComparison.Ordinal) &&
+                            string.Equals(
+                                optimizationReport?.SourceHash,
+                                currentOptimizationInputHash,
+                                StringComparison.Ordinal) &&
+                            string.Equals(
+                                optimizationReport?.OptimizerVersion,
+                                LottieOptimizer.OptimizerVersion,
+                                StringComparison.Ordinal) &&
+                            string.Equals(
+                                optimizationReport?.SettingsHash,
+                                LottieOptimizer.ComputeSettingsHash(settings),
+                                StringComparison.Ordinal) &&
+                            optimizationReport?.Status is
+                                LottieOptimizationStatus.VerificationFailed or
+                                LottieOptimizationStatus.UnsupportedForOptimization;
+                        if (useCachedTerminalReport)
+                        {
+                            importedOptimizationReport = optimizationReport;
+                            optimizationDiagnostic = optimizationReport.Status ==
+                                LottieOptimizationStatus.VerificationFailed
+                                ? "The last optimization candidate failed verification; Original was imported."
+                                : "This source has no currently useful fail-closed optimization; Original was imported.";
+                        }
+                        else try
+                        {
+                            bool hasThemes = container.Themes.Count > 0 ||
+                                             animation.ThemeIds.Count > 0;
+                            LottieOptimizationResult optimization = optimizationMode ==
+                                LottieOptimizationMode.Off
+                                ? LottieOptimizer.Analyze(runtimeJson, settings, hasThemes)
+                                : LottieOptimizer.Optimize(runtimeJson, settings, hasThemes);
+                            importedOptimizationReport = optimization.Report;
+                            if (optimizationMode != LottieOptimizationMode.Off)
+                            {
+                                if (HasCurrentOptimizationProof(
+                                        currentOptimizationInputHash,
+                                        optimization.Report))
+                                {
+                                    runtimeJson = optimization.JsonUtf8;
+                                    importedOptimizationReport = ApplyStoredVerification(
+                                        optimization.Report);
+                                }
+                                else if (!optimization.Changed)
+                                {
+                                    var noStatistics = default(
+                                        LottieVisualVerificationStatistics);
+                                    importedOptimizationReport = optimization.Report.WithVerification(
+                                        LottieOptimizationStatus.UnsupportedForOptimization,
+                                        LottieVerificationStrength.None,
+                                        false,
+                                        noStatistics,
+                                        "No useful deterministic payload or rendering-work reduction was available.");
+                                    optimizationDiagnostic =
+                                        "Optimization retained Original because no useful change was available.";
+                                }
+                                else
+                                {
+                                    var noStatistics = default(
+                                        LottieVisualVerificationStatistics);
+                                    importedOptimizationReport = optimization.Report.WithVerification(
+                                        LottieOptimizationStatus.OptimizationOutdated,
+                                        LottieVerificationStrength.None,
+                                        false,
+                                        noStatistics,
+                                        "The source, dependencies, optimizer version, or settings changed; " +
+                                        "run optimization again before this candidate can be imported.");
+                                    optimizationDiagnostic =
+                                        "Optimization proof is outdated; Original was imported.";
+                                }
+                            }
+                        }
+                        catch (Exception exception) when (
+                            exception is FormatException ||
+                            exception is Newtonsoft.Json.JsonException ||
+                            exception is ArgumentException ||
+                            exception is InvalidOperationException ||
+                            exception is OverflowException)
+                        {
+                            var noStatistics = default(
+                                LottieVisualVerificationStatistics);
+                            importedOptimizationReport = (optimizationReport ??
+                                    LottieOptimizationReport.Original())
+                                .WithVerification(
+                                    LottieOptimizationStatus.VerificationFailed,
+                                    LottieVerificationStrength.None,
+                                    false,
+                                    noStatistics,
+                                    "Optimization failed and Original was retained: " + exception.Message);
+                            optimizationDiagnostic =
+                                "Optimization failed; Original was imported: " + exception.Message;
+                        }
                     }
                     var sourceRoot = JObject.Parse(Encoding.UTF8.GetString(runtimeJson));
                     LottieJsonComposition parsedComposition = LottieJsonComposition.Parse(sourceRoot);
@@ -105,30 +812,18 @@ namespace BabyCheese.Lottie.Editor
                         sourceRoot,
                         container);
                     var importedBindings = new List<LottieBinding>();
-                    JObject nativeRoot = BakeExpressionsAndBindings(
+                    PrepareRenderableVariant(
                         animation.Id,
+                        string.Empty,
                         themeBake.DefaultRoot,
-                        importedBindings,
-                        out JObject root,
-                        out string expressionDiagnostic);
-                    RejectUnsupportedRuntimeBindings(
-                        animation.Id,
-                        string.Empty,
-                        importedBindings,
-                        0);
-                    LottieTextBakeResult textBake = BakeStaticText(
-                        animation.Id,
-                        string.Empty,
-                        nativeRoot,
                         container.Fonts,
                         fontMap,
-                        importedBindings);
-                    byte[] propertyIr = LottiePropertyIrWriter.Write(root);
-                    if (!LottiePropertyIr.TryReadHeader(propertyIr, out _, out string propertyError))
-                    {
-                        throw new FormatException(
-                            $"Animation '{animation.Id}' property IR is invalid: {propertyError}");
-                    }
+                        importedBindings,
+                        0,
+                        out JObject root,
+                        out LottieTextBakeResult textBake,
+                        out byte[] propertyIr,
+                        out string expressionDiagnostic);
                     var capability = LottieCapabilityAnalysis.Analyze(root);
                     var animationName = string.IsNullOrEmpty(parsedComposition.Name)
                         ? animation.Id
@@ -180,6 +875,7 @@ namespace BabyCheese.Lottie.Editor
                     diagnostic = AppendDiagnostic(
                         diagnostic,
                         BuildTextDiagnostic(textBake.Plan));
+                    diagnostic = AppendDiagnostic(diagnostic, optimizationDiagnostic);
                     byte[] importedRuntimeJson = SerializeJson(textBake.RenderRoot);
 
                     var asset = ScriptableObject.CreateInstance<LottieAsset>();
@@ -206,7 +902,8 @@ namespace BabyCheese.Lottie.Editor
                         importedBindings.ToArray(),
                         propertyIr,
                         textBake.Plan,
-                        nativeRenderScale);
+                        nativeRenderScale,
+                        importedOptimizationReport);
 
                     imported.Add(animation.Id, asset);
                     importedInOrder.Add(asset);
@@ -255,6 +952,396 @@ namespace BabyCheese.Lottie.Editor
                 if (assets[index] != null)
                     UnityEngine.Object.DestroyImmediate(assets[index]);
             }
+        }
+
+        internal string GetFontMapDependencyHash()
+        {
+            if (fontMap == null)
+                return string.Empty;
+            string path = AssetDatabase.GetAssetPath(fontMap);
+            return string.IsNullOrEmpty(path)
+                ? string.Empty
+                : AssetDatabase.GetAssetDependencyHash(path).ToString();
+        }
+
+        internal static byte[] ResolveOptimizationInput(
+            string extension,
+            string assetPath,
+            LottieContainerAnimation animation,
+            LottieContainerContent container,
+            out string[] referencedImagePaths,
+            Func<float, string, bool> cancellation = null)
+        {
+            if (string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase))
+            {
+                return LottieNativeJsonResourceResolver.ResolveProjectImages(
+                    animation.Id,
+                    animation.JsonUtf8,
+                    assetPath,
+                    out referencedImagePaths,
+                    cancellation);
+            }
+
+            referencedImagePaths = Array.Empty<string>();
+            return container.Images.Count == 0
+                ? animation.JsonUtf8
+                : LottieNativeJsonResourceResolver.Resolve(
+                    animation.Id,
+                    animation.JsonUtf8,
+                    container,
+                    out referencedImagePaths,
+                    cancellation);
+        }
+
+        internal void PrepareOptimizationVerificationInputs(
+            LottieContainerAnimation animation,
+            JObject sourceRoot,
+            LottieContainerContent container,
+            out LottieOptimizationVerificationInput defaultInput,
+            out Dictionary<string, LottieOptimizationVerificationInput> themeInputs,
+            Func<float, string, bool> cancellation = null)
+        {
+            if (sourceRoot == null)
+                throw new ArgumentNullException(nameof(sourceRoot));
+            if (container == null)
+                throw new ArgumentNullException(nameof(container));
+
+            ThrowIfOptimizationPreparationCancelled(
+                cancellation,
+                0f,
+                "Resolving themes for visual verification");
+            LottieThemeBakeResult themeBake = LottieThemeBaker.Bake(
+                animation,
+                sourceRoot,
+                container);
+            ThrowIfOptimizationPreparationCancelled(
+                cancellation,
+                0.08f,
+                "Preparing the default importer render variant");
+            int variantCount = checked(themeBake.Variants.Count + 1);
+            var ids = new string[variantCount];
+            var renderRoots = new JObject[variantCount];
+            var managedRoots = new JObject[variantCount];
+            var plans = new LottieTextPlan[variantCount];
+            var propertySchemas = new byte[variantCount][];
+            var bindings = new List<LottieBinding>();
+
+            PrepareRenderableVariant(
+                animation.Id,
+                string.Empty,
+                themeBake.DefaultRoot,
+                container.Fonts,
+                fontMap,
+                bindings,
+                0,
+                out managedRoots[0],
+                out LottieTextBakeResult defaultText,
+                out propertySchemas[0],
+                out _,
+                (progress, stage) => cancellation != null && cancellation(
+                    0.08f + Mathf.Clamp01(progress) * 0.32f,
+                    stage));
+            renderRoots[0] = defaultText.RenderRoot;
+            plans[0] = defaultText.Plan;
+
+            for (var index = 0; index < themeBake.Variants.Count; index++)
+            {
+                LottieThemeBakeVariant variant = themeBake.Variants[index];
+                int destination = index + 1;
+                ids[destination] = variant.Id;
+                int firstVariantBinding = bindings.Count;
+                float variantStart = 0.4f + 0.5f * index / themeBake.Variants.Count;
+                float variantEnd = 0.4f + 0.5f * (index + 1) /
+                    themeBake.Variants.Count;
+                PrepareRenderableVariant(
+                    animation.Id,
+                    variant.Id,
+                    variant.Root,
+                    container.Fonts,
+                    fontMap,
+                    bindings,
+                    firstVariantBinding,
+                    out managedRoots[destination],
+                    out LottieTextBakeResult textBake,
+                    out propertySchemas[destination],
+                    out _,
+                    (progress, stage) => cancellation != null && cancellation(
+                        Mathf.Lerp(variantStart, variantEnd, Mathf.Clamp01(progress)),
+                        stage));
+                if (!LottiePropertyIr.ArePropertySchemasCompatible(
+                        propertySchemas[0],
+                        propertySchemas[destination],
+                        out string schemaError))
+                {
+                    throw new FormatException(
+                        $"Theme '{variant.Id}' property schema is incompatible: {schemaError}");
+                }
+                renderRoots[destination] = textBake.RenderRoot;
+                plans[destination] = textBake.Plan;
+            }
+
+            ThrowIfOptimizationPreparationCancelled(
+                cancellation,
+                0.92f,
+                "Validating importer-prepared binding and text schemas");
+            LottieBinding[] preparedBindings = bindings.ToArray();
+            defaultInput = CreateOptimizationVerificationInput(
+                renderRoots[0],
+                managedRoots[0],
+                preparedBindings,
+                plans[0],
+                propertySchemas[0],
+                (progress, stage) => cancellation != null && cancellation(
+                    0.92f + 0.07f * Mathf.Clamp01(progress) / variantCount,
+                    stage));
+            themeInputs = new Dictionary<string, LottieOptimizationVerificationInput>(
+                themeBake.Variants.Count,
+                StringComparer.Ordinal);
+            for (var index = 1; index < variantCount; index++)
+            {
+                themeInputs.Add(
+                    ids[index],
+                    CreateOptimizationVerificationInput(
+                        renderRoots[index],
+                        managedRoots[index],
+                        preparedBindings,
+                        plans[index],
+                        propertySchemas[index],
+                        (progress, stage) => cancellation != null && cancellation(
+                            0.92f + 0.07f *
+                            (index + Mathf.Clamp01(progress)) / variantCount,
+                            stage)));
+            }
+            ThrowIfOptimizationPreparationCancelled(
+                cancellation,
+                1f,
+                "Importer render variants are ready for visual verification");
+        }
+
+        private LottieOptimizationVerificationInput
+            CreateOptimizationVerificationInput(
+                JObject renderRoot,
+                JObject managedRoot,
+                LottieBinding[] bindings,
+                LottieTextPlan plan,
+                byte[] propertyIr,
+                Func<float, string, bool> cancellation)
+        {
+            return new LottieOptimizationVerificationInput(
+                renderRoot,
+                managedRoot,
+                bindings,
+                plan,
+                propertyIr,
+                ComputeVerificationSchemaFingerprint(bindings, plan, cancellation),
+                nativeRenderScale);
+        }
+
+        private static string ComputeVerificationSchemaFingerprint(
+            IReadOnlyList<LottieBinding> bindings,
+            LottieTextPlan plan,
+            Func<float, string, bool> cancellation)
+        {
+            var schema = new StringBuilder("lottie-verification-schema-v1\n");
+            schema.Append("bindings=");
+            AppendSchemaInt(schema, bindings.Count, '\n');
+            for (var index = 0; index < bindings.Count; index++)
+            {
+                ThrowIfOptimizationPreparationCancelled(
+                    cancellation,
+                    ProgressBetween(0f, 0.15f, index, bindings.Count),
+                    "Fingerprinting prepared runtime bindings");
+                LottieBinding binding = bindings[index] ?? throw new FormatException(
+                    $"Prepared binding {index} is null.");
+                AppendSchemaString(schema, binding.Id);
+                AppendSchemaString(schema, binding.PropertyPath);
+                AppendSchemaString(schema, binding.SlotId);
+                AppendSchemaInt(schema, binding.ExpressionIndex);
+                AppendSchemaInt(schema, (int)binding.ValueKind);
+                AppendSchemaFloat(schema, binding.NumericFallback.x);
+                AppendSchemaFloat(schema, binding.NumericFallback.y);
+                AppendSchemaFloat(schema, binding.NumericFallback.z);
+                AppendSchemaFloat(schema, binding.NumericFallback.w);
+                schema.Append(binding.BooleanFallback ? '1' : '0').Append('|');
+                AppendSchemaString(schema, binding.TextFallback);
+            }
+
+            if (plan == null)
+                throw new FormatException("Prepared text plan is null.");
+            schema.Append("text=")
+                .Append(plan.IsComplete ? '1' : '0')
+                .Append(plan.NativePreparationUnavailable ? '1' : '0')
+                .Append(plan.HasRuntimeTemplate ? '1' : '0')
+                .Append('\n');
+            ReadOnlySpan<LottieTextFontPlan> fonts = plan.Fonts;
+            schema.Append("fonts=");
+            AppendSchemaInt(schema, fonts.Length, '\n');
+            for (var index = 0; index < fonts.Length; index++)
+            {
+                float fontStart = ProgressBetween(0.15f, 0.45f, index, fonts.Length);
+                float fontEnd = ProgressBetween(0.15f, 0.45f, index + 1, fonts.Length);
+                ThrowIfOptimizationPreparationCancelled(
+                    cancellation,
+                    fontStart,
+                    "Fingerprinting prepared font payloads");
+                LottieTextFontPlan font = fonts[index] ?? throw new FormatException(
+                    $"Prepared text font {index} is null.");
+                AppendSchemaString(schema, font.Id);
+                AppendSchemaString(schema, font.Family);
+                AppendSchemaString(schema, font.Style);
+                AppendSchemaString(schema, font.SourceReference);
+                AppendSchemaInt(schema, (int)font.Source);
+                schema.Append(font.IsSubsetted ? '1' : '0')
+                    .Append(font.SupportsDynamicText ? '1' : '0').Append('|');
+                AppendSchemaInt(schema, font.FaceIndex);
+                AppendSchemaString(
+                    schema,
+                    ComputeSha256Cancelable(
+                        font.BytesArray,
+                        cancellation,
+                        fontStart,
+                        fontEnd,
+                        $"Hashing prepared font '{font.Id}'"));
+            }
+
+            ReadOnlySpan<LottieTextLayerPlan> layers = plan.Layers;
+            schema.Append("layers=");
+            AppendSchemaInt(schema, layers.Length, '\n');
+            for (var layerIndex = 0; layerIndex < layers.Length; layerIndex++)
+            {
+                float layerProgress = ProgressBetween(
+                    0.45f,
+                    0.98f,
+                    layerIndex,
+                    layers.Length);
+                ThrowIfOptimizationPreparationCancelled(
+                    cancellation,
+                    layerProgress,
+                    "Fingerprinting prepared text layers");
+                LottieTextLayerPlan layer = layers[layerIndex] ?? throw new FormatException(
+                    $"Prepared text layer {layerIndex} is null.");
+                AppendSchemaInt(schema, layer.CompositionSlot);
+                AppendSchemaInt(schema, layer.SourceArraySlot);
+                AppendSchemaInt(schema, layer.LayerIndex);
+                schema.Append(layer.SupportsDynamicText ? '1' : '0')
+                    .Append(layer.RequiresRuntimeGeneration ? '1' : '0').Append('|');
+                AppendSchemaString(schema, layer.LayerName);
+                AppendSchemaString(schema, layer.DynamicTextKey);
+                ReadOnlySpan<LottieTextDocumentKeyframe> documents = layer.Documents;
+                schema.Append("documents=");
+                AppendSchemaInt(schema, documents.Length);
+                for (var documentIndex = 0; documentIndex < documents.Length; documentIndex++)
+                {
+                    if ((documentIndex & 31) == 0)
+                    {
+                        ThrowIfOptimizationPreparationCancelled(
+                            cancellation,
+                            layerProgress,
+                            "Fingerprinting prepared text documents");
+                    }
+                    LottieTextDocumentKeyframe document = documents[documentIndex];
+                    AppendSchemaFloat(schema, document.Frame);
+                    AppendSchemaString(schema, document.Text);
+                    AppendSchemaString(schema, document.FontId);
+                    AppendSchemaString(schema, document.ResolvedFontId);
+                    AppendSchemaString(schema, document.Language);
+                    ReadOnlySpan<LottieTextBakedRun> runs = document.ShapedRuns;
+                    schema.Append("runs=");
+                    AppendSchemaInt(schema, runs.Length);
+                    for (var runIndex = 0; runIndex < runs.Length; runIndex++)
+                    {
+                        if ((runIndex & 63) == 0)
+                        {
+                            ThrowIfOptimizationPreparationCancelled(
+                                cancellation,
+                                layerProgress,
+                                "Fingerprinting prepared shaped-text runs");
+                        }
+                        LottieTextBakedRun run = runs[runIndex];
+                        AppendSchemaString(schema, run.FontId);
+                        AppendSchemaInt(schema, run.TextOffset);
+                        AppendSchemaInt(schema, run.TextLength);
+                        AppendSchemaInt(schema, (int)run.Direction);
+                        AppendSchemaUInt(schema, run.Iso15924Tag);
+                        AppendSchemaInt(schema, run.Glyphs.Length);
+                    }
+                }
+
+                ReadOnlySpan<LottieTextAnimatorPlan> animators = layer.Animators;
+                schema.Append("animators=");
+                AppendSchemaInt(schema, animators.Length);
+                for (var animatorIndex = 0; animatorIndex < animators.Length; animatorIndex++)
+                {
+                    LottieTextAnimatorPlan animator = animators[animatorIndex] ??
+                        throw new FormatException(
+                            $"Prepared text animator {animatorIndex} is null.");
+                    AppendSchemaString(schema, animator.Name);
+                    LottieTextSelectorPlan selector = animator.Selector;
+                    if (selector == null)
+                    {
+                        schema.Append("selector=null|");
+                    }
+                    else
+                    {
+                        schema.Append("selector=");
+                        AppendSchemaInt(schema, (int)selector.Units, ',');
+                        AppendSchemaInt(schema, (int)selector.BasedOn, ',');
+                        AppendSchemaInt(schema, (int)selector.Shape, ',');
+                        schema.Append(selector.RandomizeOrder ? '1' : '0').Append('|');
+                    }
+                    AppendTrackSchema(schema, animator.Position);
+                    AppendTrackSchema(schema, animator.Scale);
+                    AppendTrackSchema(schema, animator.Rotation);
+                    AppendTrackSchema(schema, animator.Opacity);
+                    AppendTrackSchema(schema, animator.FillColor);
+                    AppendTrackSchema(schema, animator.StrokeColor);
+                    AppendTrackSchema(schema, animator.StrokeWidth);
+                    AppendTrackSchema(schema, animator.Tracking);
+                }
+            }
+            return ComputeSha256Cancelable(
+                Encoding.UTF8.GetBytes(schema.ToString()),
+                cancellation,
+                0.98f,
+                1f,
+                "Hashing the prepared verification schema");
+        }
+
+        private static void AppendTrackSchema(StringBuilder schema, LottieTextTrack track)
+        {
+            if (track == null)
+            {
+                schema.Append("track=null|");
+                return;
+            }
+            schema.Append("track=");
+            AppendSchemaInt(schema, track.Dimensions, ',');
+            AppendSchemaInt(schema, track.Keyframes.Length);
+        }
+
+        private static void AppendSchemaFloat(StringBuilder schema, float value)
+        {
+            schema.Append(value.ToString("R", CultureInfo.InvariantCulture)).Append('|');
+        }
+
+        private static void AppendSchemaString(StringBuilder schema, string value)
+        {
+            value ??= string.Empty;
+            schema.Append(value.Length.ToString(CultureInfo.InvariantCulture))
+                .Append(':').Append(value).Append('|');
+        }
+
+        private static void AppendSchemaInt(
+            StringBuilder schema,
+            int value,
+            char terminator = '|')
+        {
+            schema.Append(value.ToString(CultureInfo.InvariantCulture)).Append(terminator);
+        }
+
+        private static void AppendSchemaUInt(StringBuilder schema, uint value)
+        {
+            schema.Append(value.ToString(CultureInfo.InvariantCulture)).Append('|');
         }
 
         private static void ImportUnrelatedJson(AssetImportContext context, byte[] sourceBytes)
@@ -350,30 +1437,18 @@ namespace BabyCheese.Lottie.Editor
             {
                 LottieThemeBakeVariant variant = variants[index];
                 int firstVariantBinding = importedBindings.Count;
-                JObject nativeRoot = BakeExpressionsAndBindings(
+                PrepareRenderableVariant(
                     animationId,
+                    variant.Id,
                     variant.Root,
-                    importedBindings,
-                    out JObject managedRoot,
-                    out string expressionDiagnostic);
-                RejectUnsupportedRuntimeBindings(
-                    animationId,
-                    variant.Id,
-                    importedBindings,
-                    firstVariantBinding);
-                LottieTextBakeResult textBake = BakeStaticText(
-                    animationId,
-                    variant.Id,
-                    nativeRoot,
                     embeddedFonts,
                     fontMap,
-                    importedBindings);
-                byte[] propertyIr = LottiePropertyIrWriter.Write(managedRoot);
-                if (!LottiePropertyIr.TryReadHeader(propertyIr, out _, out string propertyError))
-                {
-                    throw new FormatException(
-                        $"Theme '{variant.Id}' property IR is invalid: {propertyError}");
-                }
+                    importedBindings,
+                    firstVariantBinding,
+                    out JObject managedRoot,
+                    out LottieTextBakeResult textBake,
+                    out byte[] propertyIr,
+                    out string expressionDiagnostic);
                 if (!LottiePropertyIr.ArePropertySchemasCompatible(
                         baselinePropertyIr,
                         propertyIr,
@@ -417,12 +1492,102 @@ namespace BabyCheese.Lottie.Editor
             return themes;
         }
 
+        private static void PrepareRenderableVariant(
+            string animationId,
+            string themeId,
+            JObject sourceRoot,
+            IReadOnlyList<LottieContainerResource> embeddedFonts,
+            LottieFontMapAsset fontMap,
+            List<LottieBinding> importedBindings,
+            int firstBinding,
+            out JObject managedRoot,
+            out LottieTextBakeResult textBake,
+            out byte[] propertyIr,
+            out string expressionDiagnostic,
+            Func<float, string, bool> cancellation = null)
+        {
+            ThrowIfOptimizationPreparationCancelled(
+                cancellation,
+                0f,
+                "Baking expressions and runtime bindings");
+            JObject nativeRoot = BakeExpressionsAndBindings(
+                animationId,
+                sourceRoot,
+                importedBindings,
+                out managedRoot,
+                out expressionDiagnostic,
+                (progress, stage) => cancellation != null && cancellation(
+                    Mathf.Clamp01(progress) * 0.35f,
+                    stage));
+            ThrowIfOptimizationPreparationCancelled(
+                cancellation,
+                0.35f,
+                "Validating runtime binding ownership");
+            RejectUnsupportedRuntimeBindings(
+                animationId,
+                themeId,
+                importedBindings,
+                firstBinding);
+            ThrowIfOptimizationPreparationCancelled(
+                cancellation,
+                0.45f,
+                "Shaping and preparing imported text and fonts");
+            textBake = BakeStaticText(
+                animationId,
+                themeId,
+                nativeRoot,
+                embeddedFonts,
+                fontMap,
+                importedBindings,
+                (progress, stage) => cancellation != null && cancellation(
+                    0.45f + Mathf.Clamp01(progress) * 0.45f,
+                    stage));
+            ThrowIfOptimizationPreparationCancelled(
+                cancellation,
+                0.9f,
+                "Encoding the importer property schema");
+            propertyIr = LottiePropertyIrWriter.Write(managedRoot);
+            if (!LottiePropertyIr.TryReadHeader(propertyIr, out _, out string propertyError))
+            {
+                string context = string.IsNullOrEmpty(themeId)
+                    ? $"Animation '{animationId}'"
+                    : $"Theme '{themeId}'";
+                throw new FormatException($"{context} property IR is invalid: {propertyError}");
+            }
+            ThrowIfOptimizationPreparationCancelled(
+                cancellation,
+                1f,
+                "Importer render variant preparation complete");
+        }
+
+        private static void ThrowIfOptimizationPreparationCancelled(
+            Func<float, string, bool> cancellation,
+            float progress,
+            string stage)
+        {
+            if (cancellation != null && cancellation(Mathf.Clamp01(progress), stage))
+                throw new OperationCanceledException("Lottie visual-verification preparation was cancelled.");
+        }
+
+        private static float ProgressBetween(
+            float start,
+            float end,
+            int completed,
+            int total)
+        {
+            if (total <= 0)
+                return end;
+            float ratio = Mathf.Clamp01(completed / (float)total);
+            return Mathf.Lerp(start, end, ratio);
+        }
+
         private static JObject BakeExpressionsAndBindings(
             string animationId,
             JObject sourceRoot,
             List<LottieBinding> importedBindings,
             out JObject managedRoot,
-            out string diagnostic)
+            out string diagnostic,
+            Func<float, string, bool> cancellation = null)
         {
             var metadata = new LottieExpressionCompositionMetadata(
                 animationId,
@@ -431,7 +1596,8 @@ namespace BabyCheese.Lottie.Editor
                 sourceRoot.Value<double>("op"));
             LottieExpressionBakeResult result = LottieExpressionBaker.Bake(
                 sourceRoot,
-                metadata);
+                metadata,
+                cancellation);
             JObject nativeRoot = result.Composition;
             AddBindings(nativeRoot, result.Bindings, result.Diagnostics, importedBindings);
             managedRoot = LottieThemeBaker.ResolveSlots((JObject)nativeRoot.DeepClone());
@@ -445,14 +1611,16 @@ namespace BabyCheese.Lottie.Editor
             JObject nativeRoot,
             IReadOnlyList<LottieContainerResource> embeddedFonts,
             LottieFontMapAsset fontMap,
-            List<LottieBinding> importedBindings)
+            List<LottieBinding> importedBindings,
+            Func<float, string, bool> cancellation = null)
         {
             LottieTextBakeResult result = LottieTextPlanBaker.Bake(
                 animationId,
                 nativeRoot,
                 embeddedFonts,
                 fontMap,
-                importedBindings);
+                importedBindings,
+                cancellation: cancellation);
             string context = string.IsNullOrEmpty(themeId)
                 ? $"Animation '{animationId}'"
                 : $"Animation '{animationId}' theme '{themeId}'";
@@ -567,7 +1735,7 @@ namespace BabyCheese.Lottie.Editor
             }
         }
 
-        private static LottieCapabilityResult RouteRuntimeBindingsToNative(
+        internal static LottieCapabilityResult RouteRuntimeBindingsToNative(
             in LottieCapabilityResult capability,
             int bindingCount)
         {
@@ -855,6 +2023,191 @@ namespace BabyCheese.Lottie.Editor
         private static byte[] SerializeJson(JObject root)
         {
             return Encoding.UTF8.GetBytes(root.ToString(Newtonsoft.Json.Formatting.None));
+        }
+
+        internal static string ComputeOptimizationInputHash(
+            byte[] sourceBytes,
+            IReadOnlyList<byte[]> resolvedAnimationJson,
+            string fontMapDependencyHash,
+            Func<float, string, bool> cancellation = null)
+        {
+            if (sourceBytes == null)
+                throw new ArgumentNullException(nameof(sourceBytes));
+            if (resolvedAnimationJson == null)
+                throw new ArgumentNullException(nameof(resolvedAnimationJson));
+
+            byte[] fontMapBytes = Encoding.UTF8.GetBytes(fontMapDependencyHash ?? string.Empty);
+            long totalBytes = checked(
+                sourceBytes.LongLength + fontMapBytes.LongLength +
+                8L * (resolvedAnimationJson.Count + 2));
+            for (var index = 0; index < resolvedAnimationJson.Count; index++)
+            {
+                totalBytes = checked(
+                    totalBytes +
+                    (resolvedAnimationJson[index] ?? Array.Empty<byte>()).LongLength);
+            }
+
+            using (var algorithm = SHA256.Create())
+            {
+                using (var hashStream = new CryptoStream(
+                           Stream.Null,
+                           algorithm,
+                           CryptoStreamMode.Write))
+                {
+                    long processedBytes = 0L;
+                    WriteHashSegment(
+                        hashStream,
+                        sourceBytes,
+                        cancellation,
+                        ref processedBytes,
+                        totalBytes);
+                    for (var index = 0; index < resolvedAnimationJson.Count; index++)
+                    {
+                        WriteHashSegment(
+                            hashStream,
+                            resolvedAnimationJson[index] ?? Array.Empty<byte>(),
+                            cancellation,
+                            ref processedBytes,
+                            totalBytes);
+                    }
+                    WriteHashSegment(
+                        hashStream,
+                        fontMapBytes,
+                        cancellation,
+                        ref processedBytes,
+                        totalBytes);
+                    hashStream.FlushFinalBlock();
+                    ThrowIfOptimizationPreparationCancelled(
+                        cancellation,
+                        1f,
+                        "Finalizing the optimization input hash");
+                }
+                return ToLowerHex(algorithm.Hash);
+            }
+        }
+
+        internal static string ComputeSha256(byte[] bytes)
+        {
+            if (bytes == null)
+                throw new ArgumentNullException(nameof(bytes));
+            using (var algorithm = SHA256.Create())
+                return ToLowerHex(algorithm.ComputeHash(bytes));
+        }
+
+        private static string ComputeSha256Cancelable(
+            byte[] bytes,
+            Func<float, string, bool> cancellation,
+            float progressStart,
+            float progressEnd,
+            string stage)
+        {
+            if (bytes == null)
+                throw new ArgumentNullException(nameof(bytes));
+            using (var algorithm = SHA256.Create())
+            {
+                const int chunkBytes = 64 * 1024;
+                var offset = 0;
+                while (offset < bytes.Length)
+                {
+                    ThrowIfOptimizationPreparationCancelled(
+                        cancellation,
+                        Mathf.Lerp(
+                            progressStart,
+                            progressEnd,
+                            offset / (float)bytes.Length),
+                        stage);
+                    int count = Math.Min(chunkBytes, bytes.Length - offset);
+                    algorithm.TransformBlock(bytes, offset, count, bytes, offset);
+                    offset += count;
+                }
+                algorithm.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                ThrowIfOptimizationPreparationCancelled(cancellation, progressEnd, stage);
+                return ToLowerHex(algorithm.Hash);
+            }
+        }
+
+        private static string ComputeFileSha256(
+            string path,
+            Func<float, string, bool> cancellation,
+            float progressStart,
+            float progressEnd,
+            string stage)
+        {
+            using (var input = new FileStream(
+                       path,
+                       FileMode.Open,
+                       FileAccess.Read,
+                       FileShare.ReadWrite | FileShare.Delete))
+            using (var algorithm = SHA256.Create())
+            {
+                var buffer = new byte[64 * 1024];
+                long expectedLength = input.Length;
+                long processed = 0L;
+                while (true)
+                {
+                    ThrowIfOptimizationPreparationCancelled(
+                        cancellation,
+                        expectedLength <= 0L
+                            ? progressEnd
+                            : Mathf.Lerp(
+                                progressStart,
+                                progressEnd,
+                                Mathf.Clamp01(processed / (float)expectedLength)),
+                        stage);
+                    int read = input.Read(buffer, 0, buffer.Length);
+                    if (read == 0)
+                        break;
+                    algorithm.TransformBlock(buffer, 0, read, buffer, 0);
+                    processed += read;
+                }
+                algorithm.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                ThrowIfOptimizationPreparationCancelled(cancellation, progressEnd, stage);
+                return ToLowerHex(algorithm.Hash);
+            }
+        }
+
+        private static void WriteHashSegment(
+            Stream output,
+            byte[] bytes,
+            Func<float, string, bool> cancellation,
+            ref long processedBytes,
+            long totalBytes)
+        {
+            ulong length = (ulong)bytes.LongLength;
+            var prefix = new byte[8];
+            for (var index = 0; index < prefix.Length; index++)
+                prefix[prefix.Length - 1 - index] = (byte)(length >> (index * 8));
+            output.Write(prefix, 0, prefix.Length);
+            processedBytes += prefix.Length;
+            const int chunkBytes = 64 * 1024;
+            var offset = 0;
+            while (offset < bytes.Length)
+            {
+                ThrowIfOptimizationPreparationCancelled(
+                    cancellation,
+                    totalBytes <= 0L
+                        ? 1f
+                        : Mathf.Clamp01(processedBytes / (float)totalBytes),
+                    "Hashing source and resolved animation payloads");
+                int count = Math.Min(chunkBytes, bytes.Length - offset);
+                output.Write(bytes, offset, count);
+                offset += count;
+                processedBytes += count;
+            }
+        }
+
+        private static string ToLowerHex(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length == 0)
+                return string.Empty;
+            var characters = new char[bytes.Length * 2];
+            const string digits = "0123456789abcdef";
+            for (var index = 0; index < bytes.Length; index++)
+            {
+                characters[index * 2] = digits[bytes[index] >> 4];
+                characters[index * 2 + 1] = digits[bytes[index] & 0x0f];
+            }
+            return new string(characters);
         }
 
         private static string AppendDiagnostic(string first, string second)

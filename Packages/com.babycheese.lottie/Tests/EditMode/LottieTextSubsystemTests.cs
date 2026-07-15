@@ -322,6 +322,45 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(root["chars"], Is.Null, "The source tree must remain owned by the caller.");
         }
 
+        [Test]
+        public void BakerCancellationInterruptsLongTextLayerPreparationWithoutMutation()
+        {
+            JObject root = BuildTextFixture("cancel me");
+            var layers = (JArray)root["layers"];
+            JObject template = (JObject)layers[0];
+            layers.Clear();
+            for (var index = 0; index < 256; index++)
+            {
+                var layer = (JObject)template.DeepClone();
+                layer["ind"] = index + 1;
+                layer["nm"] = "Text " + index;
+                layers.Add(layer);
+            }
+            var sourceSnapshot = (JObject)root.DeepClone();
+            var layerProbes = 0;
+
+            Assert.Throws<OperationCanceledException>(() => LottieTextPlanBaker.Bake(
+                "cancel-text",
+                root,
+                Array.Empty<LottieContainerResource>(),
+                nativeTextAvailable: false,
+                cancellation: (_, stage) =>
+                {
+                    if (!string.Equals(
+                            stage,
+                            "Validating text while the native text ABI is unavailable",
+                            StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+                    layerProbes++;
+                    return layerProbes == 4;
+                }));
+
+            Assert.That(layerProbes, Is.EqualTo(4));
+            Assert.That(JToken.DeepEquals(root, sourceSnapshot), Is.True);
+        }
+
         [TestCase("office")]
         [TestCase("السلام عليكم")]
         [TestCase("नमस्ते दुनिया")]

@@ -100,6 +100,112 @@ layer discriminators, transforms, masks, mattes, effects, text, assets,
 markers, and standard shape-item discriminators. Unknown forward-compatible
 objects retain their raw JSON and conservatively route native.
 
+### Offline import optimization
+
+Optimization is disabled by default. Select a Lottie source and use the
+**Optimization** section in its importer to analyze it without changing the
+import, apply the recommended **Safe** mode, or open **Advanced Optimization**
+for visually bounded **Performance** mode. Processing is local to the Unity
+Editor: it does not upload, download, scrape, or require an account or network
+service. The source file remains the source of truth and normal optimization
+never rewrites it.
+
+Safe mode compacts JSON deterministically. Its current semantic passes remove
+only root `ddd: 0`, empty root `assets`/`chars`/`markers`, and an empty
+`fonts.list`. It also collapses an animated property only when every recognized
+keyframe has exactly the same value, interpolation, easing, and hold meaning.
+It does not currently prune unreachable resources, deduplicate resources,
+remove invisible layers, or rewrite developer-facing names. A pass is skipped
+when expressions, slots, themes, bindings, dynamic text, unknown/vendor data,
+spatial interpolation, animated topology, or another reference could make it
+observable.
+
+Performance mode is an explicit opt-in. It can simplify compatible cubic paths
+using one topology across every animated snapshot, remove compatible linear
+numeric keyframes within the temporal reconstruction tolerance, and—when
+enabled—round known non-timing numeric values. Holds, easing, spatial tangents,
+timing properties, incompatible path snapshots, and unknown property members
+are retained. The candidate is accepted only after the real rendering path
+stays within both selected visual-error limits. Image recompression is
+unavailable because metadata-preserving deterministic resource verification is
+not implemented; embedded image bytes remain byte-for-byte unchanged.
+
+Neither mode changes logical dimensions, world size, source frame rate, frame
+range, duration, marker timing, render scale, or application frame rate.
+Render scale remains a separate, explicit importer control. A smaller JSON or
+container is useful for storage and parsing, but does not by itself establish
+that rasterization is faster; the report lists path vertices, segments, and
+keyframes removed so runtime-work claims can be evaluated separately.
+
+Quick verification is sampled and is labelled as such. It includes first/last
+frames, markers, keyframe/hold/topology boundaries, and deterministic
+distributed samples. Full verification evaluates every integer source frame.
+Both modes verify the default theme and every imported theme through Native,
+plus Managed when the animation is eligible. Native verification always covers
+canonical scale `1.0` and also the importer's active Native Render Scale when it
+differs; Managed remains at logical dimensions. Comparison uses straight RGBA,
+including RGB below fully transparent pixels. The report records the backends
+actually tested, maximum 8-bit per-channel error, aggregate pixel/error totals,
+the maximum changed-pixel percentage and mean error of any individual capture,
+and the worst frame. Every frame/backend/theme/scale capture must remain inside
+both configured limits, so exact captures cannot dilute a failing one. Safe mode
+locks both acceptance limits to zero. If the needed native renderer is
+unavailable in the current Editor, the inspector reports that boundary rather
+than claiming parity. A stale source, resolved resource, font map, Native Render
+Scale, optimizer version, or setting invalidates the proof and imports Original
+until the candidate is verified again.
+
+Expressions, generated runtime bindings, themes, and static/dynamic text do not
+earn broader optimization passes. For visual verification and Compare, the
+importer prepares original and candidate through the same expression baking,
+theme/slot baking, text shaping, font resolution, and binding routing used by a
+normal import. Their prepared binding/property/text/font schema must remain
+compatible. This permits a compaction-only candidate to be checked without a
+parallel rendering pipeline; preparation or schema failure rejects the
+candidate visibly and retains Original.
+
+**Compare** opens the dedicated real-backend view with timeline scrubbing,
+original/optimized and difference views, a checkerboard for alpha, theme and
+animation selectors when present, and the verification scope. **Use Original**
+restores the default import path without deleting the analysis. **Export
+Optimized Copy** is optional: runtime use does not require it. Export preserves
+the source container kind, multi-animation selection, dotLottie manifest and
+unchanged resource/license entries, validates the result before committing it,
+and asks separately before replacing an existing file. TGS and dotLottie
+wrappers are re-encoded deterministically only during an explicit changed-copy
+export; normal optimization never rewrites the source container. A new copy uses
+the canonical `1.0` importer context. Because Unity font maps live in importer
+metadata rather than the Lottie container, exporting a source with an assigned
+font map requires an existing destination with the same font-map dependency;
+an existing destination must also use canonical `1.0` or the source's verified
+Native Render Scale. Other destination contexts are rejected before writing.
+Long analysis, optimization, and verification work reports progress and can be
+cancelled; cancel or failure leaves the importer, source, and last valid import
+unchanged.
+
+The package's MIT license applies to package code, not animations you import.
+Optimize or export only content you own or are licensed to modify. An optimized
+copy is derived from the input and remains subject to the input's license,
+including any notice, attribution, share-alike, or redistribution terms.
+Optimization runs locally and grants no additional rights. For input governed
+by the [Lottie Simple License](https://lottiefiles.com/page/license), review its
+current derivative-distribution terms before sharing an optimized copy. Asset
+Store publishers remain responsible for rights, notices, samples, and complete
+documentation under Unity's current
+[Submission Guidelines](https://assetstore.unity.com/publishing/submission-guidelines)
+and [Provider Agreement](https://unity.com/legal/provider). The report says
+"License not evaluated" because the package cannot determine provenance or
+interpret a source license for you.
+
+Current limits are conservative by design: state-machine behavior is not
+optimized; unknown/vendor extensions prevent semantic and lossy passes;
+topology-changing animated paths are retained; reachability pruning, resource
+deduplication, invisible-layer removal, and image recompression are not
+implemented; text, masks, mattes, images, and effects are never removed for
+speed; new optimized-copy export cannot synthesize Unity project font-map
+metadata; and editor verification is evidence for the tested backend/platform,
+not a claim of universal After Effects or device identity.
+
 ### Routing and baked IR
 
 Capability analysis records both an animation-wide preferred route and a route

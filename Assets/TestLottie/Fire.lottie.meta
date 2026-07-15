@@ -10,3 +10,82 @@ ScriptedImporter:
   script: {fileID: 11500000, guid: 67ecbffae3df94e5b81224205fd878f1, type: 3}
   fontMap: {instanceID: 0}
   nativeRenderScale: 0.25
+  optimizationMode: 1
+  optimizationVerificationMode: 0
+  pathSimplificationTolerance: 0.5
+  keyframeReductionTolerance: 0.1
+  numericPrecision: 4
+  reduceNumericPrecision: 0
+  recompressImages: 0
+  maximumPerChannelError: 0
+  maximumChangedPixelPercentage: 0
+  optimizationInputHash: 45554c15440ed99923f2be87cc9c98be3ec37d8072c0993adbeba3cabbc29b1b
+  optimizationProofSettingsHash: 786118b2d606bbe5df0725d818a4db85820a81c857a12554592620180a677b45
+  optimizationDependencyFingerprint: 7d6192c60a4184bb7ea499a01509fa454c84c188d6168556849a456df32010cb
+  optimizationReport:
+    sourceHash: 45554c15440ed99923f2be87cc9c98be3ec37d8072c0993adbeba3cabbc29b1b
+    settingsHash: 76d0634919741b759530e6066fa278cf726bee27e214202389231ede24640029
+    optimizerVersion: 1.0.0
+    mode: 1
+    status: 2
+    verificationMode: 0
+    verificationStrength: 2
+    verificationPassed: 1
+    beforeMetrics:
+      animations: 1
+      layers: 8
+      assets: 1
+      keyframes: 64
+      pathVertices: 233
+      pathSegments: 233
+      images: 0
+      masksAndMattes: 0
+      effects: 0
+      precompositions: 1
+    afterMetrics:
+      animations: 1
+      layers: 8
+      assets: 1
+      keyframes: 64
+      pathVertices: 233
+      pathSegments: 233
+      images: 0
+      masksAndMattes: 0
+      effects: 0
+      precompositions: 1
+    originalByteSize: 24262
+    optimizedByteSize: 24254
+    appliedOptimizations:
+    - Removed 1 proven specification-default or empty root members
+    skippedOptimizations:
+    - No exact constant properties met the safe-collapse requirements.
+    warnings:
+    - 'Native output was verified at canonical 1x and active 0.25x; the source is
+      not managed-eligible using deterministic samples including markers, keyframes,
+      holds, and topology boundaries. No pixel differences were observed in the sampled
+      frames; this is not a complete-frame claim. Straight RGBA was compared; fully
+      transparent RGB bytes were included and managed camera output was unpremultiplied
+      wherever alpha was nonzero. Sampled frames across variants: 19; backend comparisons:
+      38; authored frames across variants: 26. Worst-capture changed pixels: 0%;
+      worst-capture mean error: 0. Worst backend: Native; worst theme: default.'
+    - License not evaluated. The optimized derivative remains governed by the source
+      license.
+    visualStatistics:
+      maximumPerChannelError: 0
+      changedPixelCount: 0
+      comparedPixelCount: 6963500
+      changedPixelPercentage: 0
+      meanAbsoluteError: 0
+      maximumChangedPixelPercentage: 0
+      maximumMeanAbsoluteError: 0
+      worstFrame: 0
+      verifiedFrameCount: 19
+      totalFrameCount: 26
+      worstTimeSeconds: 0
+      width: 0
+      height: 0
+      exactMatch: 1
+      comparedTransparentRgb: 1
+    allowedMaximumPerChannelError: 0
+    allowedChangedPixelPercentage: 0
+    allowedMeanAbsoluteError: 0

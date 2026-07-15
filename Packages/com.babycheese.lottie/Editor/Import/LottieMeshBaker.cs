@@ -21,15 +21,17 @@ namespace BabyCheese.Lottie.Editor
             new List<LottieBakedGradient>();
         private readonly int width;
         private readonly int height;
+        private readonly Func<bool> cancellation;
         private List<LottieBakedGradient> activeGradients;
         private Dictionary<List<Vector3>, List<LottieBakedGradientVertex>> activeGradientVertices;
         private HashSet<List<Vector3>> activeCpuGradientDestinations;
         private bool sawSupportedAlphaMatte;
         private bool sawUnsupportedTrackMatte;
 
-        private LottieMeshBaker(JObject composition)
+        private LottieMeshBaker(JObject composition, Func<bool> cancellation)
         {
             this.composition = composition;
+            this.cancellation = cancellation;
             layers = composition["layers"] as JArray ?? new JArray();
             width = composition.Value<int?>("w") ?? 0;
             height = composition.Value<int?>("h") ?? 0;
@@ -56,10 +58,23 @@ namespace BabyCheese.Lottie.Editor
             out string diagnostic,
             out LottieFeature handledParityFeatures)
         {
+            return Bake(
+                composition,
+                out diagnostic,
+                out handledParityFeatures,
+                null);
+        }
+
+        internal static LottieBakedMeshFrame[] Bake(
+            JObject composition,
+            out string diagnostic,
+            out LottieFeature handledParityFeatures,
+            Func<bool> cancellation)
+        {
             if (composition == null)
                 throw new ArgumentNullException(nameof(composition));
 
-            var baker = new LottieMeshBaker(composition);
+            var baker = new LottieMeshBaker(composition, cancellation);
             var frames = baker.BakeFrames();
             if (baker.sawSupportedAlphaMatte)
             {
@@ -82,7 +97,10 @@ namespace BabyCheese.Lottie.Editor
             var frames = new LottieBakedMeshFrame[frameCount];
 
             for (var i = 0; i < frameCount; i++)
+            {
+                ThrowIfCancelled();
                 frames[i] = BakeFrame(inFrame + i);
+            }
             return frames;
         }
 
@@ -104,6 +122,7 @@ namespace BabyCheese.Lottie.Editor
                 // Lottie stores the front-most layer first. Emit back-to-front for alpha blending.
                 for (var i = layers.Count - 1; i >= 0; i--)
                 {
+                    ThrowIfCancelled();
                     if (layers[i] is not JObject layer)
                     {
                         AddWarning("Managed mesh bake skipped a malformed layer payload.");
@@ -192,6 +211,12 @@ namespace BabyCheese.Lottie.Editor
                 activeGradientVertices = null;
                 activeGradients = null;
             }
+        }
+
+        private void ThrowIfCancelled()
+        {
+            if (cancellation != null && cancellation())
+                throw new OperationCanceledException("Lottie mesh baking was cancelled.");
         }
 
         private void RegisterGradientDestination(

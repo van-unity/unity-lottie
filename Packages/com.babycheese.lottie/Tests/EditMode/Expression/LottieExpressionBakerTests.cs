@@ -43,6 +43,29 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void Bake_CancellationInterruptsSourceFrameSamplingWithoutMutatingInput()
+        {
+            var source = JObject.Parse(
+                @"{""p"":{""a"":0,""k"":0,""ix"":11,""x"":""time * 10 + frame""}}");
+            var samplingProbes = 0;
+
+            Assert.Throws<OperationCanceledException>(() => LottieExpressionBaker.Bake(
+                source,
+                Metadata("cancel", 30d, 0d, 2048d),
+                (_, stage) =>
+                {
+                    if (!stage.StartsWith("Sampling expression source frame", StringComparison.Ordinal))
+                        return false;
+                    samplingProbes++;
+                    return samplingProbes == 3;
+                }));
+
+            Assert.That(samplingProbes, Is.EqualTo(3));
+            Assert.That(source["p"]?["x"]?.Value<string>(), Is.EqualTo("time * 10 + frame"));
+            Assert.That(source["p"]?["k"]?.Value<int>(), Is.Zero);
+        }
+
+        [Test]
         public void Bake_Wiggle_UsesAeSignatureDeterministicVectorsAndStablePropertyIdentity()
         {
             var source = JObject.Parse(

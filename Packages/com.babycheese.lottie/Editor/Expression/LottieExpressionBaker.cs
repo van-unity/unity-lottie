@@ -397,6 +397,7 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
         private readonly JObject composition;
         private readonly LottieExpressionCompositionMetadata metadata;
         private readonly int frameCount;
+        private readonly Func<float, string, bool> cancellation;
         private readonly List<ExpressionRecord> expressions = new List<ExpressionRecord>();
         private readonly Dictionary<string, PropertyNode> propertiesByPath =
             new Dictionary<string, PropertyNode>(StringComparer.Ordinal);
@@ -404,37 +405,60 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
             new Dictionary<int, List<PropertyNode>>();
         private readonly Dictionary<string, ExpressionRecord> expressionsByPath =
             new Dictionary<string, ExpressionRecord>(StringComparer.Ordinal);
+        private int discoveredTokenCount;
+        private int currentEvaluationIndex;
 
         private LottieExpressionBaker(
             JObject composition,
             in LottieExpressionCompositionMetadata metadata,
-            int frameCount)
+            int frameCount,
+            Func<float, string, bool> cancellation)
         {
             this.composition = composition;
             this.metadata = metadata;
             this.frameCount = frameCount;
+            this.cancellation = cancellation;
         }
 
         internal static LottieExpressionBakeResult Bake(
             JObject source,
-            in LottieExpressionCompositionMetadata metadata)
+            in LottieExpressionCompositionMetadata metadata,
+            Func<float, string, bool> cancellation = null)
         {
             if (source == null)
                 throw new ArgumentNullException(nameof(source));
             ValidateMetadata(metadata, out var frameCount);
 
+            ThrowIfCancelled(cancellation, 0f, "Cloning expression source data");
             var ownedComposition = (JObject)source.DeepClone();
-            var baker = new LottieExpressionBaker(ownedComposition, metadata, frameCount);
+            ThrowIfCancelled(cancellation, 0.02f, "Scanning imported expression properties");
+            var baker = new LottieExpressionBaker(
+                ownedComposition,
+                metadata,
+                frameCount,
+                cancellation);
             return baker.BakeExpressions();
         }
 
         private LottieExpressionBakeResult BakeExpressions()
         {
             Discover(composition, "$");
+            ReportCancellation(0.1f, "Discovered imported expressions");
             for (var i = 0; i < expressions.Count; i++)
+            {
+                ReportCancellation(
+                    Progress(0.1f, 0.3f, i, expressions.Count),
+                    "Analyzing imported expressions");
                 Analyze(expressions[i]);
+            }
             for (var i = 0; i < expressions.Count; i++)
+            {
+                currentEvaluationIndex = i;
+                ReportCancellation(
+                    Progress(0.3f, 0.85f, i, expressions.Count),
+                    "Sampling imported expressions");
                 Evaluate(expressions[i]);
+            }
 
             var bindings = new List<LottieExpressionBinding>();
             var diagnostics = new List<LottieExpressionDiagnostic>();
@@ -442,6 +466,9 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
 
             for (var i = 0; i < expressions.Count; i++)
             {
+                ReportCancellation(
+                    Progress(0.85f, 0.99f, i, expressions.Count),
+                    "Encoding baked expressions and runtime bindings");
                 var record = expressions[i];
                 record.Property.Remove("x");
                 if (record.State == ExpressionState.Baked)
@@ -473,6 +500,7 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
                     record.FailureMessage));
             }
 
+            ReportCancellation(1f, "Expression preparation complete");
             return new LottieExpressionBakeResult(
                 composition,
                 bakedCount,
@@ -480,8 +508,45 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
                 diagnostics.ToArray());
         }
 
+        private void ReportCancellation(float progress, string stage)
+        {
+            ThrowIfCancelled(cancellation, progress, stage);
+        }
+
+        private static void ThrowIfCancelled(
+            Func<float, string, bool> cancellation,
+            float progress,
+            string stage)
+        {
+            if (cancellation != null && cancellation(
+                    Math.Max(0f, Math.Min(1f, progress)),
+                    stage))
+            {
+                throw new OperationCanceledException("Lottie expression preparation was cancelled.");
+            }
+        }
+
+        private static float Progress(
+            float start,
+            float end,
+            float completed,
+            int total)
+        {
+            if (total <= 0)
+                return end;
+            float ratio = Math.Max(0f, Math.Min(1f, completed / total));
+            return start + (end - start) * ratio;
+        }
+
         private void Discover(JToken token, string path)
         {
+            discoveredTokenCount++;
+            if ((discoveredTokenCount & 255) == 0)
+            {
+                ReportCancellation(
+                    0.05f,
+                    "Scanning imported expression properties");
+            }
             if (token is JObject item)
             {
                 PropertyNode propertyNode = null;
@@ -1324,6 +1389,16 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
             var samples = new JToken[frameCount];
             for (var sampleIndex = 0; sampleIndex < frameCount; sampleIndex++)
             {
+                if ((sampleIndex & 7) == 0 || sampleIndex == frameCount - 1)
+                {
+                    ReportCancellation(
+                        Progress(
+                            0.3f,
+                            0.85f,
+                            currentEvaluationIndex + sampleIndex / (float)frameCount,
+                            Math.Max(1, expressions.Count)),
+                        $"Sampling expression source frame {sampleIndex + 1} of {frameCount}");
+                }
                 var sourceFrame = metadata.InFrame + sampleIndex;
                 if (!TrySampleProperty(record.Property, sourceFrame, out var sourceValue, out var sourceError))
                 {

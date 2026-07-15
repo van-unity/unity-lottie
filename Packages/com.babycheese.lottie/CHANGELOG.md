@@ -6,6 +6,35 @@ or After Effects parity.
 
 ## [0.1.0] - 2026-07-14
 
+### Offline import optimization
+
+- Added a default-off, entirely local Analyze/Safe/Performance workflow for
+  `.json`, `.tgs`, and dotLottie v1/v2 sources. Original source files remain
+  immutable and continue to import through the unchanged path when disabled.
+- Added deterministic structural/work metrics, source/settings/version proof
+  currency, fail-closed feature diagnostics, cancellation-safe operations,
+  original restoration, and validated non-destructive optimized export.
+- Added real-backend sampled/full visual verification and a comparison window
+  with timeline, original/candidate/difference views, alpha checkerboard, and
+  precise error statistics. Sampled results are never labelled complete.
+- Bound proof currency to Native Render Scale, verified canonical `1.0` plus
+  the active native raster size, and applied visual limits independently to
+  every frame/backend/theme/scale capture so exact captures cannot mask a
+  failure. Export rejects unverified destination scale or Unity font-map
+  context before writing.
+- Added exact Safe passes for deterministic compaction, proven root
+  defaults/empty containers, and constant-property collapse. Added explicitly
+  lossy, tolerance-bounded consistent cubic-path simplification, compatible
+  linear numeric-keyframe reduction, and optional known non-timing numeric
+  rounding in Performance mode.
+- Reused normal importer expression/binding baking, theme/slot variants, text
+  shaping, font resolution, and schema checks to verify and compare otherwise
+  compaction-only candidates. Unpreparable or schema-incompatible candidates
+  visibly retain Original.
+- Image recompression remains unavailable and embedded image bytes are retained
+  exactly. Optimization never changes authored FPS, timing, dimensions,
+  logical/world size, Native Render Scale, masks, mattes, text, or effects.
+
 ### Import and baked data
 
 - Added Unity 6 URP package/assembly structure and strict `.json`, bounded gzip
