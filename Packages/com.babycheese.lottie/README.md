@@ -138,10 +138,51 @@ reports whether the current motion clock is advancing; `IsStateMachineRunning`
 remains true after natural Once completion so eligible conditions can still
 transition, and becomes false after `Pause` or `Stop`.
 
-Transitions are intentionally instantaneous. One `LottieRenderer` owns one
-mesh or native texture output, so advertising a blend duration without owning
-two correctly composited outputs would be misleading. Controller graphs
-currently have one state-machine layer and no nested sub-state machines.
+Unity-authored transitions remain intentionally instantaneous. Imported v2
+`Tweened` transitions follow the pinned dotlottie-rs behavior: states on the
+same animation interpolate that animation's frame with cubic-Bezier timing and
+delay target entry actions; a transition to a different animation commits
+immediately because the reference player does not crossfade two animations.
+Controller graphs currently have one state-machine layer and no nested
+sub-state machines.
+
+### Embedded dotLottie v2 runtime
+
+Embedded machines remain opt-in so assigning a `.lottie` asset does not change
+existing direct-animation playback. Select the manifest initial machine or an
+exact id, then use the typed API:
+
+```csharp
+renderer.Asset = importedDotLottie;
+renderer.LoadInitialEmbeddedStateMachine(); // or LoadEmbeddedStateMachine("machine-id")
+renderer.StateMachineCustomEvent += message => Debug.Log(message);
+renderer.StateMachineError += message => Debug.LogError(message);
+renderer.StartStateMachine();
+renderer.SetNumericInput("rating", 4);
+renderer.SetStringInput("label", "Exact case");
+renderer.SetBooleanInput("ready", true);
+renderer.FireEvent("submit");
+```
+
+An explicitly assigned `Controller` has priority over a selected embedded
+machine. `ClearEmbeddedStateMachine` returns to direct playback. Runtime status,
+active machine id/current state, typed getters, explicit state override, and
+host-routed pointer events are available on `LottieRenderer`. Host pointer
+events use composition coordinates and an optional exact layer name; a
+layer-scoped interaction never runs without that matching name.
+
+Callbacks are synchronous. Transition notification precedes source exit
+actions/state-exit notification; immediate target assignment precedes
+state-enter notification and entry actions. A callback that issues a newer
+controller, asset, input, or state request invalidates the older in-flight
+commit. Event inputs use one last-write-wins slot and are retained when target
+preparation fails.
+
+Task 2 deliberately does not call `Application.OpenURL`. `OpenUrlRequested` is
+followed by `OpenUrlBlocked` and `StateMachineError` under the empty default-deny
+policy. Automatic Unity pointer capture/hit testing, configurable URL
+allowlists/provenance, and actual state `backgroundColor` rendering are Task 3
+boundaries; background data is exposed but not drawn yet.
 
 ## Import pipeline
 
@@ -157,10 +198,9 @@ currently have one state-machine layer and no nested sub-state machines.
   read-only `LottieAnimatorController` subasset; the importer Inspector and
   Lottie Animator can inspect it and **Extract Editable Copy…** creates an
   independent standalone asset.
-- Embedded v2 state machines currently provide import/model support only. They
-  are visibly marked non-runnable until the deterministic v2 evaluator and
-  renderer integration are implemented; assigning one never approximates it
-  with the Unity-authored transition runtime.
+- Embedded v2 state machines are runnable through the deterministic typed
+  evaluator and renderer-owned playback integration described above. Importing
+  never executes them, and direct asset assignment never starts one implicitly.
 - Project-local image/font references and dotLottie resources are validated,
   dependency-tracked, and embedded into the native render JSON. Unsafe paths,
   missing declared resources, duplicate identifiers, and malformed manifests
@@ -480,12 +520,14 @@ The `World-Space Playback` sample can be imported through Package Manager.
 
 ## Verification status
 
-The latest Unity `6000.3.10f1` certification executed 349 EditMode tests
-(334 passed, 15 intentionally skipped, 0 failed) and passed all 46 macOS Metal
+The latest Unity `6000.3.10f1` certification executed 371 EditMode tests
+(356 passed, 15 intentionally skipped, 0 failed) and passed all 64 macOS Metal
 PlayMode tests with no failures or inconclusive results. Focused Animator
 fixtures passed 12/12 EditMode and 8/8 PlayMode checks; focused dotLottie v2
-Task 1 import/model fixtures passed 21/21 EditMode checks. Coverage includes the
-serialized controller graph and runtime state-machine behavior, clean golden import,
+Task 1 import/model fixtures passed 21/21 EditMode checks, and focused Task 2
+runtime fixtures passed 22/22 EditMode and 18/18 Metal PlayMode checks. Coverage
+includes the serialized controller graph and runtime state-machine behavior,
+clean golden import,
 native and forced-managed two-loop visible playback, zero steady-state managed
 allocation, 25 managed instances, geometry/color bindings, native lifecycle,
 straight-alpha, dimensions/transparency, masks/effects/themes at reduced native

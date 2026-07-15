@@ -25,12 +25,15 @@ or After Effects parity.
   native pan/zoom/selection, Lottie asset drag-and-drop, ports and transitions,
   parameter and selection sidebars, Undo/Redo, contextual state actions, and
   Play Mode active-state highlighting.
-- Kept transitions honest and instantaneous: the current renderer owns one
-  render output, so the UI does not expose a blend duration that cannot be
-  composited correctly. Embedded dotLottie v2 state machines now import as
-  stable read-only controller subassets with lossless inspection and editable
-  extraction, but remain explicitly non-runnable until their v2 evaluator and
-  renderer integration are implemented.
+- Kept Unity-authored transitions instantaneous and added deterministic
+  dotLottie v2 execution to the same controller/runtime: typed inputs and
+  guards, global/local priority, ordered actions/events, finite/full-bounce
+  completion, host-routed interactions, transactional destination preparation,
+  and reference-pinned same-animation cubic-Bezier tweening. Cross-animation
+  Tweened transitions use the pinned player's immediate behavior rather than an
+  invented crossfade. Embedded selection is explicit, URL actions are typed and
+  default-denied without a platform call, and automatic layer hit testing,
+  configurable URL policy, and background rendering remain Task 3 boundaries.
 
 ## [0.1.0] - 2026-07-14
 

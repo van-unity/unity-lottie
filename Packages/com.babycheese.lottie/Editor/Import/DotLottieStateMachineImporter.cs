@@ -51,6 +51,7 @@ namespace BabyCheese.Lottie.Editor
             private readonly List<string> warnings = new();
             private int totalActions;
             private int transitionOrdinal;
+            private string globalStatePointer;
 
             internal Parser(
                 in LottieContainerStateMachine importedSource,
@@ -253,6 +254,17 @@ namespace BabyCheese.Lottie.Editor
                     default:
                         Fail(pointer + "/type", $"unknown state discriminator '{type}'");
                         return null;
+                }
+                if (kind == LottieAnimatorStateKind.Global)
+                {
+                    if (globalStatePointer != null)
+                    {
+                        Fail(
+                            pointer + "/type",
+                            $"multiple GlobalState declarations are rejected by pinned " +
+                            $"dotlottie-rs behavior; first declaration is at {globalStatePointer}");
+                    }
+                    globalStatePointer = pointer;
                 }
 
                 RejectUnknown(

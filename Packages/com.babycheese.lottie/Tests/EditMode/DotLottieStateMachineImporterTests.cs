@@ -38,8 +38,8 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(controller.SourceHash, Has.Length.EqualTo(64));
             Assert.That(controller.SourceJsonUtf8.ToArray(), Is.EqualTo(Encoding.UTF8.GetBytes(json)));
             Assert.That(controller.TryValidate(out string failure), Is.True, failure);
-            Assert.That(controller.IsRunnable, Is.False);
-            StringAssert.Contains("Task 2", controller.ExecutionDiagnostic);
+            Assert.That(controller.IsRunnable, Is.True, controller.ExecutionDiagnostic);
+            Assert.That(controller.ExecutionDiagnostic, Is.Empty);
 
             Assert.That(controller.States.Length, Is.EqualTo(3));
             Assert.That(controller.States[0].Name, Is.EqualTo("global"));

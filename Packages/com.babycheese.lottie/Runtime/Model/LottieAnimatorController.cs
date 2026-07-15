@@ -117,6 +117,86 @@ namespace BabyCheese.Lottie
         NotEqual = 5
     }
 
+    /// <summary>Reports the observable lifecycle state of a dotLottie v2 state machine.</summary>
+    public enum LottieStateMachineStatus
+    {
+        Stopped = 0,
+        Running = 1,
+        Tweening = 2
+    }
+
+    /// <summary>Describes one synchronous typed state-machine input notification.</summary>
+    public readonly struct LottieStateMachineInputChange
+    {
+        public string Name { get; }
+        public LottieAnimatorParameterType Type { get; }
+        public double PreviousNumericValue { get; }
+        public double NumericValue { get; }
+        public string PreviousStringValue { get; }
+        public string StringValue { get; }
+        public bool PreviousBooleanValue { get; }
+        public bool BooleanValue { get; }
+        public bool Changed { get; }
+
+        internal LottieStateMachineInputChange(
+            string name,
+            LottieAnimatorParameterType type,
+            double previousNumericValue,
+            double numericValue,
+            string previousStringValue,
+            string stringValue,
+            bool previousBooleanValue,
+            bool booleanValue,
+            bool changed)
+        {
+            Name = name ?? string.Empty;
+            Type = type;
+            PreviousNumericValue = previousNumericValue;
+            NumericValue = numericValue;
+            PreviousStringValue = previousStringValue ?? string.Empty;
+            StringValue = stringValue ?? string.Empty;
+            PreviousBooleanValue = previousBooleanValue;
+            BooleanValue = booleanValue;
+            Changed = changed;
+        }
+    }
+
+    /// <summary>Identifies one ordered state-machine transition notification.</summary>
+    public readonly struct LottieStateMachineTransitionEvent
+    {
+        public string PreviousStateName { get; }
+        public string StateName { get; }
+        public bool IsTweened { get; }
+
+        internal LottieStateMachineTransitionEvent(
+            string previousStateName,
+            string stateName,
+            bool isTweened)
+        {
+            PreviousStateName = previousStateName ?? string.Empty;
+            StateName = stateName ?? string.Empty;
+            IsTweened = isTweened;
+        }
+    }
+
+    /// <summary>
+    /// Carries an untrusted URL request to the host. Task 2 always blocks the request; no platform
+    /// URL operation is performed.
+    /// </summary>
+    public readonly struct LottieOpenUrlRequest
+    {
+        public string Url { get; }
+        public string Target { get; }
+        public string StateName { get; }
+
+        internal LottieOpenUrlRequest(string url, string target, string stateName)
+        {
+            Url = url ?? string.Empty;
+            Target = target ?? string.Empty;
+            StateName = stateName ?? string.Empty;
+        }
+    }
+
     /// <summary>Stores a concrete typed literal or exact input reference.</summary>
     [Serializable]
     public sealed class LottieAnimatorOperand
@@ -596,7 +676,10 @@ namespace BabyCheese.Lottie
         public ReadOnlySpan<LottieAnimatorTransition> Transitions =>
             transitions ?? Array.Empty<LottieAnimatorTransition>();
         public string DefaultStateId => defaultStateId;
-        public LottieAnimatorState DefaultState => FindStateById(defaultStateId);
+        public LottieAnimatorState DefaultState =>
+            semanticMode == LottieAnimatorSemanticMode.DotLottieV2
+                ? FindStateByName(defaultStateId)
+                : FindStateById(defaultStateId);
         public LottieAnimatorSemanticMode SemanticMode => semanticMode;
         public string MachineId => machineId;
         public string MachineName => machineName;
@@ -606,10 +689,22 @@ namespace BabyCheese.Lottie
         public string SourceHash => sourceHash;
         public string SourceFormatVersion => sourceFormatVersion;
         public string SourceDiagnostic => sourceDiagnostic;
-        public bool IsRunnable => semanticMode == LottieAnimatorSemanticMode.UnityAuthored;
-        public string ExecutionDiagnostic => semanticMode == LottieAnimatorSemanticMode.UnityAuthored
-            ? string.Empty
-            : executionDiagnostic;
+        public bool IsRunnable => semanticMode == LottieAnimatorSemanticMode.UnityAuthored ||
+                                  TryValidateDotLottieV2(out _);
+        public string ExecutionDiagnostic
+        {
+            get
+            {
+                if (semanticMode == LottieAnimatorSemanticMode.UnityAuthored ||
+                    TryValidateDotLottieV2(out _))
+                {
+                    return string.Empty;
+                }
+                return TryValidateDotLottieV2(out string failure)
+                    ? string.Empty
+                    : failure;
+            }
+        }
         public ReadOnlySpan<byte> SourceJsonUtf8 => sourceJsonUtf8;
         public ReadOnlySpan<LottieAnimatorInteraction> Interactions =>
             interactions ?? Array.Empty<LottieAnimatorInteraction>();
@@ -641,9 +736,7 @@ namespace BabyCheese.Lottie
             sourceHash = importedSourceHash ?? string.Empty;
             sourceFormatVersion = "2";
             sourceDiagnostic = importedSourceDiagnostic ?? string.Empty;
-            executionDiagnostic =
-                "dotLottie v2 state-machine data is imported for inspection only; " +
-                "Task 2 runtime semantics are not implemented.";
+            executionDiagnostic = string.Empty;
             sourceJsonUtf8 = CloneBytes(importedSourceJsonUtf8);
             states = importedStates ?? Array.Empty<LottieAnimatorState>();
             parameters = importedInputs ?? Array.Empty<LottieAnimatorParameter>();
@@ -864,6 +957,7 @@ namespace BabyCheese.Lottie
                 failure = "The dotLottie v2 controller has no states.";
                 return false;
             }
+            var globalStateCount = 0;
             for (var index = 0; index < availableStates.Length; index++)
             {
                 LottieAnimatorState state = availableStates[index];
@@ -877,6 +971,11 @@ namespace BabyCheese.Lottie
                     state.Kind != LottieAnimatorStateKind.Global)
                 {
                     failure = $"dotLottie v2 state '{state.Name}' has an unknown state kind.";
+                    return false;
+                }
+                if (state.Kind == LottieAnimatorStateKind.Global && ++globalStateCount > 1)
+                {
+                    failure = "dotLottie-rs permits at most one GlobalState.";
                     return false;
                 }
                 if (state.Kind == LottieAnimatorStateKind.Playback &&
@@ -1808,16 +1907,57 @@ namespace BabyCheese.Lottie
 
     internal sealed class LottieAnimatorRuntime
     {
+        internal const int MaximumPipelineTransitions = 20;
+
         private readonly LottieAnimatorController controller;
         private readonly float[] floatValues;
         private readonly int[] integerValues;
         private readonly bool[] boolValues;
         private readonly bool[] triggerValues;
+        private readonly double[] numericValues;
+        private readonly string[] stringValues;
+        private readonly bool[] booleanValues;
+        private readonly LottieAnimatorState globalState;
         private LottieAnimatorState currentState;
+        private int pendingEventIndex = -1;
+        private LottieStateMachineStatus status;
+        private int completedLoops;
+        private bool playbackForward = true;
+        private double effectivePlaybackSpeed = 1d;
+        private LottieAnimatorState tweenTargetState;
+        private LottieAnimatorTransition tweenTransition;
+        private float tweenElapsedSeconds;
+        private float tweenFromSeconds;
+        private float tweenToSeconds;
+        private bool tweenResumePlaying;
 
         internal LottieAnimatorController Controller => controller;
         internal int ControllerRevision { get; }
         internal LottieAnimatorState CurrentState => currentState;
+        internal LottieAnimatorState GlobalState => globalState;
+        internal bool IsDotLottieV2 =>
+            controller.SemanticMode == LottieAnimatorSemanticMode.DotLottieV2;
+        internal LottieStateMachineStatus Status => status;
+        internal bool HasPendingEvent => pendingEventIndex >= 0;
+        internal string PendingEventName => pendingEventIndex >= 0
+            ? controller.Parameters[pendingEventIndex].Name
+            : string.Empty;
+        internal int CompletedLoops => completedLoops;
+        internal bool PlaybackForward
+        {
+            get => playbackForward;
+            set => playbackForward = value;
+        }
+        internal double EffectivePlaybackSpeed => effectivePlaybackSpeed;
+        internal LottieAnimatorState TweenTargetState => tweenTargetState;
+        internal LottieAnimatorTransition TweenTransition => tweenTransition;
+        internal float TweenFromSeconds => tweenFromSeconds;
+        internal float TweenToSeconds => tweenToSeconds;
+        internal bool TweenResumePlaying
+        {
+            get => tweenResumePlaying;
+            set => tweenResumePlaying = value;
+        }
 
         internal LottieAnimatorRuntime(LottieAnimatorController source)
         {
@@ -1833,13 +1973,32 @@ namespace BabyCheese.Lottie
             integerValues = new int[parameters.Length];
             boolValues = new bool[parameters.Length];
             triggerValues = new bool[parameters.Length];
+            numericValues = new double[parameters.Length];
+            stringValues = new string[parameters.Length];
+            booleanValues = new bool[parameters.Length];
+            LottieAnimatorState foundGlobalState = null;
             for (var index = 0; index < parameters.Length; index++)
             {
                 floatValues[index] = parameters[index].DefaultFloat;
                 integerValues[index] = parameters[index].DefaultInteger;
                 boolValues[index] = parameters[index].DefaultBool;
+                numericValues[index] = parameters[index].DefaultNumeric;
+                stringValues[index] = parameters[index].DefaultString ?? string.Empty;
+                booleanValues[index] = parameters[index].DefaultBool;
             }
+            ReadOnlySpan<LottieAnimatorState> states = source.States;
+            for (var index = 0; index < states.Length; index++)
+            {
+                if (states[index] != null &&
+                    states[index].Kind == LottieAnimatorStateKind.Global)
+                {
+                    foundGlobalState = states[index];
+                    break;
+                }
+            }
+            globalState = foundGlobalState;
             currentState = source.DefaultState;
+            status = LottieStateMachineStatus.Stopped;
         }
 
         internal bool SetCurrentState(LottieAnimatorState state)
@@ -1848,6 +2007,48 @@ namespace BabyCheese.Lottie
                 return false;
             currentState = state;
             return true;
+        }
+
+        internal void ResetForStart()
+        {
+            currentState = controller.DefaultState;
+            status = LottieStateMachineStatus.Running;
+            completedLoops = 0;
+            tweenTargetState = null;
+            tweenTransition = null;
+            tweenElapsedSeconds = 0f;
+            effectivePlaybackSpeed = 1d;
+            ResetPlaybackForState(currentState);
+        }
+
+        internal void SetRunning()
+        {
+            status = LottieStateMachineStatus.Running;
+        }
+
+        internal void SetStopped()
+        {
+            status = LottieStateMachineStatus.Stopped;
+            tweenTargetState = null;
+            tweenTransition = null;
+            tweenElapsedSeconds = 0f;
+        }
+
+        internal void ResetPlaybackForState(LottieAnimatorState state)
+        {
+            completedLoops = 0;
+            LottieAnimatorPlaybackMode mode = state != null && state.HasPlaybackMode
+                ? state.PlaybackMode
+                : LottieAnimatorPlaybackMode.Forward;
+            playbackForward = mode == LottieAnimatorPlaybackMode.Forward ||
+                              mode == LottieAnimatorPlaybackMode.Bounce;
+            if (state != null && state.HasV2Speed && state.V2Speed > 0d)
+                effectivePlaybackSpeed = state.V2Speed;
+        }
+
+        internal void IncrementCompletedLoops()
+        {
+            completedLoops++;
         }
 
         internal bool SetFloat(string name, float value)
@@ -1934,6 +2135,349 @@ namespace BabyCheese.Lottie
         internal bool ResetTrigger(int nameHash)
         {
             return SetTrigger(controller.IndexOfParameterHash(nameHash), false);
+        }
+
+        internal bool SetNumeric(string name, double value)
+        {
+            return SetNumeric(name, value, out _);
+        }
+
+        internal bool SetNumeric(string name, double value, out LottieStateMachineInputChange change)
+        {
+            int index = controller.IndexOfParameterName(name);
+            if (!CanSetV2Input(index, LottieAnimatorParameterType.Numeric) ||
+                double.IsNaN(value) || double.IsInfinity(value))
+            {
+                change = default;
+                return false;
+            }
+            double previous = numericValues[index];
+            numericValues[index] = value;
+            change = NumericChange(index, previous, value);
+            return true;
+        }
+
+        internal bool TryGetNumeric(string name, out double value)
+        {
+            int index = controller.IndexOfParameterName(name);
+            if (!IsParameter(index, LottieAnimatorParameterType.Numeric))
+            {
+                value = 0d;
+                return false;
+            }
+            value = numericValues[index];
+            return true;
+        }
+
+        internal bool SetString(string name, string value)
+        {
+            return SetString(name, value, out _);
+        }
+
+        internal bool SetString(string name, string value, out LottieStateMachineInputChange change)
+        {
+            int index = controller.IndexOfParameterName(name);
+            if (!CanSetV2Input(index, LottieAnimatorParameterType.String) || value == null)
+            {
+                change = default;
+                return false;
+            }
+            string previous = stringValues[index] ?? string.Empty;
+            stringValues[index] = value;
+            change = StringChange(index, previous, value);
+            return true;
+        }
+
+        internal bool TryGetString(string name, out string value)
+        {
+            int index = controller.IndexOfParameterName(name);
+            if (!IsParameter(index, LottieAnimatorParameterType.String))
+            {
+                value = string.Empty;
+                return false;
+            }
+            value = stringValues[index] ?? string.Empty;
+            return true;
+        }
+
+        internal bool SetBoolean(string name, bool value)
+        {
+            return SetBoolean(name, value, out _);
+        }
+
+        internal bool SetBoolean(
+            string name,
+            bool value,
+            out LottieStateMachineInputChange change)
+        {
+            int index = controller.IndexOfParameterName(name);
+            if (!CanSetV2Input(index, LottieAnimatorParameterType.Boolean))
+            {
+                change = default;
+                return false;
+            }
+            bool previous = booleanValues[index];
+            booleanValues[index] = value;
+            change = BooleanChange(index, previous, value);
+            return true;
+        }
+
+        internal bool TryGetBoolean(string name, out bool value)
+        {
+            int index = controller.IndexOfParameterName(name);
+            if (!IsParameter(index, LottieAnimatorParameterType.Boolean))
+            {
+                value = false;
+                return false;
+            }
+            value = booleanValues[index];
+            return true;
+        }
+
+        internal bool FireEvent(string name)
+        {
+            int index = controller.IndexOfParameterName(name);
+            if (!IsParameter(index, LottieAnimatorParameterType.Event))
+                return false;
+            pendingEventIndex = index;
+            return true;
+        }
+
+        internal void ConsumePendingEvent()
+        {
+            pendingEventIndex = -1;
+        }
+
+        internal bool TryApplyInputAction(
+            LottieAnimatorAction action,
+            out LottieStateMachineInputChange change,
+            out string firedEvent,
+            out bool mutatedInput)
+        {
+            change = default;
+            firedEvent = string.Empty;
+            mutatedInput = false;
+            if (action == null)
+                return false;
+
+            int index = controller.IndexOfParameterName(action.InputName);
+            switch (action.Type)
+            {
+                case LottieAnimatorActionType.Increment:
+                case LottieAnimatorActionType.Decrement:
+                    if (!CanSetV2Input(index, LottieAnimatorParameterType.Numeric))
+                        return false;
+                    double amount = TryResolveNumeric(action.Value, out double resolvedAmount)
+                        ? resolvedAmount
+                        : 1d;
+                    double previousNumeric = numericValues[index];
+                    double nextNumeric = action.Type == LottieAnimatorActionType.Increment
+                        ? previousNumeric + amount
+                        : previousNumeric - amount;
+                    if (double.IsNaN(nextNumeric) || double.IsInfinity(nextNumeric))
+                        return false;
+                    numericValues[index] = nextNumeric;
+                    change = NumericChange(index, previousNumeric, nextNumeric);
+                    mutatedInput = true;
+                    return true;
+                case LottieAnimatorActionType.Toggle:
+                    if (!CanSetV2Input(index, LottieAnimatorParameterType.Boolean))
+                        return false;
+                    bool previousToggle = booleanValues[index];
+                    booleanValues[index] = !previousToggle;
+                    change = BooleanChange(index, previousToggle, !previousToggle);
+                    mutatedInput = true;
+                    return true;
+                case LottieAnimatorActionType.SetBoolean:
+                    if (!TryResolveBoolean(action.Value, out bool booleanValue) ||
+                        !CanSetV2Input(index, LottieAnimatorParameterType.Boolean))
+                    {
+                        return false;
+                    }
+                    bool previousBoolean = booleanValues[index];
+                    booleanValues[index] = booleanValue;
+                    change = BooleanChange(index, previousBoolean, booleanValue);
+                    mutatedInput = true;
+                    return true;
+                case LottieAnimatorActionType.SetString:
+                    if (!TryResolveString(action.Value, out string stringValue) ||
+                        !CanSetV2Input(index, LottieAnimatorParameterType.String))
+                    {
+                        return false;
+                    }
+                    string previousString = stringValues[index] ?? string.Empty;
+                    stringValues[index] = stringValue;
+                    change = StringChange(index, previousString, stringValue);
+                    mutatedInput = true;
+                    return true;
+                case LottieAnimatorActionType.SetNumeric:
+                    if (!TryResolveNumeric(action.Value, out double numericValue) ||
+                        !CanSetV2Input(index, LottieAnimatorParameterType.Numeric))
+                    {
+                        return false;
+                    }
+                    double previousSetNumeric = numericValues[index];
+                    numericValues[index] = numericValue;
+                    change = NumericChange(index, previousSetNumeric, numericValue);
+                    mutatedInput = true;
+                    return true;
+                case LottieAnimatorActionType.Fire:
+                    if (!FireEvent(action.InputName))
+                        return false;
+                    firedEvent = action.InputName;
+                    mutatedInput = true;
+                    return true;
+                case LottieAnimatorActionType.Reset:
+                    return TryResetInput(index, out change, out mutatedInput);
+                default:
+                    return false;
+            }
+        }
+
+        internal bool TryResolveNumeric(LottieAnimatorOperand operand, out double value)
+        {
+            if (operand == null)
+            {
+                value = 0d;
+                return false;
+            }
+            if (operand.Kind == LottieAnimatorOperandKind.NumericLiteral)
+            {
+                value = operand.NumericValue;
+                return !double.IsNaN(value) && !double.IsInfinity(value);
+            }
+            if (operand.Kind == LottieAnimatorOperandKind.InputReference)
+                return TryGetNumeric(operand.InputName, out value);
+            value = 0d;
+            return false;
+        }
+
+        internal bool TryResolveString(LottieAnimatorOperand operand, out string value)
+        {
+            if (operand != null && operand.Kind == LottieAnimatorOperandKind.StringLiteral)
+            {
+                value = operand.StringValue ?? string.Empty;
+                return true;
+            }
+            if (operand != null && operand.Kind == LottieAnimatorOperandKind.InputReference)
+                return TryGetString(operand.InputName, out value);
+            value = string.Empty;
+            return false;
+        }
+
+        internal bool TryResolveBoolean(LottieAnimatorOperand operand, out bool value)
+        {
+            if (operand != null && operand.Kind == LottieAnimatorOperandKind.BooleanLiteral)
+            {
+                value = operand.BooleanValue;
+                return true;
+            }
+            if (operand != null && operand.Kind == LottieAnimatorOperandKind.InputReference)
+                return TryGetBoolean(operand.InputName, out value);
+            value = false;
+            return false;
+        }
+
+        internal bool TrySelectDotLottieTransition(
+            out LottieAnimatorState destination,
+            out LottieAnimatorTransition selectedTransition,
+            out bool fromGlobal)
+        {
+            if (globalState != null &&
+                TrySelectDotLottieTransitionPass(
+                    globalState,
+                    out destination,
+                    out selectedTransition))
+            {
+                fromGlobal = true;
+                return true;
+            }
+            if (currentState != null &&
+                TrySelectDotLottieTransitionPass(
+                    currentState,
+                    out destination,
+                    out selectedTransition))
+            {
+                fromGlobal = false;
+                return true;
+            }
+            destination = null;
+            selectedTransition = null;
+            fromGlobal = false;
+            return false;
+        }
+
+        internal bool BeginTween(
+            LottieAnimatorState target,
+            LottieAnimatorTransition transition,
+            float fromSeconds,
+            float toSeconds,
+            bool resumePlaying)
+        {
+            if (target == null || transition == null ||
+                transition.Kind != LottieAnimatorTransitionKind.Tweened ||
+                transition.Duration <= 0d || transition.Duration > float.MaxValue ||
+                transition.Easing.Length != 4 ||
+                transition.Easing[0] < 0d || transition.Easing[0] > 1d ||
+                transition.Easing[2] < 0d || transition.Easing[2] > 1d)
+            {
+                return false;
+            }
+            tweenTargetState = target;
+            tweenTransition = transition;
+            tweenElapsedSeconds = 0f;
+            tweenFromSeconds = fromSeconds;
+            tweenToSeconds = toSeconds;
+            tweenResumePlaying = resumePlaying;
+            status = LottieStateMachineStatus.Tweening;
+            return true;
+        }
+
+        internal bool AdvanceTween(float deltaSeconds, out float timeSeconds, out bool completed)
+        {
+            if (status != LottieStateMachineStatus.Tweening || tweenTransition == null)
+            {
+                timeSeconds = tweenFromSeconds;
+                completed = false;
+                return false;
+            }
+            tweenElapsedSeconds += Mathf.Max(0f, deltaSeconds);
+            float duration = (float)tweenTransition.Duration;
+            float linear = duration > 0f ? tweenElapsedSeconds / duration : 1f;
+            completed = linear >= 1f;
+            float eased = completed
+                ? 1f
+                : CubicBezier(
+                    Mathf.Clamp01(linear),
+                    (float)tweenTransition.Easing[0],
+                    (float)tweenTransition.Easing[1],
+                    (float)tweenTransition.Easing[2],
+                    (float)tweenTransition.Easing[3]);
+            timeSeconds = Mathf.LerpUnclamped(tweenFromSeconds, tweenToSeconds, eased);
+            return true;
+        }
+
+        internal LottieAnimatorState CompleteTween()
+        {
+            if (status != LottieStateMachineStatus.Tweening || tweenTargetState == null)
+                return null;
+            LottieAnimatorState target = tweenTargetState;
+            currentState = target;
+            status = LottieStateMachineStatus.Running;
+            tweenTargetState = null;
+            tweenTransition = null;
+            tweenElapsedSeconds = 0f;
+            ResetPlaybackForState(target);
+            return target;
+        }
+
+        internal void CancelTween()
+        {
+            if (status == LottieStateMachineStatus.Tweening)
+                status = LottieStateMachineStatus.Running;
+            tweenTargetState = null;
+            tweenTransition = null;
+            tweenElapsedSeconds = 0f;
         }
 
         internal bool TrySelectTransition(
@@ -2170,6 +2714,284 @@ namespace BabyCheese.Lottie
                     triggerValues[parameterIndex] = false;
                 }
             }
+        }
+
+        private bool TrySelectDotLottieTransitionPass(
+            LottieAnimatorState source,
+            out LottieAnimatorState destination,
+            out LottieAnimatorTransition selectedTransition)
+        {
+            ReadOnlySpan<LottieAnimatorTransition> transitions = controller.Transitions;
+            for (var guardedPass = 0; guardedPass < 2; guardedPass++)
+            {
+                bool requireGuards = guardedPass == 0;
+                for (var index = 0; index < transitions.Length; index++)
+                {
+                    LottieAnimatorTransition transition = transitions[index];
+                    if (transition == null || !string.Equals(
+                            transition.SourceStateId,
+                            source.Id,
+                            StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    bool hasGuards = transition.Conditions.Length > 0;
+                    if (hasGuards != requireGuards || hasGuards && !DotLottieGuardsPass(transition))
+                        continue;
+
+                    LottieAnimatorState target =
+                        controller.FindStateByName(transition.DestinationStateId);
+                    if (target == null)
+                        continue;
+                    destination = target;
+                    selectedTransition = transition;
+                    return true;
+                }
+            }
+
+            destination = null;
+            selectedTransition = null;
+            return false;
+        }
+
+        private bool DotLottieGuardsPass(LottieAnimatorTransition transition)
+        {
+            ReadOnlySpan<LottieAnimatorCondition> guards = transition.Conditions;
+            bool containsEvent = false;
+            for (var index = 0; index < guards.Length; index++)
+                containsEvent |= guards[index].GuardKind == LottieAnimatorGuardKind.Event;
+            if (containsEvent != HasPendingEvent)
+                return false;
+
+            for (var index = 0; index < guards.Length; index++)
+            {
+                LottieAnimatorCondition guard = guards[index];
+                int inputIndex = controller.IndexOfParameterName(guard.InputName);
+                if (inputIndex < 0)
+                    return false;
+                switch (guard.GuardKind)
+                {
+                    case LottieAnimatorGuardKind.Numeric:
+                        if (!IsParameter(inputIndex, LottieAnimatorParameterType.Numeric) ||
+                            !TryResolveNumeric(guard.CompareTo, out double numericCompareTo) ||
+                            !CompareNumeric(
+                                numericValues[inputIndex],
+                                numericCompareTo,
+                                guard.Comparison))
+                        {
+                            return false;
+                        }
+                        break;
+                    case LottieAnimatorGuardKind.String:
+                        if (!IsParameter(inputIndex, LottieAnimatorParameterType.String) ||
+                            !TryResolveString(guard.CompareTo, out string stringCompareTo) ||
+                            !CompareEquality(
+                                string.Equals(
+                                    stringValues[inputIndex] ?? string.Empty,
+                                    stringCompareTo,
+                                    StringComparison.Ordinal),
+                                guard.Comparison))
+                        {
+                            return false;
+                        }
+                        break;
+                    case LottieAnimatorGuardKind.Boolean:
+                        if (!IsParameter(inputIndex, LottieAnimatorParameterType.Boolean) ||
+                            !TryResolveBoolean(guard.CompareTo, out bool booleanCompareTo) ||
+                            !CompareEquality(
+                                booleanValues[inputIndex] == booleanCompareTo,
+                                guard.Comparison))
+                        {
+                            return false;
+                        }
+                        break;
+                    case LottieAnimatorGuardKind.Event:
+                        if (!IsParameter(inputIndex, LottieAnimatorParameterType.Event) ||
+                            inputIndex != pendingEventIndex)
+                        {
+                            return false;
+                        }
+                        break;
+                    default:
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        private bool TryResetInput(
+            int index,
+            out LottieStateMachineInputChange change,
+            out bool mutatedInput)
+        {
+            change = default;
+            mutatedInput = false;
+            if (status != LottieStateMachineStatus.Running || index < 0)
+                return false;
+            LottieAnimatorParameter parameter = controller.Parameters[index];
+            switch (parameter.Type)
+            {
+                case LottieAnimatorParameterType.Numeric:
+                    double previousNumeric = numericValues[index];
+                    numericValues[index] = parameter.DefaultNumeric;
+                    change = NumericChange(index, previousNumeric, parameter.DefaultNumeric);
+                    mutatedInput = true;
+                    return true;
+                case LottieAnimatorParameterType.String:
+                    string previousString = stringValues[index] ?? string.Empty;
+                    string defaultString = parameter.DefaultString ?? string.Empty;
+                    stringValues[index] = defaultString;
+                    change = StringChange(index, previousString, defaultString);
+                    mutatedInput = true;
+                    return true;
+                case LottieAnimatorParameterType.Boolean:
+                    bool previousBoolean = booleanValues[index];
+                    booleanValues[index] = parameter.DefaultBool;
+                    change = BooleanChange(index, previousBoolean, parameter.DefaultBool);
+                    mutatedInput = true;
+                    return true;
+                case LottieAnimatorParameterType.Event:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool CanSetV2Input(int index, LottieAnimatorParameterType expected)
+        {
+            return status != LottieStateMachineStatus.Tweening && IsParameter(index, expected);
+        }
+
+        private LottieStateMachineInputChange NumericChange(int index, double previous, double value)
+        {
+            return new LottieStateMachineInputChange(
+                controller.Parameters[index].Name,
+                LottieAnimatorParameterType.Numeric,
+                previous,
+                value,
+                string.Empty,
+                string.Empty,
+                false,
+                false,
+                previous != value);
+        }
+
+        private LottieStateMachineInputChange StringChange(int index, string previous, string value)
+        {
+            return new LottieStateMachineInputChange(
+                controller.Parameters[index].Name,
+                LottieAnimatorParameterType.String,
+                0d,
+                0d,
+                previous,
+                value,
+                false,
+                false,
+                !string.Equals(previous, value, StringComparison.Ordinal));
+        }
+
+        private LottieStateMachineInputChange BooleanChange(int index, bool previous, bool value)
+        {
+            return new LottieStateMachineInputChange(
+                controller.Parameters[index].Name,
+                LottieAnimatorParameterType.Boolean,
+                0d,
+                0d,
+                string.Empty,
+                string.Empty,
+                previous,
+                value,
+                previous != value);
+        }
+
+        private static bool CompareNumeric(
+            double value,
+            double compareTo,
+            LottieAnimatorComparison comparison)
+        {
+            switch (comparison)
+            {
+                case LottieAnimatorComparison.Equal:
+                    return value == compareTo;
+                case LottieAnimatorComparison.NotEqual:
+                    return value != compareTo;
+                case LottieAnimatorComparison.LessThan:
+                    return value < compareTo;
+                case LottieAnimatorComparison.LessThanOrEqual:
+                    return value <= compareTo;
+                case LottieAnimatorComparison.GreaterThan:
+                    return value > compareTo;
+                case LottieAnimatorComparison.GreaterThanOrEqual:
+                    return value >= compareTo;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool CompareEquality(bool equal, LottieAnimatorComparison comparison)
+        {
+            return comparison == LottieAnimatorComparison.Equal && equal ||
+                   comparison == LottieAnimatorComparison.NotEqual && !equal;
+        }
+
+        private static float CubicBezier(
+            float t,
+            float x1,
+            float y1,
+            float x2,
+            float y2)
+        {
+            if (t <= 0f)
+                return 0f;
+            if (t >= 1f)
+                return 1f;
+
+            float parameter = t;
+            for (var iteration = 0; iteration < 8; iteration++)
+            {
+                float x = SampleCurve(parameter, x1, x2);
+                float derivative = SampleCurveDerivative(parameter, x1, x2);
+                if (Mathf.Abs(derivative) < 0.000001f)
+                    break;
+                float delta = (x - t) / derivative;
+                parameter -= delta;
+                if (Mathf.Abs(delta) < 0.000001f)
+                    break;
+            }
+
+            if (parameter < 0f || parameter > 1f)
+            {
+                float lower = 0f;
+                float upper = 1f;
+                parameter = t;
+                for (var iteration = 0; iteration < 10; iteration++)
+                {
+                    float x = SampleCurve(parameter, x1, x2);
+                    if (Mathf.Abs(x - t) < 0.000001f)
+                        break;
+                    if (x > t)
+                        upper = parameter;
+                    else
+                        lower = parameter;
+                    parameter = (lower + upper) * 0.5f;
+                }
+            }
+            return SampleCurve(Mathf.Clamp01(parameter), y1, y2);
+        }
+
+        private static float SampleCurve(float value, float first, float second)
+        {
+            float inverse = 1f - value;
+            return 3f * inverse * inverse * value * first +
+                   3f * inverse * value * value * second + value * value * value;
+        }
+
+        private static float SampleCurveDerivative(float value, float first, float second)
+        {
+            float inverse = 1f - value;
+            return 3f * inverse * inverse * first +
+                   6f * inverse * value * (second - first) +
+                   3f * value * value * (1f - second);
         }
 
         private bool SetFloatAt(int index, float value)

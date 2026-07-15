@@ -1,0 +1,40 @@
+{
+  "reference": {
+    "repository": "https://github.com/LottieFiles/dotlottie-rs",
+    "commit": "b098d84dbe5e1d24114c655d17d0469afe500069",
+    "capturedUtc": "2026-07-15",
+    "units": "seconds"
+  },
+  "transitionPriority": [
+    "global-guarded",
+    "global-guardless",
+    "local-guarded",
+    "local-guardless"
+  ],
+  "sameAnimationTween": [
+    { "time": 0.0, "status": "Tweening", "current": "source", "entered": [] },
+    { "time": 0.5, "status": "Tweening", "current": "source", "progress": 0.5, "entered": [] },
+    { "time": 1.0, "status": "Running", "current": "target", "progress": 1.0, "entered": ["target"] }
+  ],
+  "crossAnimationTween": {
+    "status": "Running",
+    "current": "target",
+    "behavior": "immediate-fallthrough-no-crossfade"
+  },
+  "tweenInputLock": {
+    "numeric": "rejected",
+    "string": "rejected",
+    "boolean": "rejected",
+    "event": "accepted-pending-last-write-wins"
+  },
+  "negativeStateSpeed": {
+    "behavior": "non-positive-set_speed-is-ignored",
+    "initialEffectiveSpeed": 1.0,
+    "modes": ["Forward", "Reverse", "Bounce", "ReverseBounce"]
+  },
+  "finalVersusGlobal": {
+    "fixture": "normal_usecases/final_state.json",
+    "sequence": ["star_3", "star_5", "star_1"],
+    "statusAfterSequence": "Stopped"
+  }
+}

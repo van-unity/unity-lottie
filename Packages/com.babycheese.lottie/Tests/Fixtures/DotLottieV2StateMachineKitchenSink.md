@@ -10,7 +10,8 @@ GlobalState playback fields, PointerMove `layerName`, a schema-defaulted setter,
 and official lowercase condition casing.
 
 For human inspection, select the `.lottie` asset, confirm the importer lists
-`Kitchen Sink` as the initial valid/non-runnable machine, open it in **Lottie
+`Kitchen Sink` as the initial valid/runnable machine, open it in **Lottie
 Animator**, verify the imported read-only banner and graph data, then use
-**Extract Editable Copy…**. Runtime playback is intentionally unavailable until
-Task 2.
+**Extract Editable Copy…**. For Task 2 runtime inspection, opt into the initial
+embedded machine on `LottieRenderer`; host-routed interactions are available,
+while automatic Unity layer hit testing remains a Task 3 boundary.

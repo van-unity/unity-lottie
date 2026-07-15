@@ -53,7 +53,7 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(controller.Parameters.Length, Is.EqualTo(7));
             Assert.That(controller.Transitions.Length, Is.EqualTo(3));
             Assert.That(controller.Interactions.Length, Is.EqualTo(8));
-            Assert.That(controller.IsRunnable, Is.False);
+            Assert.That(controller.IsRunnable, Is.True, controller.ExecutionDiagnostic);
             Assert.That(controller.TryValidate(out string failure), Is.True, failure);
             Assert.That(LottieAnimatorWindow.IsImporterOwnedController(controller), Is.True);
         }
@@ -79,7 +79,7 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(first.States[0].Motion, Is.Not.Null);
             Assert.That(first.States[0].Motion.AnimationId, Is.EqualTo("one"));
             Assert.That(first.TryValidate(out string failure), Is.True, failure);
-            Assert.That(first.IsRunnable, Is.False);
+            Assert.That(first.IsRunnable, Is.True, first.ExecutionDiagnostic);
             Assert.That(LottieAnimatorWindow.IsImporterOwnedController(first), Is.True);
 
             Assert.That(

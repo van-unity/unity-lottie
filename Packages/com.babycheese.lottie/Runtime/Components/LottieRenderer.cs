@@ -98,21 +98,57 @@ namespace BabyCheese.Lottie
         private Material failedEntryMaterialOverride;
         private LottieLightingMode failedEntryLightingMode;
         private int failedEntryRetryFrame;
+        private LottieAnimatorController selectedEmbeddedController;
+        private LottieAsset embeddedControllerSourceAsset;
+        private ulong stateMachineGeneration;
+        private bool stateMachinePipelineInProgress;
+        private bool stateMachinePipelineRequested;
+        private bool hasStateBackgroundColor;
+        private uint stateBackgroundColor;
+
+        private LottieAnimatorController ActiveController =>
+            controller != null ? controller : selectedEmbeddedController;
+        private bool IsDotLottieV2Runtime =>
+            animatorRuntime != null && animatorRuntime.IsDotLottieV2;
 
         public event Action<LottieMarker> MarkerReached;
         public event Action<LottieAnimatorState> StateChanged;
+        public event Action StateMachineStarted;
+        public event Action StateMachineStopped;
+        public event Action<string> StateMachineStateEntered;
+        public event Action<string> StateMachineStateExited;
+        public event Action<LottieStateMachineTransitionEvent> StateMachineTransitioned;
+        public event Action<LottieStateMachineInputChange> StateMachineInputChanged;
+        public event Action<string> StateMachineEventFired;
+        public event Action<string> StateMachineCustomEvent;
+        public event Action<LottieOpenUrlRequest> OpenUrlRequested;
+        public event Action<LottieOpenUrlRequest> OpenUrlBlocked;
+        public event Action<string> StateMachineError;
 
         public LottieAsset Asset
         {
             get => asset;
             set
             {
-                if (asset == value && controller == null)
+                if (asset == value && ActiveController == null)
                     return;
-                bool leavingControllerMode = controller != null;
+                stateMachineGeneration++;
+                ulong generation = stateMachineGeneration;
+                if (IsDotLottieV2Runtime &&
+                    animatorRuntime.Status != LottieStateMachineStatus.Stopped)
+                {
+                    StateMachineStopped?.Invoke();
+                    if (generation != stateMachineGeneration)
+                        return;
+                }
+                bool leavingControllerMode = ActiveController != null;
                 controller = null;
+                selectedEmbeddedController = null;
+                embeddedControllerSourceAsset = null;
                 animatorRuntime = null;
                 animatorRunning = false;
+                hasStateBackgroundColor = false;
+                stateBackgroundColor = 0u;
                 ClearPendingAnimatorEntry();
                 ClearAnimatorFailureCaches();
                 SetPlaybackAsset(value, leavingControllerMode);
@@ -126,16 +162,32 @@ namespace BabyCheese.Lottie
             {
                 if (controller == value)
                     return;
+                stateMachineGeneration++;
+                ulong generation = stateMachineGeneration;
+                if (IsDotLottieV2Runtime &&
+                    animatorRuntime.Status != LottieStateMachineStatus.Stopped)
+                {
+                    StateMachineStopped?.Invoke();
+                    if (generation != stateMachineGeneration)
+                        return;
+                }
                 bool shouldPlay = animatorRuntime != null ? animatorRunning : playing;
                 controller = value;
                 animatorRuntime = null;
                 animatorRunning = false;
+                hasStateBackgroundColor = false;
+                stateBackgroundColor = 0u;
                 ClearPendingAnimatorEntry();
                 ClearAnimatorFailureCaches();
                 playbackRevision++;
+                if (controller == null && selectedEmbeddedController != null &&
+                    embeddedControllerSourceAsset != null)
+                {
+                    SetPlaybackAsset(embeddedControllerSourceAsset, true);
+                }
                 if (!isActiveAndEnabled)
                     return;
-                if (Application.isPlaying && controller != null)
+                if (Application.isPlaying && ActiveController != null)
                     InitializeAnimator(shouldPlay);
                 else
                     Prepare();
@@ -146,13 +198,20 @@ namespace BabyCheese.Lottie
         public string CurrentStateName => animatorRuntime?.CurrentState?.Name ?? string.Empty;
         public string CurrentStateId => animatorRuntime?.CurrentState?.Id ?? string.Empty;
         public ReadOnlySpan<LottieAnimatorParameter> AnimatorParameters =>
-            controller != null
-                ? controller.Parameters
+            ActiveController != null
+                ? ActiveController.Parameters
                 : ReadOnlySpan<LottieAnimatorParameter>.Empty;
 
         public bool IsPlaying => playing;
         public bool IsStateMachineRunning =>
             Application.isPlaying && isActiveAndEnabled && animatorRuntime != null && animatorRunning;
+        public LottieStateMachineStatus StateMachineStatus =>
+            animatorRuntime?.Status ?? LottieStateMachineStatus.Stopped;
+        public string ActiveStateMachineId => ActiveController?.MachineId ?? string.Empty;
+        public bool OpenUrlRequiresUserInteraction => true;
+        public int OpenUrlAllowedPatternCount => 0;
+        public bool HasStateBackgroundColor => hasStateBackgroundColor;
+        public uint StateBackgroundColor => stateBackgroundColor;
         public float TimeSeconds => timeSeconds;
         public float NormalizedTime => asset != null && asset.DurationSeconds > 0f
             ? Mathf.Clamp01(timeSeconds / asset.DurationSeconds)
@@ -164,7 +223,7 @@ namespace BabyCheese.Lottie
             get => loopMode;
             set
             {
-                if (controller != null)
+                if (ActiveController != null)
                     return;
                 if (loopMode == value)
                     return;
@@ -258,6 +317,231 @@ namespace BabyCheese.Lottie
             : 0;
 
         /// <summary>
+        /// Selects an embedded machine by exact manifest id. An explicitly assigned Controller
+        /// remains authoritative until it is cleared.
+        /// </summary>
+        public bool SelectEmbeddedStateMachine(string machineId)
+        {
+            if (string.IsNullOrEmpty(machineId))
+                return false;
+            LottieAsset source = embeddedControllerSourceAsset != null
+                ? embeddedControllerSourceAsset
+                : asset;
+            if (source == null)
+                return false;
+            ReadOnlySpan<LottieAnimatorController> embedded = source.EmbeddedControllers;
+            for (var index = 0; index < embedded.Length; index++)
+            {
+                LottieAnimatorController candidate = embedded[index];
+                if (candidate == null || !string.Equals(
+                        candidate.MachineId,
+                        machineId,
+                        StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                return SetSelectedEmbeddedController(source, candidate);
+            }
+            return false;
+        }
+
+        public bool LoadEmbeddedStateMachine(string machineId)
+        {
+            return SelectEmbeddedStateMachine(machineId);
+        }
+
+        /// <summary>Selects the manifest initial machine without enabling machines implicitly.</summary>
+        public bool SelectInitialEmbeddedStateMachine()
+        {
+            LottieAsset source = embeddedControllerSourceAsset != null
+                ? embeddedControllerSourceAsset
+                : asset;
+            return source != null && source.InitialEmbeddedController != null &&
+                   SetSelectedEmbeddedController(source, source.InitialEmbeddedController);
+        }
+
+        public bool LoadInitialEmbeddedStateMachine()
+        {
+            return SelectInitialEmbeddedStateMachine();
+        }
+
+        /// <summary>Returns to explicit-controller or direct-animation precedence.</summary>
+        public void ClearEmbeddedStateMachine()
+        {
+            if (selectedEmbeddedController == null)
+                return;
+            bool wasActive = controller == null;
+            selectedEmbeddedController = null;
+            LottieAsset source = embeddedControllerSourceAsset;
+            embeddedControllerSourceAsset = null;
+            stateMachineGeneration++;
+            if (!wasActive)
+                return;
+            animatorRuntime = null;
+            animatorRunning = false;
+            ClearPendingAnimatorEntry();
+            ClearAnimatorFailureCaches();
+            if (source != null)
+                SetPlaybackAsset(source, true);
+        }
+
+        public bool StartStateMachine()
+        {
+            stateMachineGeneration++;
+            if (ActiveController == null || !EnsureAnimatorRuntime())
+                return false;
+            if (!IsDotLottieV2Runtime)
+            {
+                Play();
+                return true;
+            }
+            return StartDotLottieStateMachine(true);
+        }
+
+        public void StopStateMachine()
+        {
+            stateMachineGeneration++;
+            StopDotLottieStateMachine(true);
+        }
+
+        public bool OverrideState(string stateName, bool evaluateTransitions = false)
+        {
+            stateMachineGeneration++;
+            if (!EnsureAnimatorRuntime() || !IsDotLottieV2Runtime ||
+                string.IsNullOrEmpty(stateName) ||
+                animatorRuntime.Status == LottieStateMachineStatus.Tweening)
+            {
+                return false;
+            }
+            LottieAnimatorState state = ActiveController.FindStateByName(stateName);
+            if (state == null || !TryEnterDotLottieState(state, null, false, false))
+                return false;
+            return !evaluateTransitions || RunDotLottiePipeline(stateMachineGeneration);
+        }
+
+        public bool OverrideCurrentState(string stateName, bool evaluateTransitions = false)
+        {
+            return OverrideState(stateName, evaluateTransitions);
+        }
+
+        public bool SetNumericInput(string inputName, double value)
+        {
+            stateMachineGeneration++;
+            if (!EnsureAnimatorRuntime() || !IsDotLottieV2Runtime ||
+                !animatorRuntime.SetNumeric(inputName, value, out LottieStateMachineInputChange change))
+            {
+                return false;
+            }
+            ulong generation = stateMachineGeneration;
+            ulong revision = playbackRevision;
+            if (!NotifyInputChange(change, generation, revision))
+                return true;
+            RunDotLottiePipeline(generation);
+            return true;
+        }
+
+        public bool TryGetNumericInput(string inputName, out double value)
+        {
+            if (EnsureAnimatorRuntime() && IsDotLottieV2Runtime)
+                return animatorRuntime.TryGetNumeric(inputName, out value);
+            value = 0d;
+            return false;
+        }
+
+        public bool SetStringInput(string inputName, string value)
+        {
+            stateMachineGeneration++;
+            if (!EnsureAnimatorRuntime() || !IsDotLottieV2Runtime ||
+                !animatorRuntime.SetString(inputName, value, out LottieStateMachineInputChange change))
+            {
+                return false;
+            }
+            ulong generation = stateMachineGeneration;
+            ulong revision = playbackRevision;
+            if (!NotifyInputChange(change, generation, revision))
+                return true;
+            RunDotLottiePipeline(generation);
+            return true;
+        }
+
+        public bool TryGetStringInput(string inputName, out string value)
+        {
+            if (EnsureAnimatorRuntime() && IsDotLottieV2Runtime)
+                return animatorRuntime.TryGetString(inputName, out value);
+            value = string.Empty;
+            return false;
+        }
+
+        public bool SetBooleanInput(string inputName, bool value)
+        {
+            stateMachineGeneration++;
+            if (!EnsureAnimatorRuntime() || !IsDotLottieV2Runtime ||
+                !animatorRuntime.SetBoolean(
+                    inputName,
+                    value,
+                    out LottieStateMachineInputChange change))
+            {
+                return false;
+            }
+            ulong generation = stateMachineGeneration;
+            ulong revision = playbackRevision;
+            if (!NotifyInputChange(change, generation, revision))
+                return true;
+            RunDotLottiePipeline(generation);
+            return true;
+        }
+
+        public bool TryGetBooleanInput(string inputName, out bool value)
+        {
+            if (EnsureAnimatorRuntime() && IsDotLottieV2Runtime)
+                return animatorRuntime.TryGetBoolean(inputName, out value);
+            value = false;
+            return false;
+        }
+
+        public bool FireEvent(string inputName)
+        {
+            stateMachineGeneration++;
+            if (!EnsureAnimatorRuntime() || !IsDotLottieV2Runtime ||
+                !animatorRuntime.FireEvent(inputName))
+            {
+                return false;
+            }
+            ulong generation = stateMachineGeneration;
+            ulong revision = playbackRevision;
+            StateMachineEventFired?.Invoke(inputName);
+            if (!HasStateMachineAuthority(generation, revision))
+                return true;
+            RunDotLottiePipeline(generation);
+            return true;
+        }
+
+        /// <summary>
+        /// Posts an exact host-routed pointer interaction in composition coordinates. Layer-scoped
+        /// interactions run only when exactLayerName is supplied with matching casing.
+        /// </summary>
+        public bool PostStateMachineEvent(
+            LottieAnimatorInteractionType type,
+            Vector2 compositionPoint,
+            string exactLayerName = null)
+        {
+            stateMachineGeneration++;
+            if (!EnsureAnimatorRuntime() || !IsDotLottieV2Runtime ||
+                type == LottieAnimatorInteractionType.OnComplete ||
+                type == LottieAnimatorInteractionType.OnLoopComplete ||
+                float.IsNaN(compositionPoint.x) || float.IsInfinity(compositionPoint.x) ||
+                float.IsNaN(compositionPoint.y) || float.IsInfinity(compositionPoint.y))
+            {
+                return false;
+            }
+            return ExecuteDotLottieInteractions(
+                type,
+                exactLayerName,
+                null,
+                stateMachineGeneration);
+        }
+
+        /// <summary>
         /// Reads the currently evaluated value for a stable property id on the managed backend.
         /// Encoded static and topology-stable morph geometry/style channels also drive the
         /// managed render directly; channels outside those bounded lanes retain baked rendering.
@@ -282,11 +566,11 @@ namespace BabyCheese.Lottie
         {
             CacheComponents();
             ApplyRendererSettings();
-            if (Application.isPlaying && controller != null)
+            if (Application.isPlaying && ActiveController != null)
             {
                 bool shouldPlay = animatorRuntime != null &&
-                                  animatorRuntime.Controller == controller &&
-                                  animatorRuntime.ControllerRevision == controller.Revision
+                                  animatorRuntime.Controller == ActiveController &&
+                                  animatorRuntime.ControllerRevision == ActiveController.Revision
                     ? animatorRunning
                     : playOnEnable;
                 InitializeAnimator(shouldPlay);
@@ -301,6 +585,12 @@ namespace BabyCheese.Lottie
 
         private void OnDisable()
         {
+            stateMachineGeneration++;
+            if (IsDotLottieV2Runtime &&
+                animatorRuntime.Status != LottieStateMachineStatus.Stopped)
+            {
+                StateMachineStopped?.Invoke();
+            }
             playbackRevision++;
             playing = false;
             animatorRunning = false;
@@ -313,6 +603,12 @@ namespace BabyCheese.Lottie
 
         private void OnDestroy()
         {
+            stateMachineGeneration++;
+            if (IsDotLottieV2Runtime &&
+                animatorRuntime.Status != LottieStateMachineStatus.Stopped)
+            {
+                StateMachineStopped?.Invoke();
+            }
             playbackRevision++;
             animatorRunning = false;
             animatorRuntime = null;
@@ -327,19 +623,30 @@ namespace BabyCheese.Lottie
             if (!Application.isPlaying)
                 return;
 
-            if (controller != null && !EnsureAnimatorRuntime())
+            if (ActiveController != null && !EnsureAnimatorRuntime())
                 return;
             if (animatorRuntime != null && !animatorRunning)
                 return;
             if (asset == null || backend == null)
                 return;
+            if (IsDotLottieV2Runtime &&
+                animatorRuntime.Status == LottieStateMachineStatus.Tweening)
+            {
+                Advance(Time.deltaTime);
+                return;
+            }
             if (!playing)
             {
-                EvaluateAnimatorTransition(NormalizedTime, 0f, pingPongForward, true);
+                if (IsDotLottieV2Runtime)
+                    RunDotLottiePipeline(stateMachineGeneration);
+                else
+                    EvaluateAnimatorTransition(NormalizedTime, 0f, pingPongForward, true);
                 return;
             }
 
-            float stateSpeed = animatorRuntime?.CurrentState?.Speed ?? 1f;
+            float stateSpeed = IsDotLottieV2Runtime
+                ? (float)animatorRuntime.EffectivePlaybackSpeed
+                : animatorRuntime?.CurrentState?.Speed ?? 1f;
             float deltaSeconds = Time.deltaTime * speed * stateSpeed;
             if (deltaSeconds == 0f)
             {
@@ -385,7 +692,7 @@ namespace BabyCheese.Lottie
                 return;
             }
 
-            if (controller == null)
+            if (ActiveController == null)
             {
                 bool hadAnimatorState = animatorRuntime != null || rejectedController != null ||
                                         failedEntryController != null || pendingAnimatorEntry;
@@ -405,8 +712,8 @@ namespace BabyCheese.Lottie
             if (!isActiveAndEnabled)
                 return;
 
-            if (animatorRuntime == null || animatorRuntime.Controller != controller ||
-                animatorRuntime.ControllerRevision != controller.Revision)
+            if (animatorRuntime == null || animatorRuntime.Controller != ActiveController ||
+                animatorRuntime.ControllerRevision != ActiveController.Revision)
             {
                 InitializeAnimator(animatorRuntime != null ? animatorRunning : playOnEnable);
             }
@@ -414,13 +721,28 @@ namespace BabyCheese.Lottie
 
         public void Play()
         {
-            if (controller != null)
+            if (ActiveController != null)
             {
                 animatorRunning = true;
                 if (!EnsureAnimatorRuntime() || !isActiveAndEnabled)
                 {
                     playbackRevision++;
                     return;
+                }
+                if (IsDotLottieV2Runtime)
+                {
+                    stateMachineGeneration++;
+                    if (animatorRuntime.Status == LottieStateMachineStatus.Stopped)
+                    {
+                        StartDotLottieStateMachine(true);
+                        return;
+                    }
+                    if (animatorRuntime.Status == LottieStateMachineStatus.Tweening)
+                    {
+                        animatorRuntime.TweenResumePlaying = true;
+                        playbackRevision++;
+                        return;
+                    }
                 }
             }
             if (asset == null || !asset.IsValid)
@@ -431,7 +753,7 @@ namespace BabyCheese.Lottie
                 segmentEnd = asset.DurationSeconds;
             }
             playing = true;
-            if (controller != null)
+            if (ActiveController != null)
                 animatorRunning = true;
             playbackRevision++;
         }
@@ -439,15 +761,32 @@ namespace BabyCheese.Lottie
         public void Pause()
         {
             playing = false;
-            if (controller != null)
-                animatorRunning = false;
+            if (ActiveController != null)
+            {
+                if (IsDotLottieV2Runtime)
+                {
+                    stateMachineGeneration++;
+                    if (animatorRuntime.Status == LottieStateMachineStatus.Tweening)
+                        animatorRuntime.TweenResumePlaying = false;
+                }
+                else
+                {
+                    animatorRunning = false;
+                }
+            }
             playbackRevision++;
         }
 
         public void Stop()
         {
+            if (IsDotLottieV2Runtime)
+            {
+                stateMachineGeneration++;
+                StopDotLottieStateMachine(true);
+                return;
+            }
             playing = false;
-            if (controller != null)
+            if (ActiveController != null)
                 animatorRunning = false;
             pingPongForward = true;
             playbackRevision++;
@@ -459,7 +798,7 @@ namespace BabyCheese.Lottie
             if (asset == null || float.IsNaN(seconds) || float.IsInfinity(seconds))
                 return;
             timeSeconds = Mathf.Clamp(seconds, 0f, asset.DurationSeconds);
-            if (controller != null && pendingAnimatorEntry && asset.DurationSeconds > 0f)
+            if (ActiveController != null && pendingAnimatorEntry && asset.DurationSeconds > 0f)
                 pendingAnimatorNormalizedTime = timeSeconds / asset.DurationSeconds;
             playbackRevision++;
             backend?.Evaluate(timeSeconds);
@@ -522,12 +861,12 @@ namespace BabyCheese.Lottie
 
         public bool HasState(string stateName)
         {
-            return controller != null && controller.HasState(stateName);
+            return ActiveController != null && ActiveController.HasState(stateName);
         }
 
         public bool HasState(int stateNameHash)
         {
-            return controller != null && controller.HasState(stateNameHash);
+            return ActiveController != null && ActiveController.HasState(stateNameHash);
         }
 
         public bool IsInState(string stateName)
@@ -554,7 +893,7 @@ namespace BabyCheese.Lottie
             {
                 return false;
             }
-            LottieAnimatorState state = controller.FindStateByName(stateName);
+            LottieAnimatorState state = ActiveController.FindStateByName(stateName);
             return state != null && TryEnterAnimatorState(
                 state,
                 useStateStart ? StateEntryNormalizedTime(state) : normalizedTime,
@@ -569,7 +908,7 @@ namespace BabyCheese.Lottie
             {
                 return false;
             }
-            LottieAnimatorState state = controller.FindStateByHash(stateNameHash);
+            LottieAnimatorState state = ActiveController.FindStateByHash(stateNameHash);
             return state != null && TryEnterAnimatorState(
                 state,
                 useStateStart ? StateEntryNormalizedTime(state) : normalizedTime,
@@ -829,8 +1168,13 @@ namespace BabyCheese.Lottie
         {
             if (advanceInProgress || float.IsNaN(deltaSeconds) || float.IsInfinity(deltaSeconds))
                 return;
-            if (controller != null && !EnsureAnimatorRuntime())
+            if (ActiveController != null && !EnsureAnimatorRuntime())
                 return;
+            if (IsDotLottieV2Runtime)
+            {
+                AdvanceDotLottie(deltaSeconds);
+                return;
+            }
             if (asset == null || backend == null)
                 return;
             if (deltaSeconds == 0f)
@@ -937,6 +1281,212 @@ namespace BabyCheese.Lottie
             }
         }
 
+        private void AdvanceDotLottie(float deltaSeconds)
+        {
+            if (!IsDotLottieV2Runtime || advanceInProgress)
+                return;
+            advanceInProgress = true;
+            try
+            {
+                if (animatorRuntime.Status == LottieStateMachineStatus.Tweening)
+                {
+                    AdvanceDotLottieTween(deltaSeconds);
+                    return;
+                }
+                if (animatorRuntime.Status == LottieStateMachineStatus.Stopped ||
+                    asset == null || backend == null)
+                {
+                    return;
+                }
+                if (deltaSeconds == 0f || !playing)
+                {
+                    RunDotLottiePipeline(stateMachineGeneration);
+                    return;
+                }
+
+                LottieAnimatorState state = animatorRuntime.CurrentState;
+                if (state == null || state.Kind != LottieAnimatorStateKind.Playback ||
+                    segmentEnd <= segmentStart)
+                {
+                    return;
+                }
+
+                float remaining = Mathf.Abs(deltaSeconds);
+                bool callerForward = deltaSeconds > 0f;
+                bool forward = callerForward
+                    ? animatorRuntime.PlaybackForward
+                    : !animatorRuntime.PlaybackForward;
+                LottieAnimatorPlaybackMode mode = state.HasPlaybackMode
+                    ? state.PlaybackMode
+                    : LottieAnimatorPlaybackMode.Forward;
+                bool bounce = mode == LottieAnimatorPlaybackMode.Bounce ||
+                              mode == LottieAnimatorPlaybackMode.ReverseBounce;
+                bool initialForward = DotLottieInitialDirection(state);
+                var traversals = 0;
+
+                while (remaining > 0f)
+                {
+                    if (traversals++ >= MaxMarkerTraversalsPerAdvance)
+                    {
+                        ReportStateMachineError(
+                            $"State machine '{ActiveStateMachineId}' exceeded " +
+                            $"{MaxMarkerTraversalsPerAdvance} playback boundaries in one Advance call.");
+                        break;
+                    }
+
+                    float previous = timeSeconds;
+                    float boundary = forward ? segmentEnd : segmentStart;
+                    float distance = Mathf.Abs(boundary - previous);
+                    if (remaining < distance)
+                    {
+                        timeSeconds = previous + (forward ? remaining : -remaining);
+                        backend.Evaluate(timeSeconds);
+                        playbackRevision++;
+                        ulong expectedRevision = playbackRevision;
+                        RaiseMarkers(previous, timeSeconds, forward, expectedRevision);
+                        remaining = 0f;
+                        break;
+                    }
+
+                    timeSeconds = boundary;
+                    backend.Evaluate(timeSeconds);
+                    playbackRevision++;
+                    ulong markerRevision = playbackRevision;
+                    if (!RaiseMarkers(previous, boundary, forward, markerRevision))
+                        break;
+                    remaining = Mathf.Max(0f, remaining - distance);
+
+                    bool cycleComplete;
+                    if (bounce)
+                    {
+                        forward = !forward;
+                        cycleComplete = forward == initialForward;
+                    }
+                    else
+                    {
+                        cycleComplete = true;
+                    }
+
+                    if (!cycleComplete)
+                        continue;
+
+                    LottieAnimatorState completionState = animatorRuntime.CurrentState;
+                    bool loop = completionState.HasLoop && completionState.Loop;
+                    if (loop)
+                    {
+                        animatorRuntime.IncrementCompletedLoops();
+                        if (!ExecuteDotLottieInteractions(
+                                LottieAnimatorInteractionType.OnLoopComplete,
+                                null,
+                                completionState.Name,
+                                stateMachineGeneration))
+                        {
+                            break;
+                        }
+                        if (animatorRuntime.CurrentState != completionState ||
+                            animatorRuntime.Status == LottieStateMachineStatus.Tweening)
+                        {
+                            break;
+                        }
+                    }
+
+                    bool finiteComplete = loop && completionState.HasLoopCount &&
+                                          animatorRuntime.CompletedLoops >=
+                                          completionState.LoopCount;
+                    if (!loop || finiteComplete)
+                    {
+                        playing = false;
+                        if (!ExecuteDotLottieInteractions(
+                                LottieAnimatorInteractionType.OnComplete,
+                                null,
+                                completionState.Name,
+                                stateMachineGeneration))
+                        {
+                            break;
+                        }
+                        remaining = 0f;
+                        break;
+                    }
+
+                    if (!bounce)
+                    {
+                        timeSeconds = forward ? segmentStart : segmentEnd;
+                        backend.Evaluate(timeSeconds);
+                        playbackRevision++;
+                        if (!RaiseMarkersAt(timeSeconds, playbackRevision))
+                            break;
+                    }
+                }
+
+                animatorRuntime.PlaybackForward = callerForward ? forward : !forward;
+                if (animatorRuntime.CurrentState == state &&
+                    animatorRuntime.Status == LottieStateMachineStatus.Running)
+                {
+                    RunDotLottiePipeline(stateMachineGeneration);
+                }
+            }
+            finally
+            {
+                advanceInProgress = false;
+            }
+        }
+
+        private void AdvanceDotLottieTween(float deltaSeconds)
+        {
+            if (asset == null || backend == null ||
+                !animatorRuntime.AdvanceTween(
+                    Mathf.Max(0f, deltaSeconds),
+                    out float tweenTime,
+                    out bool completed))
+            {
+                return;
+            }
+            timeSeconds = Mathf.Clamp(tweenTime, 0f, asset.DurationSeconds);
+            backend.Evaluate(timeSeconds);
+            playbackRevision++;
+            if (!completed)
+                return;
+
+            float targetTime = animatorRuntime.TweenToSeconds;
+            LottieAnimatorState target = animatorRuntime.CompleteTween();
+            if (target == null || !TryGetDotLottieSegment(
+                    target,
+                    asset,
+                    out segmentStart,
+                    out segmentEnd,
+                    out _))
+            {
+                ReportStateMachineError(
+                    $"State machine '{ActiveStateMachineId}' could not complete its tween target.");
+                StopDotLottieStateMachine(true);
+                return;
+            }
+
+            pingPongForward = animatorRuntime.PlaybackForward;
+            animatorForward = animatorRuntime.PlaybackForward;
+            playing = animatorRuntime.TweenResumePlaying &&
+                      target.HasAutoplay && target.Autoplay;
+            animatorRunning = true;
+            hasStateBackgroundColor = target.HasBackgroundColor;
+            stateBackgroundColor = target.BackgroundColor;
+            ulong generation = stateMachineGeneration;
+            if (!NotifyStateEnter(target, generation))
+                return;
+            if (!ExecuteDotLottieActions(target.EntryActions, generation, out _))
+                return;
+
+            // dotlottie-rs enters the target first and then synchronizes the exact tween frame.
+            timeSeconds = Mathf.Clamp(targetTime, segmentStart, segmentEnd);
+            backend?.Evaluate(timeSeconds);
+            playbackRevision++;
+            ApplyDotLottieFinal(target, generation);
+            if (generation == stateMachineGeneration &&
+                animatorRuntime.Status != LottieStateMachineStatus.Tweening)
+            {
+                RunDotLottiePipeline(generation);
+            }
+        }
+
         private void SetPlaybackAsset(LottieAsset value, bool forcePrepare = false)
         {
             if (asset == value && !forcePrepare)
@@ -955,8 +1505,8 @@ namespace BabyCheese.Lottie
 
         private bool IsRejectedControllerDeferred()
         {
-            return rejectedController == controller &&
-                   rejectedControllerRevision == controller.Revision &&
+            return rejectedController == ActiveController &&
+                   rejectedControllerRevision == ActiveController.Revision &&
                    Time.frameCount < rejectedControllerRetryFrame;
         }
 
@@ -969,8 +1519,8 @@ namespace BabyCheese.Lottie
 
         private bool IsAnimatorEntryFailureMatch(LottieAnimatorState state)
         {
-            return state != null && failedEntryController == controller &&
-                   failedEntryControllerRevision == controller.Revision &&
+            return state != null && failedEntryController == ActiveController &&
+                   failedEntryControllerRevision == ActiveController.Revision &&
                    string.Equals(failedEntryStateId, state.Id, StringComparison.Ordinal) &&
                    failedEntryMotion == state.Motion &&
                    failedEntryBackendPreference == backendPreference &&
@@ -986,8 +1536,10 @@ namespace BabyCheese.Lottie
         private bool RememberAnimatorEntryFailure(LottieAnimatorState state)
         {
             bool shouldReport = !IsAnimatorEntryFailureMatch(state);
-            failedEntryController = controller;
-            failedEntryControllerRevision = controller != null ? controller.Revision : 0;
+            failedEntryController = ActiveController;
+            failedEntryControllerRevision = ActiveController != null
+                ? ActiveController.Revision
+                : 0;
             failedEntryStateId = state?.Id ?? string.Empty;
             failedEntryMotion = state?.Motion;
             failedEntryBackendPreference = backendPreference;
@@ -1017,20 +1569,21 @@ namespace BabyCheese.Lottie
 
         private bool EnsureAnimatorRuntime()
         {
-            if (controller == null)
+            LottieAnimatorController runtimeController = ActiveController;
+            if (runtimeController == null)
                 return false;
             if (IsRejectedControllerDeferred())
                 return false;
-            if (animatorRuntime != null && animatorRuntime.Controller == controller &&
-                animatorRuntime.ControllerRevision == controller.Revision &&
+            if (animatorRuntime != null && animatorRuntime.Controller == runtimeController &&
+                animatorRuntime.ControllerRevision == runtimeController.Revision &&
                 (!isActiveAndEnabled || backend != null))
             {
                 return true;
             }
 
             bool hasRetainedIntent = animatorRunning || animatorRuntime != null ||
-                                     rejectedController == controller ||
-                                     failedEntryController == controller;
+                                     rejectedController == runtimeController ||
+                                     failedEntryController == runtimeController;
             bool shouldPlay = hasRetainedIntent
                 ? animatorRunning
                 : Application.isPlaying && playOnEnable;
@@ -1039,25 +1592,26 @@ namespace BabyCheese.Lottie
 
         private bool InitializeAnimator(bool shouldPlay)
         {
-            if (controller == null)
+            LottieAnimatorController runtimeController = ActiveController;
+            if (runtimeController == null)
             {
                 animatorRuntime = null;
                 return false;
             }
             if (IsRejectedControllerDeferred())
                 return false;
-            bool validController = controller.TryValidate(out string failure);
-            if (validController && !controller.IsRunnable)
+            bool validController = runtimeController.TryValidate(out string failure);
+            if (validController && !runtimeController.IsRunnable)
             {
                 validController = false;
-                failure = controller.ExecutionDiagnostic;
+                failure = runtimeController.ExecutionDiagnostic;
             }
             if (!validController)
             {
-                bool shouldReport = rejectedController != controller ||
-                                    rejectedControllerRevision != controller.Revision;
-                rejectedController = controller;
-                rejectedControllerRevision = controller.Revision;
+                bool shouldReport = rejectedController != runtimeController ||
+                                    rejectedControllerRevision != runtimeController.Revision;
+                rejectedController = runtimeController;
+                rejectedControllerRevision = runtimeController.Revision;
                 rejectedControllerRetryFrame =
                     Time.frameCount + RejectedControllerRetryFrames;
                 animatorRuntime = null;
@@ -1067,7 +1621,7 @@ namespace BabyCheese.Lottie
                 if (shouldReport)
                 {
                     Debug.LogError(
-                        $"Lottie Animator Controller '{controller.name}' could not start: {failure}",
+                        $"Lottie Animator Controller '{runtimeController.name}' could not start: {failure}",
                         this);
                 }
                 return false;
@@ -1075,11 +1629,11 @@ namespace BabyCheese.Lottie
 
             LottieAnimatorRuntime previousRuntime = animatorRuntime;
             bool canReuseRuntime = previousRuntime != null &&
-                                   previousRuntime.Controller == controller &&
-                                   previousRuntime.ControllerRevision == controller.Revision;
+                                   previousRuntime.Controller == runtimeController &&
+                                   previousRuntime.ControllerRevision == runtimeController.Revision;
             LottieAnimatorState entryState = canReuseRuntime
                 ? previousRuntime.CurrentState
-                : controller.DefaultState;
+                : runtimeController.DefaultState;
             bool usePendingEntry = canReuseRuntime && pendingAnimatorEntry;
             float entryNormalizedTime = usePendingEntry
                 ? pendingAnimatorNormalizedTime
@@ -1095,8 +1649,24 @@ namespace BabyCheese.Lottie
 
             var candidate = canReuseRuntime
                 ? previousRuntime
-                : new LottieAnimatorRuntime(controller);
+                : new LottieAnimatorRuntime(runtimeController);
             animatorRuntime = candidate;
+            if (candidate.IsDotLottieV2)
+            {
+                if (!isActiveAndEnabled)
+                {
+                    animatorRunning = shouldPlay;
+                    playing = false;
+                    return true;
+                }
+                if (!shouldPlay)
+                {
+                    animatorRunning = false;
+                    playing = false;
+                    return true;
+                }
+                return StartDotLottieStateMachine(true);
+            }
             if (!isActiveAndEnabled)
             {
                 animatorRunning = shouldPlay;
@@ -1160,8 +1730,15 @@ namespace BabyCheese.Lottie
             LottieAnimatorTransition transition = null,
             bool notifyStateChanged = true)
         {
-            if (animatorRuntime == null || state == null || state.Motion == null ||
-                !state.Motion.IsValid || float.IsNaN(normalizedTime) ||
+            LottieAsset stateMotion = state?.Motion;
+            if (state != null && animatorRuntime != null && animatorRuntime.IsDotLottieV2 &&
+                state.Kind == LottieAnimatorStateKind.Playback &&
+                string.IsNullOrEmpty(state.AnimationId))
+            {
+                stateMotion = asset;
+            }
+            if (animatorRuntime == null || state == null || stateMotion == null ||
+                !stateMotion.IsValid || float.IsNaN(normalizedTime) ||
                 float.IsInfinity(normalizedTime))
             {
                 return false;
@@ -1172,13 +1749,13 @@ namespace BabyCheese.Lottie
             if (!isActiveAndEnabled)
             {
                 loopMode = state.LoopMode;
-                SetPlaybackAsset(state.Motion);
+                SetPlaybackAsset(stateMotion);
                 segmentStart = 0f;
-                segmentEnd = state.Motion.DurationSeconds;
+                segmentEnd = stateMotion.DurationSeconds;
                 pingPongForward = true;
                 pendingAnimatorEntry = true;
                 pendingAnimatorNormalizedTime = Mathf.Clamp01(normalizedTime);
-                timeSeconds = pendingAnimatorNormalizedTime * state.Motion.DurationSeconds;
+                timeSeconds = pendingAnimatorNormalizedTime * stateMotion.DurationSeconds;
                 playing = false;
                 animatorRunning = shouldPlay;
                 animatorForward = speed * state.Speed >= 0f;
@@ -1219,7 +1796,7 @@ namespace BabyCheese.Lottie
             Exception preparationException = null;
             try
             {
-                SetPlaybackAsset(state.Motion, true);
+                SetPlaybackAsset(stateMotion, true);
                 if (backend != null)
                     SeekNormalized(Mathf.Clamp01(normalizedTime));
             }
@@ -1308,7 +1885,7 @@ namespace BabyCheese.Lottie
                         : string.Empty;
                     Debug.LogError(
                         $"Lottie state '{state.Name}' could not enter motion " +
-                        $"'{state.Motion.name}': {preparationFailure}. {recovery}{rollbackFailure}",
+                        $"'{stateMotion.name}': {preparationFailure}. {recovery}{rollbackFailure}",
                         this);
                 }
                 return false;
@@ -1316,7 +1893,9 @@ namespace BabyCheese.Lottie
 
             animatorRuntime.SetCurrentState(state);
             animatorForward = speed * state.Speed >= 0f;
-            if (shouldPlay)
+            if (animatorRuntime.IsDotLottieV2)
+                playing = shouldPlay;
+            else if (shouldPlay)
                 Play();
             else
                 Pause();
@@ -1329,6 +1908,598 @@ namespace BabyCheese.Lottie
             if (notifyStateChanged)
                 StateChanged?.Invoke(state);
             return true;
+        }
+
+        private bool SetSelectedEmbeddedController(
+            LottieAsset source,
+            LottieAnimatorController selected)
+        {
+            if (source == null || selected == null)
+                return false;
+            if (selectedEmbeddedController == selected && embeddedControllerSourceAsset == source)
+                return true;
+
+            bool becomesActive = controller == null;
+            bool shouldPlay = animatorRuntime != null ? animatorRunning : playing;
+            selectedEmbeddedController = selected;
+            embeddedControllerSourceAsset = source;
+            stateMachineGeneration++;
+            if (!becomesActive)
+                return true;
+
+            animatorRuntime = null;
+            animatorRunning = false;
+            ClearPendingAnimatorEntry();
+            ClearAnimatorFailureCaches();
+            SetPlaybackAsset(source, true);
+            if (Application.isPlaying && isActiveAndEnabled)
+                return InitializeAnimator(shouldPlay || playOnEnable);
+            return true;
+        }
+
+        private bool StartDotLottieStateMachine(bool notifyStart)
+        {
+            if (!IsDotLottieV2Runtime || !isActiveAndEnabled)
+                return false;
+
+            animatorRuntime.ResetForStart();
+            animatorRunning = true;
+            LottieAnimatorState initial = animatorRuntime.CurrentState;
+            if (initial == null || !PrepareDotLottiePlaybackState(initial, out _))
+            {
+                animatorRuntime.SetStopped();
+                animatorRunning = false;
+                playing = false;
+                return false;
+            }
+            hasStateBackgroundColor = initial.HasBackgroundColor;
+            stateBackgroundColor = initial.BackgroundColor;
+
+            ulong generation = stateMachineGeneration;
+            if (!NotifyTransition(string.Empty, initial.Name, false, generation))
+                return true;
+            if (!NotifyStateExit(string.Empty, generation))
+                return true;
+            if (!NotifyStateEnter(initial, generation))
+                return true;
+
+            if (!ExecuteDotLottieActions(initial.EntryActions, generation, out _))
+                return true;
+            ApplyDotLottieFinal(initial, generation);
+
+            if (notifyStart)
+            {
+                ulong revision = playbackRevision;
+                StateMachineStarted?.Invoke();
+                if (!HasStateMachineAuthority(generation, revision))
+                    return true;
+            }
+
+            // The pinned runtime announces Start after initial entry and then begins routing.
+            // An initial final state's stop is therefore superseded by the Start operation.
+            animatorRuntime.SetRunning();
+            animatorRunning = true;
+            return RunDotLottiePipeline(generation);
+        }
+
+        private void StopDotLottieStateMachine(bool notifyStop)
+        {
+            if (!IsDotLottieV2Runtime)
+                return;
+            bool wasStopped = animatorRuntime.Status == LottieStateMachineStatus.Stopped;
+            animatorRuntime.SetStopped();
+            animatorRunning = false;
+            playing = false;
+            LottieAnimatorState state = animatorRuntime.CurrentState;
+            if (state != null && state.Kind == LottieAnimatorStateKind.Playback && asset != null)
+            {
+                TryGetDotLottieSegment(
+                    state,
+                    asset,
+                    out segmentStart,
+                    out segmentEnd,
+                    out float entryTime);
+                timeSeconds = entryTime;
+                backend?.Evaluate(timeSeconds);
+            }
+            playbackRevision++;
+            if (notifyStop && !wasStopped)
+                StateMachineStopped?.Invoke();
+        }
+
+        private bool RunDotLottiePipeline(ulong generation)
+        {
+            if (!IsDotLottieV2Runtime ||
+                animatorRuntime.Status == LottieStateMachineStatus.Tweening)
+            {
+                return false;
+            }
+            if (!stateMachinePipelineInProgress &&
+                animatorRuntime.Status == LottieStateMachineStatus.Stopped)
+            {
+                return false;
+            }
+            if (stateMachinePipelineInProgress)
+            {
+                stateMachinePipelineRequested = true;
+                return true;
+            }
+
+            stateMachinePipelineInProgress = true;
+            bool succeeded = true;
+            try
+            {
+                for (var transitionCount = 0;
+                     transitionCount < LottieAnimatorRuntime.MaximumPipelineTransitions;
+                     transitionCount++)
+                {
+                    if (generation != stateMachineGeneration || !IsDotLottieV2Runtime)
+                        return false;
+                    if (!animatorRuntime.TrySelectDotLottieTransition(
+                            out LottieAnimatorState destination,
+                            out LottieAnimatorTransition transition,
+                            out bool fromGlobal))
+                    {
+                        animatorRuntime.ConsumePendingEvent();
+                        return true;
+                    }
+
+                    if (fromGlobal && animatorRuntime.CurrentState == destination)
+                    {
+                        animatorRuntime.ConsumePendingEvent();
+                        return true;
+                    }
+                    if (!TryEnterDotLottieState(destination, transition, fromGlobal, true))
+                    {
+                        succeeded = false;
+                        return false;
+                    }
+                    if (animatorRuntime.Status == LottieStateMachineStatus.Tweening)
+                        return true;
+                }
+
+                StopDotLottieStateMachine(true);
+                ReportStateMachineError(
+                    $"State machine '{ActiveStateMachineId}' exceeded " +
+                    $"{LottieAnimatorRuntime.MaximumPipelineTransitions} transitions in one pipeline.");
+                succeeded = false;
+                return false;
+            }
+            finally
+            {
+                stateMachinePipelineInProgress = false;
+                if (stateMachinePipelineRequested)
+                {
+                    stateMachinePipelineRequested = false;
+                    if (IsDotLottieV2Runtime &&
+                        animatorRuntime.Status != LottieStateMachineStatus.Tweening)
+                    {
+                        RunDotLottiePipeline(stateMachineGeneration);
+                    }
+                }
+                _ = succeeded;
+            }
+        }
+
+        private bool TryEnterDotLottieState(
+            LottieAnimatorState destination,
+            LottieAnimatorTransition transition,
+            bool fromGlobal,
+            bool pipelineTransition)
+        {
+            if (!IsDotLottieV2Runtime || destination == null ||
+                animatorRuntime.Status == LottieStateMachineStatus.Tweening)
+            {
+                return false;
+            }
+
+            LottieAnimatorState source = animatorRuntime.CurrentState;
+            bool tweened = CanTweenDotLottieTransition(destination, transition, out float tweenTarget);
+            if (!tweened && !PrepareDotLottiePlaybackState(destination, out _))
+            {
+                ReportStateMachineError(
+                    $"State machine '{ActiveStateMachineId}' could not prepare destination " +
+                    $"state '{destination.Name}'. The previous state and pending Event were retained.");
+                return false;
+            }
+
+            // The selected Event is part of the now-successful pipeline transaction. Consume it
+            // before actions so a Fire action can install a new pending Event for the next
+            // cascade. A manual state override is not an Event pipeline run.
+            if (pipelineTransition)
+                animatorRuntime.ConsumePendingEvent();
+            ulong generation = stateMachineGeneration;
+            if (!NotifyTransition(
+                    source?.Name ?? string.Empty,
+                    destination.Name,
+                    tweened,
+                    generation))
+            {
+                return true;
+            }
+            if (!fromGlobal && source != null &&
+                !ExecuteDotLottieActions(source.ExitActions, generation, out _))
+            {
+                return true;
+            }
+            if (!NotifyStateExit(source?.Name ?? string.Empty, generation))
+                return true;
+
+            if (tweened)
+            {
+                bool began = animatorRuntime.BeginTween(
+                    destination,
+                    transition,
+                    timeSeconds,
+                    tweenTarget,
+                    playing);
+                if (began)
+                {
+                    animatorRunning = true;
+                    playbackRevision++;
+                    return true;
+                }
+                // Reference behavior falls through to immediate when tween creation is rejected.
+                if (!PrepareDotLottiePlaybackState(destination, out _))
+                    return false;
+            }
+
+            animatorRuntime.SetCurrentState(destination);
+            animatorRuntime.ResetPlaybackForState(destination);
+            hasStateBackgroundColor = destination.HasBackgroundColor;
+            stateBackgroundColor = destination.BackgroundColor;
+            if (!NotifyStateEnter(destination, generation))
+                return true;
+            if (!ExecuteDotLottieActions(destination.EntryActions, generation, out _))
+                return true;
+            ApplyDotLottieFinal(destination, generation);
+            if (!pipelineTransition && animatorRuntime.Status == LottieStateMachineStatus.Running)
+                animatorRunning = true;
+            return true;
+        }
+
+        private bool PrepareDotLottiePlaybackState(
+            LottieAnimatorState state,
+            out float entryTime)
+        {
+            entryTime = timeSeconds;
+            if (state == null)
+                return false;
+            if (state.Kind == LottieAnimatorStateKind.Global)
+                return true;
+
+            LottieAsset motion = ResolveDotLottieMotion(state);
+            if (motion == null || !motion.IsValid ||
+                !TryGetDotLottieSegment(
+                    state,
+                    motion,
+                    out float targetStart,
+                    out float targetEnd,
+                    out entryTime))
+            {
+                return false;
+            }
+
+            LottieAnimatorState previousState = animatorRuntime.CurrentState;
+            float normalized = motion.DurationSeconds > 0f
+                ? entryTime / motion.DurationSeconds
+                : 0f;
+            bool autoplay = state.HasAutoplay && state.Autoplay &&
+                            animatorRuntime.Status != LottieStateMachineStatus.Stopped;
+            if (!TryEnterAnimatorState(state, normalized, autoplay, null, false))
+                return false;
+            animatorRuntime.SetCurrentState(previousState);
+
+            segmentStart = targetStart;
+            segmentEnd = targetEnd;
+            timeSeconds = entryTime;
+            bool initialForward = DotLottieInitialDirection(state);
+            pingPongForward = initialForward;
+            animatorForward = initialForward;
+            playing = autoplay;
+            backend?.Evaluate(timeSeconds);
+            playbackRevision++;
+            return true;
+        }
+
+        private LottieAsset ResolveDotLottieMotion(LottieAnimatorState state)
+        {
+            if (state == null || state.Kind != LottieAnimatorStateKind.Playback)
+                return null;
+            return string.IsNullOrEmpty(state.AnimationId) ? asset : state.Motion;
+        }
+
+        private static bool DotLottieInitialDirection(LottieAnimatorState state)
+        {
+            LottieAnimatorPlaybackMode mode = state.HasPlaybackMode
+                ? state.PlaybackMode
+                : LottieAnimatorPlaybackMode.Forward;
+            return mode == LottieAnimatorPlaybackMode.Forward ||
+                   mode == LottieAnimatorPlaybackMode.Bounce;
+        }
+
+        private bool TryGetDotLottieSegment(
+            LottieAnimatorState state,
+            LottieAsset motion,
+            out float start,
+            out float end,
+            out float entryTime)
+        {
+            start = 0f;
+            end = motion != null ? motion.DurationSeconds : 0f;
+            if (motion == null || end <= 0f)
+            {
+                entryTime = 0f;
+                return false;
+            }
+            if (state.HasSegment)
+            {
+                ReadOnlySpan<LottieMarker> markers = motion.Markers;
+                for (var index = 0; index < markers.Length; index++)
+                {
+                    if (!string.Equals(markers[index].Name, state.Segment, StringComparison.Ordinal))
+                        continue;
+                    start = Mathf.Clamp(markers[index].TimeSeconds, 0f, motion.DurationSeconds);
+                    end = Mathf.Clamp(
+                        markers[index].TimeSeconds + markers[index].DurationSeconds,
+                        start,
+                        motion.DurationSeconds);
+                    if (end <= start)
+                    {
+                        start = 0f;
+                        end = motion.DurationSeconds;
+                    }
+                    break;
+                }
+            }
+            entryTime = DotLottieInitialDirection(state) ? start : end;
+            return end > start;
+        }
+
+        private bool CanTweenDotLottieTransition(
+            LottieAnimatorState destination,
+            LottieAnimatorTransition transition,
+            out float targetTime)
+        {
+            targetTime = timeSeconds;
+            if (transition == null ||
+                transition.Kind != LottieAnimatorTransitionKind.Tweened ||
+                destination.Kind != LottieAnimatorStateKind.Playback ||
+                transition.Duration <= 0d)
+            {
+                return false;
+            }
+            LottieAsset targetMotion = ResolveDotLottieMotion(destination);
+            if (targetMotion != asset || targetMotion == null || backend == null ||
+                !TryGetDotLottieSegment(
+                    destination,
+                    targetMotion,
+                    out _,
+                    out _,
+                    out targetTime))
+            {
+                return false;
+            }
+            ReadOnlySpan<double> easing = transition.Easing;
+            return easing.Length == 4 && easing[0] >= 0d && easing[0] <= 1d &&
+                   easing[2] >= 0d && easing[2] <= 1d;
+        }
+
+        private bool ExecuteDotLottieActions(
+            ReadOnlySpan<LottieAnimatorAction> actions,
+            ulong generation,
+            out bool mutatedInput)
+        {
+            mutatedInput = false;
+            for (var index = 0; index < actions.Length; index++)
+            {
+                LottieAnimatorAction action = actions[index];
+                if (action == null)
+                    continue;
+                if (animatorRuntime.TryApplyInputAction(
+                        action,
+                        out LottieStateMachineInputChange change,
+                        out string firedEvent,
+                        out bool actionMutatedInput))
+                {
+                    mutatedInput |= actionMutatedInput;
+                    ulong revision = playbackRevision;
+                    if (change.Changed && !NotifyInputChange(change, generation, revision))
+                        return false;
+                    if (!string.IsNullOrEmpty(firedEvent))
+                    {
+                        revision = playbackRevision;
+                        StateMachineEventFired?.Invoke(firedEvent);
+                        if (!HasStateMachineAuthority(generation, revision))
+                            return false;
+                    }
+                    continue;
+                }
+
+                switch (action.Type)
+                {
+                    case LottieAnimatorActionType.SetTheme:
+                        if (!animatorRuntime.TryResolveString(action.Value, out string themeId) ||
+                            !SetTheme(themeId))
+                        {
+                            ReportStateMachineError(
+                                $"State machine '{ActiveStateMachineId}' could not apply theme '{themeId}'.");
+                        }
+                        break;
+                    case LottieAnimatorActionType.SetFrame:
+                        if (animatorRuntime.TryResolveNumeric(action.Value, out double frame) &&
+                            frame >= float.MinValue && frame <= float.MaxValue)
+                        {
+                            SeekFrame((float)frame);
+                        }
+                        else
+                        {
+                            ReportStateMachineError(
+                                $"State machine '{ActiveStateMachineId}' has an invalid SetFrame operand.");
+                        }
+                        break;
+                    case LottieAnimatorActionType.SetProgress:
+                        if (animatorRuntime.TryResolveNumeric(action.Value, out double progress) &&
+                            progress >= float.MinValue && progress <= float.MaxValue)
+                        {
+                            SeekNormalized(Mathf.Clamp((float)progress, 0f, 100f) / 100f);
+                        }
+                        else
+                        {
+                            ReportStateMachineError(
+                                $"State machine '{ActiveStateMachineId}' has an invalid SetProgress operand.");
+                        }
+                        break;
+                    case LottieAnimatorActionType.FireCustomEvent:
+                        if (animatorRuntime.TryResolveString(action.Value, out string customEvent))
+                        {
+                            ulong revision = playbackRevision;
+                            StateMachineCustomEvent?.Invoke(customEvent);
+                            if (!HasStateMachineAuthority(generation, revision))
+                                return false;
+                        }
+                        break;
+                    case LottieAnimatorActionType.OpenUrl:
+                        if (!animatorRuntime.TryResolveString(action.Url, out string url))
+                        {
+                            ReportStateMachineError(
+                                $"State machine '{ActiveStateMachineId}' could not resolve an OpenUrl operand.");
+                            break;
+                        }
+                        var request = new LottieOpenUrlRequest(
+                            url,
+                            action.Target,
+                            CurrentStateName);
+                        ulong requestRevision = playbackRevision;
+                        OpenUrlRequested?.Invoke(request);
+                        if (!HasStateMachineAuthority(generation, requestRevision))
+                            return false;
+                        OpenUrlBlocked?.Invoke(request);
+                        if (!HasStateMachineAuthority(generation, requestRevision))
+                            return false;
+                        ReportStateMachineError(
+                            $"State machine '{ActiveStateMachineId}' blocked OpenUrl '{url}' " +
+                            "because Task 2 uses an empty default-deny allowlist.");
+                        break;
+                    default:
+                        ReportStateMachineError(
+                            $"State machine '{ActiveStateMachineId}' could not execute action {action.Type}.");
+                        break;
+                }
+                if (generation != stateMachineGeneration || !IsDotLottieV2Runtime)
+                    return false;
+            }
+            return true;
+        }
+
+        private bool ExecuteDotLottieInteractions(
+            LottieAnimatorInteractionType type,
+            string exactLayerName,
+            string completionStateName,
+            ulong generation)
+        {
+            if (!IsDotLottieV2Runtime)
+                return false;
+            ReadOnlySpan<LottieAnimatorInteraction> interactions =
+                animatorRuntime.Controller.Interactions;
+            for (var index = 0; index < interactions.Length; index++)
+            {
+                LottieAnimatorInteraction interaction = interactions[index];
+                if (interaction == null || interaction.Type != type)
+                    continue;
+                if (type == LottieAnimatorInteractionType.OnComplete ||
+                    type == LottieAnimatorInteractionType.OnLoopComplete)
+                {
+                    if (!string.Equals(
+                            interaction.StateName,
+                            completionStateName,
+                            StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                }
+                else if (interaction.HasLayerName && !string.Equals(
+                             interaction.LayerName,
+                             exactLayerName,
+                             StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                ReadOnlySpan<LottieAnimatorAction> actions = interaction.Actions;
+                for (var actionIndex = 0; actionIndex < actions.Length; actionIndex++)
+                {
+                    if (!ExecuteDotLottieActions(
+                            actions.Slice(actionIndex, 1),
+                            generation,
+                            out bool mutated))
+                        return false;
+                    if (mutated && !RunDotLottiePipeline(generation))
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        private bool NotifyInputChange(
+            in LottieStateMachineInputChange change,
+            ulong generation,
+            ulong revision)
+        {
+            if (change.Changed)
+                StateMachineInputChanged?.Invoke(change);
+            return HasStateMachineAuthority(generation, revision);
+        }
+
+        private bool NotifyTransition(
+            string previous,
+            string next,
+            bool tweened,
+            ulong generation)
+        {
+            ulong revision = playbackRevision;
+            StateMachineTransitioned?.Invoke(
+                new LottieStateMachineTransitionEvent(previous, next, tweened));
+            return HasStateMachineAuthority(generation, revision);
+        }
+
+        private bool NotifyStateExit(string stateName, ulong generation)
+        {
+            ulong revision = playbackRevision;
+            StateMachineStateExited?.Invoke(stateName);
+            return HasStateMachineAuthority(generation, revision);
+        }
+
+        private bool NotifyStateEnter(LottieAnimatorState state, ulong generation)
+        {
+            ulong revision = playbackRevision;
+            StateMachineStateEntered?.Invoke(state?.Name ?? string.Empty);
+            if (!HasStateMachineAuthority(generation, revision))
+                return false;
+            StateChanged?.Invoke(state);
+            return HasStateMachineAuthority(generation, revision);
+        }
+
+        private bool HasStateMachineAuthority(ulong generation, ulong revision)
+        {
+            return generation == stateMachineGeneration && revision == playbackRevision &&
+                   IsDotLottieV2Runtime && animatorRuntime.Controller == ActiveController;
+        }
+
+        private void ApplyDotLottieFinal(LottieAnimatorState state, ulong generation)
+        {
+            if (state == null || !state.HasFinal || !state.Final ||
+                generation != stateMachineGeneration)
+            {
+                return;
+            }
+            StopDotLottieStateMachine(true);
+        }
+
+        private void ReportStateMachineError(string message)
+        {
+            StateMachineError?.Invoke(message);
+            Debug.LogError(message, this);
         }
 
         private void Prepare()
