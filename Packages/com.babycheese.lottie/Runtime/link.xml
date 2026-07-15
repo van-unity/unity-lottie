@@ -2,6 +2,14 @@
   <assembly fullname="BabyCheese.Lottie.Runtime">
     <type fullname="BabyCheese.Lottie.LottieRenderer" preserve="all" />
     <type fullname="BabyCheese.Lottie.LottieAsset" preserve="all" />
+    <type fullname="BabyCheese.Lottie.LottieAnimatorController" preserve="all" />
+    <type fullname="BabyCheese.Lottie.LottieAnimatorState" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieAnimatorParameter" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieAnimatorTransition" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieAnimatorCondition" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieAnimatorOperand" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieAnimatorAction" preserve="fields" />
+    <type fullname="BabyCheese.Lottie.LottieAnimatorInteraction" preserve="fields" />
     <type fullname="BabyCheese.Lottie.LottieMarker" preserve="fields" />
     <type fullname="BabyCheese.Lottie.LottieTheme" preserve="fields" />
     <type fullname="BabyCheese.Lottie.LottieBinding" preserve="fields" />

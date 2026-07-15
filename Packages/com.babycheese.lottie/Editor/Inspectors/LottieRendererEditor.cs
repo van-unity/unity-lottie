@@ -7,6 +7,7 @@ namespace BabyCheese.Lottie.Editor
     public sealed class LottieRendererEditor : UnityEditor.Editor
     {
         private SerializedProperty assetProperty;
+        private SerializedProperty controllerProperty;
         private SerializedProperty playOnEnableProperty;
         private SerializedProperty loopModeProperty;
         private SerializedProperty backendPreferenceProperty;
@@ -21,10 +22,12 @@ namespace BabyCheese.Lottie.Editor
         private float previewSeconds;
         private double previewClock;
         private double lastUpdateTime;
+        private double nextControllerRepaint;
 
         private void OnEnable()
         {
             assetProperty = serializedObject.FindProperty("asset");
+            controllerProperty = serializedObject.FindProperty("controller");
             playOnEnableProperty = serializedObject.FindProperty("playOnEnable");
             loopModeProperty = serializedObject.FindProperty("loopMode");
             backendPreferenceProperty = serializedObject.FindProperty("backendPreference");
@@ -59,11 +62,29 @@ namespace BabyCheese.Lottie.Editor
 
             serializedObject.Update();
             LottieAsset previousAsset = renderer.Asset;
+            LottieAnimatorController previousController = renderer.Controller;
             LottieLoopMode previousLoopMode = renderer.LoopMode;
 
-            EditorGUILayout.PropertyField(assetProperty);
+            EditorGUILayout.LabelField("Playback", EditorStyles.boldLabel);
+            EditorGUILayout.PropertyField(controllerProperty);
+            bool controllerMode = controllerProperty.objectReferenceValue != null;
+            using (new EditorGUI.DisabledScope(controllerMode))
+                EditorGUILayout.PropertyField(assetProperty);
+            if (controllerMode)
+            {
+                EditorGUILayout.HelpBox(
+                    "Controller mode: each state chooses its Lottie motion, speed, and loop mode. " +
+                    "The component Speed remains a global multiplier.",
+                    MessageType.Info);
+                if (GUILayout.Button("Open Lottie Animator"))
+                {
+                    LottieAnimatorWindow.Open(
+                        controllerProperty.objectReferenceValue as LottieAnimatorController);
+                }
+            }
             EditorGUILayout.PropertyField(playOnEnableProperty);
-            EditorGUILayout.PropertyField(loopModeProperty);
+            using (new EditorGUI.DisabledScope(controllerMode))
+                EditorGUILayout.PropertyField(loopModeProperty);
             EditorGUILayout.PropertyField(backendPreferenceProperty);
             EditorGUILayout.PropertyField(speedProperty);
             EditorGUILayout.PropertyField(billboardProperty);
@@ -73,14 +94,20 @@ namespace BabyCheese.Lottie.Editor
             EditorGUILayout.PropertyField(sortingOrderProperty);
 
             bool propertiesChanged = serializedObject.ApplyModifiedProperties();
-            if (renderer.Asset != previousAsset)
+            if (renderer.Controller != previousController)
+            {
+                previewPlaying = false;
+                previewSeconds = 0f;
+                previewClock = 0d;
+            }
+            else if (renderer.Asset != previousAsset)
             {
                 previewPlaying = false;
                 previewSeconds = 0f;
                 previewClock = 0d;
                 renderer.SeekSeconds(0f);
             }
-            else if (propertiesChanged)
+            else if (propertiesChanged && renderer.Controller == null)
             {
                 // OnValidate rebuilds the backend; restore the inspected preview frame.
                 if (renderer.LoopMode != previousLoopMode)
@@ -88,8 +115,44 @@ namespace BabyCheese.Lottie.Editor
                 renderer.SeekSeconds(previewSeconds);
             }
 
-            DrawAssetDetails(renderer.Asset);
-            DrawPreview(renderer);
+            if (renderer.Controller != null)
+                DrawControllerDetails(renderer);
+            else
+            {
+                DrawAssetDetails(renderer.Asset);
+                DrawPreview(renderer);
+            }
+        }
+
+        private static void DrawControllerDetails(LottieRenderer renderer)
+        {
+            LottieAnimatorController controller = renderer.Controller;
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Lottie Animator", EditorStyles.boldLabel);
+            if (controller == null)
+                return;
+
+            using (new EditorGUI.DisabledScope(true))
+            {
+                EditorGUILayout.IntField("States", controller.States.Length);
+                EditorGUILayout.IntField("Parameters", controller.Parameters.Length);
+                EditorGUILayout.IntField("Transitions", controller.Transitions.Length);
+                EditorGUILayout.TextField(
+                    EditorApplication.isPlaying ? "Current State" : "Default State",
+                    EditorApplication.isPlaying
+                        ? (string.IsNullOrEmpty(renderer.CurrentStateName)
+                            ? "Not running"
+                            : renderer.CurrentStateName)
+                        : (controller.DefaultState != null
+                            ? controller.DefaultState.Name
+                            : "None"));
+            }
+
+            if (!controller.TryValidate(out string failure))
+                EditorGUILayout.HelpBox(failure, MessageType.Warning);
+            else if (EditorApplication.isPlaying && !string.IsNullOrEmpty(renderer.CurrentStateName))
+                EditorGUILayout.HelpBox($"Playing {renderer.CurrentStateName}", MessageType.Info);
+
         }
 
         private void DrawAssetDetails(LottieAsset asset)
@@ -224,6 +287,18 @@ namespace BabyCheese.Lottie.Editor
             double deltaSeconds = now - lastUpdateTime;
             lastUpdateTime = now;
 
+            if (EditorApplication.isPlaying && target is LottieRenderer liveRenderer &&
+                liveRenderer.Controller != null)
+            {
+                previewPlaying = false;
+                if (now >= nextControllerRepaint)
+                {
+                    nextControllerRepaint = now + 0.1d;
+                    Repaint();
+                }
+                return;
+            }
+
             if (!previewPlaying || EditorApplication.isPlayingOrWillChangePlaymode)
             {
                 if (EditorApplication.isPlayingOrWillChangePlaymode)
@@ -232,6 +307,12 @@ namespace BabyCheese.Lottie.Editor
             }
 
             if (!(target is LottieRenderer renderer))
+            {
+                previewPlaying = false;
+                return;
+            }
+
+            if (renderer.Controller != null)
             {
                 previewPlaying = false;
                 return;

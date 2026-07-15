@@ -77,6 +77,72 @@ lighting, theme, typed binding, and dynamic-text controls. Runtime bindings are
 transactional: an unsupported update returns `false` and restores the prior
 render state.
 
+## Lottie Animator controllers
+
+Create **Assets > Create > BabyCheese > Lottie Animator Controller**, then
+double-click the controller to open the dockable **Lottie Animator** window.
+The workflow follows Unity's Animator conventions without relying on Unity's
+internal Animator implementation:
+
+1. Drag imported `LottieAsset` objects from the Project window onto the graph.
+2. Connect a state's output port to another state's input port to create a
+   transition. Connect **Any State** for a global transition.
+3. Add Float, Integer, Bool, or Trigger parameters in the left rail.
+4. Select a transition to configure normalized Exit Time and AND-combined
+   conditions in the right Inspector.
+5. Use a state's context menu or Inspector action to make it the orange default
+   state, then assign the controller to a `LottieRenderer`.
+
+The graph supports pan, zoom, marquee selection, node movement, Lottie asset
+drop, edge and node deletion, Undo/Redo, and live active-state highlighting for
+the selected renderer in Play Mode. The Entry and Any State nodes, default-state
+color, parameter names, trigger behavior, and graph interaction deliberately
+match familiar Unity terminology.
+
+```csharp
+using BabyCheese.Lottie;
+using UnityEngine;
+
+public sealed class LottieButtonAnimation : MonoBehaviour
+{
+    [SerializeField] private LottieRenderer animationRenderer;
+
+    public void SetHovered(bool hovered)
+    {
+        animationRenderer.SetBool("Hovered", hovered);
+    }
+
+    public void Submit()
+    {
+        animationRenderer.SetTrigger("Submit");
+    }
+}
+```
+
+`LottieRenderer` provides `Play(stateName, normalizedTime)`, `HasState`,
+`IsInState`, `SetFloat`, `SetInteger`, `SetBool`, `SetTrigger`, `ResetTrigger`,
+typed `TryGet...` methods, hashed overloads through `StringToHash`,
+`CurrentState`, `IsStateMachineRunning`, and `StateChanged`. Parameter setters
+return `false` for a missing parameter, the wrong type, or a non-finite Float
+value. Parameters and an explicit `Play(stateName)` request can be prepared
+while the component is inactive; both survive the next enable.
+
+Any State transitions have priority, followed by outgoing transitions in their
+serialized order. Conditions on one transition are combined with AND. A Trigger
+is consumed only after its transition successfully enters the destination.
+State Speed multiplies the renderer's Speed during automatic Unity updates;
+manual `Advance` keeps its existing explicit timeline-delta contract. Each
+state owns its Loop Mode while a controller is assigned, so the renderer-level
+`LoopMode` setter applies only to direct single-animation playback. `IsPlaying`
+reports whether the current motion clock is advancing; `IsStateMachineRunning`
+remains true after natural Once completion so eligible conditions can still
+transition, and becomes false after `Pause` or `Stop`.
+
+Transitions are intentionally instantaneous. One `LottieRenderer` owns one
+mesh or native texture output, so advertising a blend duration without owning
+two correctly composited outputs would be misleading. Controller graphs
+currently have one state-machine layer and no nested sub-state machines.
+
 ## Import pipeline
 
 ### Containers and resources
@@ -86,8 +152,15 @@ render state.
   satisfies the importer selector.
 - `.tgs` requires gzip magic and bounded streaming decompression.
 - dotLottie v1 and v2 support multiple animations, manifest default/initial
-  selection, embedded images, embedded fonts, and themes. State machines are
-  intentionally out of scope.
+  selection, embedded images, embedded fonts, themes, and strict v2 embedded
+  state-machine import. Every declared machine is preserved as a stable,
+  read-only `LottieAnimatorController` subasset; the importer Inspector and
+  Lottie Animator can inspect it and **Extract Editable Copy…** creates an
+  independent standalone asset.
+- Embedded v2 state machines currently provide import/model support only. They
+  are visibly marked non-runnable until the deterministic v2 evaluator and
+  renderer integration are implemented; assigning one never approximates it
+  with the Unity-authored transition runtime.
 - Project-local image/font references and dotLottie resources are validated,
   dependency-tracked, and embedded into the native render JSON. Unsafe paths,
   missing declared resources, duplicate identifiers, and malformed manifests
@@ -377,6 +450,12 @@ real runtime backend. The importer Inspector exposes **Native Render Scale**,
 missing font slots, and a font-map assignment
 workflow without materializing the imported animation's large baked buffers.
 
+The **Lottie Animator** window provides the reusable state graph, parameter
+rail, transition/state Inspector, controller validation, Project-window asset
+drop, native GraphView navigation, Undo/Redo, and selected-renderer Play Mode
+highlighting. The renderer Inspector opens its assigned controller directly and
+keeps direct single-animation assignment visibly separate from controller mode.
+
 The `World-Space Playback` sample can be imported through Package Manager.
 
 ## Known boundaries
@@ -401,9 +480,12 @@ The `World-Space Playback` sample can be imported through Package Manager.
 
 ## Verification status
 
-The latest Unity `6000.3.10f1` certification passed 262/262 EditMode tests and
-38/38 macOS Metal PlayMode tests with zero failures, skips, or inconclusive
-results. Coverage includes clean golden import,
+The latest Unity `6000.3.10f1` certification executed 349 EditMode tests
+(334 passed, 15 intentionally skipped, 0 failed) and passed all 46 macOS Metal
+PlayMode tests with no failures or inconclusive results. Focused Animator
+fixtures passed 12/12 EditMode and 8/8 PlayMode checks; focused dotLottie v2
+Task 1 import/model fixtures passed 21/21 EditMode checks. Coverage includes the
+serialized controller graph and runtime state-machine behavior, clean golden import,
 native and forced-managed two-loop visible playback, zero steady-state managed
 allocation, 25 managed instances, geometry/color bindings, native lifecycle,
 straight-alpha, dimensions/transparency, masks/effects/themes at reduced native

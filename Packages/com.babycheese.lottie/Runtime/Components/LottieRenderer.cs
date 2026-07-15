@@ -35,6 +35,7 @@ namespace BabyCheese.Lottie
         private const string CompatibleShaderName = "BabyCheese/Lottie/Unlit";
         private const string LitShaderKeyword = "_LOTTIE_LIT";
         private const int MaxMarkerTraversalsPerAdvance = 1024;
+        private const int RejectedControllerRetryFrames = 60;
 
         private static readonly int OpacityPropertyId = Shader.PropertyToID("_Opacity");
         private static readonly int MainTexturePropertyId = Shader.PropertyToID("_MainTex");
@@ -47,6 +48,7 @@ namespace BabyCheese.Lottie
             Shader.PropertyToID("_LottieUseFrameSelection");
 
         [SerializeField] private LottieAsset asset;
+        [SerializeField] private LottieAnimatorController controller;
         [SerializeField] private bool playOnEnable = true;
         [SerializeField] private LottieLoopMode loopMode = LottieLoopMode.Loop;
         [SerializeField] private LottieBackendPreference backendPreference;
@@ -80,24 +82,77 @@ namespace BabyCheese.Lottie
         private bool warnedAboutManagedBindings;
         private ulong playbackRevision;
         private bool advanceInProgress;
+        private LottieAnimatorRuntime animatorRuntime;
+        private bool animatorRunning;
+        private bool animatorForward = true;
+        private bool pendingAnimatorEntry;
+        private float pendingAnimatorNormalizedTime;
+        private LottieAnimatorController rejectedController;
+        private int rejectedControllerRevision;
+        private int rejectedControllerRetryFrame;
+        private LottieAnimatorController failedEntryController;
+        private int failedEntryControllerRevision;
+        private string failedEntryStateId = string.Empty;
+        private LottieAsset failedEntryMotion;
+        private LottieBackendPreference failedEntryBackendPreference;
+        private Material failedEntryMaterialOverride;
+        private LottieLightingMode failedEntryLightingMode;
+        private int failedEntryRetryFrame;
 
         public event Action<LottieMarker> MarkerReached;
+        public event Action<LottieAnimatorState> StateChanged;
 
         public LottieAsset Asset
         {
             get => asset;
             set
             {
-                if (asset == value)
+                if (asset == value && controller == null)
                     return;
-                asset = value;
+                bool leavingControllerMode = controller != null;
+                controller = null;
+                animatorRuntime = null;
+                animatorRunning = false;
+                ClearPendingAnimatorEntry();
+                ClearAnimatorFailureCaches();
+                SetPlaybackAsset(value, leavingControllerMode);
+            }
+        }
+
+        public LottieAnimatorController Controller
+        {
+            get => controller;
+            set
+            {
+                if (controller == value)
+                    return;
+                bool shouldPlay = animatorRuntime != null ? animatorRunning : playing;
+                controller = value;
+                animatorRuntime = null;
+                animatorRunning = false;
+                ClearPendingAnimatorEntry();
+                ClearAnimatorFailureCaches();
                 playbackRevision++;
-                if (isActiveAndEnabled)
+                if (!isActiveAndEnabled)
+                    return;
+                if (Application.isPlaying && controller != null)
+                    InitializeAnimator(shouldPlay);
+                else
                     Prepare();
             }
         }
 
+        public LottieAnimatorState CurrentState => animatorRuntime?.CurrentState;
+        public string CurrentStateName => animatorRuntime?.CurrentState?.Name ?? string.Empty;
+        public string CurrentStateId => animatorRuntime?.CurrentState?.Id ?? string.Empty;
+        public ReadOnlySpan<LottieAnimatorParameter> AnimatorParameters =>
+            controller != null
+                ? controller.Parameters
+                : ReadOnlySpan<LottieAnimatorParameter>.Empty;
+
         public bool IsPlaying => playing;
+        public bool IsStateMachineRunning =>
+            Application.isPlaying && isActiveAndEnabled && animatorRuntime != null && animatorRunning;
         public float TimeSeconds => timeSeconds;
         public float NormalizedTime => asset != null && asset.DurationSeconds > 0f
             ? Mathf.Clamp01(timeSeconds / asset.DurationSeconds)
@@ -109,6 +164,8 @@ namespace BabyCheese.Lottie
             get => loopMode;
             set
             {
+                if (controller != null)
+                    return;
                 if (loopMode == value)
                     return;
                 loopMode = value;
@@ -123,6 +180,7 @@ namespace BabyCheese.Lottie
                 if (backendPreference == value)
                     return;
                 backendPreference = value;
+                ClearAnimatorEntryFailure();
                 playbackRevision++;
                 if (isActiveAndEnabled)
                     ReprepareVariantPreservingPlayback();
@@ -142,6 +200,7 @@ namespace BabyCheese.Lottie
                 if (materialOverride == value)
                     return;
                 materialOverride = value;
+                ClearAnimatorEntryFailure();
                 warnedMaterialOverride = null;
                 playbackRevision++;
                 if (isActiveAndEnabled)
@@ -156,6 +215,7 @@ namespace BabyCheese.Lottie
                 if (lightingMode == value)
                     return;
                 lightingMode = value;
+                ClearAnimatorEntryFailure();
                 playbackRevision++;
                 if (isActiveAndEnabled)
                     ReprepareVariantPreservingPlayback();
@@ -222,15 +282,31 @@ namespace BabyCheese.Lottie
         {
             CacheComponents();
             ApplyRendererSettings();
-            Prepare();
-            if (Application.isPlaying && playOnEnable)
-                Play();
+            if (Application.isPlaying && controller != null)
+            {
+                bool shouldPlay = animatorRuntime != null &&
+                                  animatorRuntime.Controller == controller &&
+                                  animatorRuntime.ControllerRevision == controller.Revision
+                    ? animatorRunning
+                    : playOnEnable;
+                InitializeAnimator(shouldPlay);
+            }
+            else
+            {
+                Prepare();
+                if (Application.isPlaying && playOnEnable)
+                    Play();
+            }
         }
 
         private void OnDisable()
         {
             playbackRevision++;
             playing = false;
+            animatorRunning = false;
+            animatorRuntime = null;
+            ClearPendingAnimatorEntry();
+            ClearAnimatorFailureCaches();
             ReleaseBackend();
             ReleasePreparedMaterial();
         }
@@ -238,20 +314,44 @@ namespace BabyCheese.Lottie
         private void OnDestroy()
         {
             playbackRevision++;
+            animatorRunning = false;
+            animatorRuntime = null;
+            ClearPendingAnimatorEntry();
+            ClearAnimatorFailureCaches();
             ReleaseBackend();
             ReleasePreparedMaterial();
         }
 
         private void Update()
         {
-            if (!Application.isPlaying || !playing || asset == null || backend == null)
+            if (!Application.isPlaying)
                 return;
+
+            if (controller != null && !EnsureAnimatorRuntime())
+                return;
+            if (animatorRuntime != null && !animatorRunning)
+                return;
+            if (asset == null || backend == null)
+                return;
+            if (!playing)
+            {
+                EvaluateAnimatorTransition(NormalizedTime, 0f, pingPongForward, true);
+                return;
+            }
+
+            float stateSpeed = animatorRuntime?.CurrentState?.Speed ?? 1f;
+            float deltaSeconds = Time.deltaTime * speed * stateSpeed;
+            if (deltaSeconds == 0f)
+            {
+                EvaluateAnimatorTransition(NormalizedTime, 0f, pingPongForward, true);
+                return;
+            }
 
             var native = backend as ThorVGBackend;
             native?.BeginDeferredEvaluation();
             try
             {
-                Advance(Time.deltaTime * speed);
+                Advance(deltaSeconds);
             }
             finally
             {
@@ -278,12 +378,51 @@ namespace BabyCheese.Lottie
         {
             CacheComponents();
             ApplyRendererSettings();
-            if (!Application.isPlaying && isActiveAndEnabled)
-                Prepare();
+            if (!Application.isPlaying)
+            {
+                if (isActiveAndEnabled)
+                    Prepare();
+                return;
+            }
+
+            if (controller == null)
+            {
+                bool hadAnimatorState = animatorRuntime != null || rejectedController != null ||
+                                        failedEntryController != null || pendingAnimatorEntry;
+                if (hadAnimatorState)
+                {
+                    animatorRuntime = null;
+                    animatorRunning = false;
+                    ClearPendingAnimatorEntry();
+                    ClearAnimatorFailureCaches();
+                    playbackRevision++;
+                }
+                if (isActiveAndEnabled && (hadAnimatorState || preparedAsset != asset))
+                    Prepare();
+                return;
+            }
+
+            if (!isActiveAndEnabled)
+                return;
+
+            if (animatorRuntime == null || animatorRuntime.Controller != controller ||
+                animatorRuntime.ControllerRevision != controller.Revision)
+            {
+                InitializeAnimator(animatorRuntime != null ? animatorRunning : playOnEnable);
+            }
         }
 
         public void Play()
         {
+            if (controller != null)
+            {
+                animatorRunning = true;
+                if (!EnsureAnimatorRuntime() || !isActiveAndEnabled)
+                {
+                    playbackRevision++;
+                    return;
+                }
+            }
             if (asset == null || !asset.IsValid)
                 return;
             if (segmentEnd <= segmentStart)
@@ -292,18 +431,24 @@ namespace BabyCheese.Lottie
                 segmentEnd = asset.DurationSeconds;
             }
             playing = true;
+            if (controller != null)
+                animatorRunning = true;
             playbackRevision++;
         }
 
         public void Pause()
         {
             playing = false;
+            if (controller != null)
+                animatorRunning = false;
             playbackRevision++;
         }
 
         public void Stop()
         {
             playing = false;
+            if (controller != null)
+                animatorRunning = false;
             pingPongForward = true;
             playbackRevision++;
             SeekSeconds(segmentStart);
@@ -314,6 +459,8 @@ namespace BabyCheese.Lottie
             if (asset == null || float.IsNaN(seconds) || float.IsInfinity(seconds))
                 return;
             timeSeconds = Mathf.Clamp(seconds, 0f, asset.DurationSeconds);
+            if (controller != null && pendingAnimatorEntry && asset.DurationSeconds > 0f)
+                pendingAnimatorNormalizedTime = timeSeconds / asset.DurationSeconds;
             playbackRevision++;
             backend?.Evaluate(timeSeconds);
         }
@@ -365,6 +512,166 @@ namespace BabyCheese.Lottie
                 return true;
             }
             return false;
+        }
+
+        /// <summary>Uses the same stable name hash for controller states and parameters.</summary>
+        public static int StringToHash(string value)
+        {
+            return LottieAnimatorController.StringToHash(value);
+        }
+
+        public bool HasState(string stateName)
+        {
+            return controller != null && controller.HasState(stateName);
+        }
+
+        public bool HasState(int stateNameHash)
+        {
+            return controller != null && controller.HasState(stateNameHash);
+        }
+
+        public bool IsInState(string stateName)
+        {
+            return animatorRuntime?.CurrentState != null &&
+                   string.Equals(
+                       animatorRuntime.CurrentState.Name,
+                       stateName,
+                       StringComparison.Ordinal);
+        }
+
+        public bool IsInState(int stateNameHash)
+        {
+            return animatorRuntime?.CurrentState != null &&
+                   StringToHash(animatorRuntime.CurrentState.Name) == stateNameHash;
+        }
+
+        public bool Play(string stateName, float normalizedTime = float.NegativeInfinity)
+        {
+            bool useStateStart = float.IsNegativeInfinity(normalizedTime);
+            if (!EnsureAnimatorRuntime() || string.IsNullOrEmpty(stateName) ||
+                float.IsNaN(normalizedTime) ||
+                float.IsInfinity(normalizedTime) && !useStateStart)
+            {
+                return false;
+            }
+            LottieAnimatorState state = controller.FindStateByName(stateName);
+            return state != null && TryEnterAnimatorState(
+                state,
+                useStateStart ? StateEntryNormalizedTime(state) : normalizedTime,
+                true);
+        }
+
+        public bool Play(int stateNameHash, float normalizedTime = float.NegativeInfinity)
+        {
+            bool useStateStart = float.IsNegativeInfinity(normalizedTime);
+            if (!EnsureAnimatorRuntime() || float.IsNaN(normalizedTime) ||
+                float.IsInfinity(normalizedTime) && !useStateStart)
+            {
+                return false;
+            }
+            LottieAnimatorState state = controller.FindStateByHash(stateNameHash);
+            return state != null && TryEnterAnimatorState(
+                state,
+                useStateStart ? StateEntryNormalizedTime(state) : normalizedTime,
+                true);
+        }
+
+        public bool SetFloat(string parameterName, float value)
+        {
+            return EnsureAnimatorRuntime() && animatorRuntime.SetFloat(parameterName, value);
+        }
+
+        public bool SetFloat(int parameterNameHash, float value)
+        {
+            return EnsureAnimatorRuntime() && animatorRuntime.SetFloat(parameterNameHash, value);
+        }
+
+        public bool TryGetFloat(string parameterName, out float value)
+        {
+            if (EnsureAnimatorRuntime())
+                return animatorRuntime.TryGetFloat(parameterName, out value);
+            value = 0f;
+            return false;
+        }
+
+        public bool TryGetFloat(int parameterNameHash, out float value)
+        {
+            if (EnsureAnimatorRuntime())
+                return animatorRuntime.TryGetFloat(parameterNameHash, out value);
+            value = 0f;
+            return false;
+        }
+
+        public bool SetInteger(string parameterName, int value)
+        {
+            return EnsureAnimatorRuntime() && animatorRuntime.SetInteger(parameterName, value);
+        }
+
+        public bool SetInteger(int parameterNameHash, int value)
+        {
+            return EnsureAnimatorRuntime() && animatorRuntime.SetInteger(parameterNameHash, value);
+        }
+
+        public bool TryGetInteger(string parameterName, out int value)
+        {
+            if (EnsureAnimatorRuntime())
+                return animatorRuntime.TryGetInteger(parameterName, out value);
+            value = 0;
+            return false;
+        }
+
+        public bool TryGetInteger(int parameterNameHash, out int value)
+        {
+            if (EnsureAnimatorRuntime())
+                return animatorRuntime.TryGetInteger(parameterNameHash, out value);
+            value = 0;
+            return false;
+        }
+
+        public bool SetBool(string parameterName, bool value)
+        {
+            return EnsureAnimatorRuntime() && animatorRuntime.SetBool(parameterName, value);
+        }
+
+        public bool SetBool(int parameterNameHash, bool value)
+        {
+            return EnsureAnimatorRuntime() && animatorRuntime.SetBool(parameterNameHash, value);
+        }
+
+        public bool TryGetBool(string parameterName, out bool value)
+        {
+            if (EnsureAnimatorRuntime())
+                return animatorRuntime.TryGetBool(parameterName, out value);
+            value = false;
+            return false;
+        }
+
+        public bool TryGetBool(int parameterNameHash, out bool value)
+        {
+            if (EnsureAnimatorRuntime())
+                return animatorRuntime.TryGetBool(parameterNameHash, out value);
+            value = false;
+            return false;
+        }
+
+        public bool SetTrigger(string parameterName)
+        {
+            return EnsureAnimatorRuntime() && animatorRuntime.SetTrigger(parameterName);
+        }
+
+        public bool SetTrigger(int parameterNameHash)
+        {
+            return EnsureAnimatorRuntime() && animatorRuntime.SetTrigger(parameterNameHash);
+        }
+
+        public bool ResetTrigger(string parameterName)
+        {
+            return EnsureAnimatorRuntime() && animatorRuntime.ResetTrigger(parameterName);
+        }
+
+        public bool ResetTrigger(int parameterNameHash)
+        {
+            return EnsureAnimatorRuntime() && animatorRuntime.ResetTrigger(parameterNameHash);
         }
 
         /// <summary>
@@ -520,9 +827,21 @@ namespace BabyCheese.Lottie
         /// <summary>Advances playback without reading Unity time; useful for deterministic callers and tests.</summary>
         public void Advance(float deltaSeconds)
         {
-            if (advanceInProgress || asset == null || backend == null || deltaSeconds == 0f ||
-                float.IsNaN(deltaSeconds) || float.IsInfinity(deltaSeconds))
+            if (advanceInProgress || float.IsNaN(deltaSeconds) || float.IsInfinity(deltaSeconds))
                 return;
+            if (controller != null && !EnsureAnimatorRuntime())
+                return;
+            if (asset == null || backend == null)
+                return;
+            if (deltaSeconds == 0f)
+            {
+                EvaluateAnimatorTransition(
+                    NormalizedTime,
+                    0f,
+                    pingPongForward,
+                    animatorRuntime != null ? animatorRunning : playing);
+                return;
+            }
 
             advanceInProgress = true;
             try
@@ -533,7 +852,13 @@ namespace BabyCheese.Lottie
                     return;
 
                 var previous = Mathf.Clamp(timeSeconds, start, end);
+                float previousNormalizedTime = asset.DurationSeconds > 0f
+                    ? Mathf.Clamp01(previous / asset.DurationSeconds)
+                    : 0f;
                 var initialPingPongForward = pingPongForward;
+                bool shouldContinuePlaying = animatorRuntime != null
+                    ? animatorRunning
+                    : playing;
                 float next;
                 switch (loopMode)
                 {
@@ -560,17 +885,27 @@ namespace BabyCheese.Lottie
                 backend.Evaluate(timeSeconds);
                 playbackRevision++;
                 var expectedRevision = playbackRevision;
+                bool playbackUnchanged;
 
                 switch (loopMode)
                 {
                     case LottieLoopMode.Once:
-                        RaiseMarkers(previous, next, deltaSeconds > 0f, expectedRevision);
+                        playbackUnchanged = RaiseMarkers(
+                            previous,
+                            next,
+                            deltaSeconds > 0f,
+                            expectedRevision);
                         break;
                     case LottieLoopMode.Loop:
-                        RaiseLoopMarkers(previous, deltaSeconds, start, end, expectedRevision);
+                        playbackUnchanged = RaiseLoopMarkers(
+                            previous,
+                            deltaSeconds,
+                            start,
+                            end,
+                            expectedRevision);
                         break;
                     case LottieLoopMode.PingPong:
-                        RaisePingPongMarkers(
+                        playbackUnchanged = RaisePingPongMarkers(
                             previous,
                             deltaSeconds,
                             start,
@@ -578,12 +913,422 @@ namespace BabyCheese.Lottie
                             initialPingPongForward,
                             expectedRevision);
                         break;
+                    default:
+                        playbackUnchanged = false;
+                        break;
+                }
+
+                bool transitioned = playbackUnchanged && playbackRevision == expectedRevision &&
+                    EvaluateAnimatorTransition(
+                        previousNormalizedTime,
+                        deltaSeconds,
+                        initialPingPongForward,
+                        shouldContinuePlaying);
+                if (!transitioned && animatorRuntime != null)
+                {
+                    animatorForward = loopMode == LottieLoopMode.PingPong
+                        ? deltaSeconds > 0f ? pingPongForward : !pingPongForward
+                        : deltaSeconds > 0f;
                 }
             }
             finally
             {
                 advanceInProgress = false;
             }
+        }
+
+        private void SetPlaybackAsset(LottieAsset value, bool forcePrepare = false)
+        {
+            if (asset == value && !forcePrepare)
+                return;
+            asset = value;
+            playbackRevision++;
+            if (isActiveAndEnabled)
+                Prepare();
+        }
+
+        private void ClearPendingAnimatorEntry()
+        {
+            pendingAnimatorEntry = false;
+            pendingAnimatorNormalizedTime = 0f;
+        }
+
+        private bool IsRejectedControllerDeferred()
+        {
+            return rejectedController == controller &&
+                   rejectedControllerRevision == controller.Revision &&
+                   Time.frameCount < rejectedControllerRetryFrame;
+        }
+
+        private void ClearRejectedController()
+        {
+            rejectedController = null;
+            rejectedControllerRevision = 0;
+            rejectedControllerRetryFrame = 0;
+        }
+
+        private bool IsAnimatorEntryFailureMatch(LottieAnimatorState state)
+        {
+            return state != null && failedEntryController == controller &&
+                   failedEntryControllerRevision == controller.Revision &&
+                   string.Equals(failedEntryStateId, state.Id, StringComparison.Ordinal) &&
+                   failedEntryMotion == state.Motion &&
+                   failedEntryBackendPreference == backendPreference &&
+                   failedEntryMaterialOverride == materialOverride &&
+                   failedEntryLightingMode == lightingMode;
+        }
+
+        private bool IsAnimatorEntryFailureDeferred(LottieAnimatorState state)
+        {
+            return IsAnimatorEntryFailureMatch(state) && Time.frameCount < failedEntryRetryFrame;
+        }
+
+        private bool RememberAnimatorEntryFailure(LottieAnimatorState state)
+        {
+            bool shouldReport = !IsAnimatorEntryFailureMatch(state);
+            failedEntryController = controller;
+            failedEntryControllerRevision = controller != null ? controller.Revision : 0;
+            failedEntryStateId = state?.Id ?? string.Empty;
+            failedEntryMotion = state?.Motion;
+            failedEntryBackendPreference = backendPreference;
+            failedEntryMaterialOverride = materialOverride;
+            failedEntryLightingMode = lightingMode;
+            failedEntryRetryFrame = Time.frameCount + RejectedControllerRetryFrames;
+            return shouldReport;
+        }
+
+        private void ClearAnimatorEntryFailure()
+        {
+            failedEntryController = null;
+            failedEntryControllerRevision = 0;
+            failedEntryStateId = string.Empty;
+            failedEntryMotion = null;
+            failedEntryBackendPreference = default;
+            failedEntryMaterialOverride = null;
+            failedEntryLightingMode = default;
+            failedEntryRetryFrame = 0;
+        }
+
+        private void ClearAnimatorFailureCaches()
+        {
+            ClearRejectedController();
+            ClearAnimatorEntryFailure();
+        }
+
+        private bool EnsureAnimatorRuntime()
+        {
+            if (controller == null)
+                return false;
+            if (IsRejectedControllerDeferred())
+                return false;
+            if (animatorRuntime != null && animatorRuntime.Controller == controller &&
+                animatorRuntime.ControllerRevision == controller.Revision &&
+                (!isActiveAndEnabled || backend != null))
+            {
+                return true;
+            }
+
+            bool hasRetainedIntent = animatorRunning || animatorRuntime != null ||
+                                     rejectedController == controller ||
+                                     failedEntryController == controller;
+            bool shouldPlay = hasRetainedIntent
+                ? animatorRunning
+                : Application.isPlaying && playOnEnable;
+            return InitializeAnimator(shouldPlay);
+        }
+
+        private bool InitializeAnimator(bool shouldPlay)
+        {
+            if (controller == null)
+            {
+                animatorRuntime = null;
+                return false;
+            }
+            if (IsRejectedControllerDeferred())
+                return false;
+            bool validController = controller.TryValidate(out string failure);
+            if (validController && !controller.IsRunnable)
+            {
+                validController = false;
+                failure = controller.ExecutionDiagnostic;
+            }
+            if (!validController)
+            {
+                bool shouldReport = rejectedController != controller ||
+                                    rejectedControllerRevision != controller.Revision;
+                rejectedController = controller;
+                rejectedControllerRevision = controller.Revision;
+                rejectedControllerRetryFrame =
+                    Time.frameCount + RejectedControllerRetryFrames;
+                animatorRuntime = null;
+                animatorRunning = shouldPlay;
+                playing = false;
+                playbackRevision++;
+                if (shouldReport)
+                {
+                    Debug.LogError(
+                        $"Lottie Animator Controller '{controller.name}' could not start: {failure}",
+                        this);
+                }
+                return false;
+            }
+
+            LottieAnimatorRuntime previousRuntime = animatorRuntime;
+            bool canReuseRuntime = previousRuntime != null &&
+                                   previousRuntime.Controller == controller &&
+                                   previousRuntime.ControllerRevision == controller.Revision;
+            LottieAnimatorState entryState = canReuseRuntime
+                ? previousRuntime.CurrentState
+                : controller.DefaultState;
+            bool usePendingEntry = canReuseRuntime && pendingAnimatorEntry;
+            float entryNormalizedTime = usePendingEntry
+                ? pendingAnimatorNormalizedTime
+                : StateEntryNormalizedTime(entryState);
+            ClearRejectedController();
+            if (isActiveAndEnabled && IsAnimatorEntryFailureDeferred(entryState))
+            {
+                animatorRunning = shouldPlay;
+                if (backend == null)
+                    playing = false;
+                return false;
+            }
+
+            var candidate = canReuseRuntime
+                ? previousRuntime
+                : new LottieAnimatorRuntime(controller);
+            animatorRuntime = candidate;
+            if (!isActiveAndEnabled)
+            {
+                animatorRunning = shouldPlay;
+                playing = false;
+                return true;
+            }
+            if (!TryEnterAnimatorState(
+                    entryState,
+                    entryNormalizedTime,
+                    shouldPlay,
+                    null,
+                    !usePendingEntry))
+            {
+                animatorRuntime = canReuseRuntime ? previousRuntime : null;
+                animatorRunning = shouldPlay;
+                if (animatorRuntime == null || backend == null)
+                    playing = false;
+                return false;
+            }
+
+            return true;
+        }
+
+        private bool EvaluateAnimatorTransition(
+            float previousNormalizedTime,
+            float deltaSeconds,
+            bool initialPingPongForward,
+            bool shouldPlay)
+        {
+            if (animatorRuntime == null || animatorRuntime.CurrentState == null)
+                return false;
+            if (!animatorRuntime.TrySelectTransition(
+                    previousNormalizedTime,
+                    NormalizedTime,
+                    deltaSeconds,
+                    asset != null ? asset.DurationSeconds : 0f,
+                    loopMode,
+                    initialPingPongForward,
+                    animatorForward,
+                    out LottieAnimatorState destination,
+                    out LottieAnimatorTransition transition))
+            {
+                return false;
+            }
+            return TryEnterAnimatorState(
+                destination,
+                StateEntryNormalizedTime(destination),
+                shouldPlay,
+                transition);
+        }
+
+        private float StateEntryNormalizedTime(LottieAnimatorState state)
+        {
+            return state != null && speed * state.Speed < 0f ? 1f : 0f;
+        }
+
+        private bool TryEnterAnimatorState(
+            LottieAnimatorState state,
+            float normalizedTime,
+            bool shouldPlay,
+            LottieAnimatorTransition transition = null,
+            bool notifyStateChanged = true)
+        {
+            if (animatorRuntime == null || state == null || state.Motion == null ||
+                !state.Motion.IsValid || float.IsNaN(normalizedTime) ||
+                float.IsInfinity(normalizedTime))
+            {
+                return false;
+            }
+            if (IsAnimatorEntryFailureDeferred(state))
+                return false;
+
+            if (!isActiveAndEnabled)
+            {
+                loopMode = state.LoopMode;
+                SetPlaybackAsset(state.Motion);
+                segmentStart = 0f;
+                segmentEnd = state.Motion.DurationSeconds;
+                pingPongForward = true;
+                pendingAnimatorEntry = true;
+                pendingAnimatorNormalizedTime = Mathf.Clamp01(normalizedTime);
+                timeSeconds = pendingAnimatorNormalizedTime * state.Motion.DurationSeconds;
+                playing = false;
+                animatorRunning = shouldPlay;
+                animatorForward = speed * state.Speed >= 0f;
+                animatorRuntime.SetCurrentState(state);
+                animatorRuntime.CommitTransition(transition);
+                if (IsAnimatorEntryFailureMatch(state))
+                    ClearAnimatorEntryFailure();
+                playbackRevision++;
+                if (notifyStateChanged)
+                    StateChanged?.Invoke(state);
+                return true;
+            }
+
+            LottieAnimatorState previousState = animatorRuntime.CurrentState;
+            LottieAsset previousAsset = asset;
+            LottieAsset previousPreparedAsset = preparedAsset;
+            string previousActiveThemeId = activeThemeId;
+            LottieAsset previousBindingAsset = bindingAsset;
+            Vector4[] previousBindingNumericValues = bindingNumericValues;
+            bool[] previousBindingBooleanValues = bindingBooleanValues;
+            string[] previousBindingTextValues = bindingTextValues;
+            byte[] previousAssignedBindings = assignedBindings;
+            LottieLoopMode previousLoopMode = loopMode;
+            float previousTime = timeSeconds;
+            float previousSegmentStart = segmentStart;
+            float previousSegmentEnd = segmentEnd;
+            bool previousPlaying = playing;
+            bool previousAnimatorRunning = animatorRunning;
+            bool previousAnimatorForward = animatorForward;
+            bool previousPingPongForward = pingPongForward;
+            bool previousWarnedAboutFallback = warnedAboutFallback;
+            bool previousWarnedAboutMarkerReplayLimit = warnedAboutMarkerReplayLimit;
+            bool previousWarnedAboutManagedBindings = warnedAboutManagedBindings;
+            Material previousWarnedMaterialOverride = warnedMaterialOverride;
+            bool previousBackendReady = backend != null;
+
+            loopMode = state.LoopMode;
+            Exception preparationException = null;
+            try
+            {
+                SetPlaybackAsset(state.Motion, true);
+                if (backend != null)
+                    SeekNormalized(Mathf.Clamp01(normalizedTime));
+            }
+            catch (Exception exception)
+            {
+                preparationException = exception;
+            }
+            if (backend == null || preparationException != null)
+            {
+                bool shouldReport = RememberAnimatorEntryFailure(state);
+                Exception rollbackException = null;
+                bool rollbackSucceeded = !previousBackendReady;
+                try
+                {
+                    asset = previousAsset;
+                    preparedAsset = previousPreparedAsset;
+                    activeThemeId = previousActiveThemeId;
+                    bindingAsset = previousBindingAsset;
+                    bindingNumericValues = previousBindingNumericValues;
+                    bindingBooleanValues = previousBindingBooleanValues;
+                    bindingTextValues = previousBindingTextValues;
+                    assignedBindings = previousAssignedBindings;
+                    loopMode = previousLoopMode;
+                    warnedAboutFallback = previousWarnedAboutFallback;
+                    warnedAboutMarkerReplayLimit = previousWarnedAboutMarkerReplayLimit;
+                    warnedAboutManagedBindings = previousWarnedAboutManagedBindings;
+                    warnedMaterialOverride = previousWarnedMaterialOverride;
+
+                    if (previousBackendReady)
+                    {
+                        Prepare();
+                        rollbackSucceeded = backend != null;
+                    }
+                    else
+                    {
+                        ReleaseBackend();
+                        ReleasePreparedMaterial();
+                    }
+
+                    segmentStart = previousSegmentStart;
+                    segmentEnd = previousSegmentEnd;
+                    timeSeconds = previousTime;
+                    pingPongForward = previousPingPongForward;
+                    if (rollbackSucceeded && backend != null)
+                        backend.Evaluate(timeSeconds);
+                }
+                catch (Exception exception)
+                {
+                    rollbackException = exception;
+                    rollbackSucceeded = false;
+                    try
+                    {
+                        ReleaseBackend();
+                    }
+                    catch
+                    {
+                        backend = null;
+                    }
+                    try
+                    {
+                        ReleasePreparedMaterial();
+                    }
+                    catch
+                    {
+                        preparedMaterial = null;
+                        ownsPreparedMaterial = false;
+                    }
+                }
+
+                playing = rollbackSucceeded && backend != null && previousPlaying;
+                animatorRunning = rollbackSucceeded && previousAnimatorRunning;
+                animatorForward = previousAnimatorForward;
+                animatorRuntime.SetCurrentState(previousState);
+                playbackRevision++;
+
+                if (shouldReport)
+                {
+                    string preparationFailure = preparationException != null
+                        ? preparationException.Message
+                        : "no rendering backend accepted the motion";
+                    string recovery = rollbackSucceeded
+                        ? "The previous state remains active."
+                        : "The previous state could not be restored, so playback stopped.";
+                    string rollbackFailure = rollbackException != null
+                        ? $" Rollback failed: {rollbackException.Message}"
+                        : string.Empty;
+                    Debug.LogError(
+                        $"Lottie state '{state.Name}' could not enter motion " +
+                        $"'{state.Motion.name}': {preparationFailure}. {recovery}{rollbackFailure}",
+                        this);
+                }
+                return false;
+            }
+
+            animatorRuntime.SetCurrentState(state);
+            animatorForward = speed * state.Speed >= 0f;
+            if (shouldPlay)
+                Play();
+            else
+                Pause();
+
+            animatorRuntime.CommitTransition(transition);
+            if (IsAnimatorEntryFailureMatch(state))
+                ClearAnimatorEntryFailure();
+            ClearPendingAnimatorEntry();
+            playbackRevision++;
+            if (notifyStateChanged)
+                StateChanged?.Invoke(state);
+            return true;
         }
 
         private void Prepare()
@@ -619,10 +1364,19 @@ namespace BabyCheese.Lottie
             {
                 var native = new ThorVGBackend();
                 var nativeFailure = string.Empty;
-                if (native.Supports(asset, RenderPath.Native) && native.TryPrepare(this, asset, out nativeFailure))
+                try
                 {
-                    backend = native;
-                    return;
+                    if (native.Supports(asset, RenderPath.Native) &&
+                        native.TryPrepare(this, asset, out nativeFailure))
+                    {
+                        backend = native;
+                        return;
+                    }
+                }
+                catch
+                {
+                    native.Dispose();
+                    throw;
                 }
 
                 native.Dispose();
@@ -641,9 +1395,18 @@ namespace BabyCheese.Lottie
                 return;
             }
 
-            backend = managed;
-            backend.Prepare(this, asset);
-            ApplyBindingState();
+            try
+            {
+                backend = managed;
+                backend.Prepare(this, asset);
+                ApplyBindingState();
+            }
+            catch
+            {
+                backend = null;
+                managed.Dispose();
+                throw;
+            }
         }
 
         private bool TrySetNumericBinding(

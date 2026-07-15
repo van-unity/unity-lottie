@@ -48,6 +48,7 @@ namespace BabyCheese.Lottie.Editor
 
             if (targets.Length == 1 && target is LottieImporter importer)
             {
+                DrawEmbeddedStateMachines(importer);
                 DrawOptimization(importer);
                 DrawMissingFontSlots(importer, fontMapProperty);
             }
@@ -63,6 +64,48 @@ namespace BabyCheese.Lottie.Editor
             }
 
             ApplyRevertGUI();
+        }
+
+        private static void DrawEmbeddedStateMachines(LottieImporter importer)
+        {
+            LottieAsset main = AssetDatabase.LoadAssetAtPath<LottieAsset>(importer.assetPath);
+            if (main == null || main.EmbeddedControllers.Length == 0)
+                return;
+
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Embedded State Machines", EditorStyles.boldLabel);
+            ReadOnlySpan<LottieAnimatorController> controllers = main.EmbeddedControllers;
+            for (var index = 0; index < controllers.Length; index++)
+            {
+                LottieAnimatorController controller = controllers[index];
+                if (controller == null)
+                    continue;
+                using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+                {
+                    string initial = controller.IsManifestInitial ? "  •  Initial" : string.Empty;
+                    EditorGUILayout.LabelField(
+                        $"{controller.MachineName}{initial}",
+                        EditorStyles.boldLabel);
+                    EditorGUILayout.LabelField("ID", controller.MachineId);
+                    bool valid = controller.TryValidate(out string failure);
+                    EditorGUILayout.LabelField(
+                        "Status",
+                        valid
+                            ? controller.IsRunnable ? "Runnable" : "Valid • Runtime unavailable"
+                            : "Invalid");
+                    if (!valid)
+                        EditorGUILayout.HelpBox(failure, MessageType.Error);
+                    else if (!controller.IsRunnable)
+                        EditorGUILayout.HelpBox(controller.ExecutionDiagnostic, MessageType.Info);
+                    using (new EditorGUILayout.HorizontalScope())
+                    {
+                        if (GUILayout.Button("Open"))
+                            LottieAnimatorWindow.Open(controller);
+                        if (GUILayout.Button("Extract Editable Copy…"))
+                            LottieAnimatorWindow.ExtractEditableCopyWithDialog(controller);
+                    }
+                }
+            }
         }
 
         private static void ReimportTrackedUndoChanges()

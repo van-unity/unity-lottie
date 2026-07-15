@@ -1,6 +1,6 @@
 {
   "name": "com.babycheese.lottie",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "Baby Cheese Lottie",
   "description": "World-space Lottie import and playback for Unity 6 URP.",
   "unity": "6000.0",
@@ -17,6 +17,8 @@
   "keywords": [
     "lottie",
     "animation",
+    "animator",
+    "state-machine",
     "world-space",
     "urp"
   ],
@@ -29,4 +31,3 @@
     }
   ]
 }
-

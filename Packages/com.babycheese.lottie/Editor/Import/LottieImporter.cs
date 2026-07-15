@@ -636,6 +636,8 @@ namespace BabyCheese.Lottie.Editor
 
             var imported = new Dictionary<string, LottieAsset>(StringComparer.Ordinal);
             var importedInOrder = new List<LottieAsset>(container.Animations.Count);
+            var importedControllers =
+                new List<LottieAnimatorController>(container.StateMachines.Count);
             try
             {
                 bool evaluateOptimization = optimizationMode != LottieOptimizationMode.Off ||
@@ -908,6 +910,24 @@ namespace BabyCheese.Lottie.Editor
                     imported.Add(animation.Id, asset);
                     importedInOrder.Add(asset);
                 }
+
+                for (var machineIndex = 0;
+                     machineIndex < container.StateMachines.Count;
+                     machineIndex++)
+                {
+                    LottieContainerStateMachine machine =
+                        container.StateMachines[machineIndex];
+                    LottieAnimatorController importedController =
+                        DotLottieStateMachineImporter.Import(
+                            machine,
+                            string.Equals(
+                                machine.Id,
+                                container.InitialStateMachineId,
+                                StringComparison.Ordinal),
+                            imported,
+                            container.Themes);
+                    importedControllers.Add(importedController);
+                }
             }
             catch (Exception exception) when (
                 exception is FormatException ||
@@ -916,19 +936,31 @@ namespace BabyCheese.Lottie.Editor
                 exception is InvalidOperationException ||
                 exception is OverflowException)
             {
-                DestroyTransientAssets(importedInOrder);
+                DestroyTransientAssets(importedInOrder, importedControllers);
                 ImportInvalidLottie(context, exception.Message);
                 return;
             }
 
             if (!imported.TryGetValue(container.DefaultAnimationId, out var mainAsset))
             {
-                DestroyTransientAssets(importedInOrder);
+                DestroyTransientAssets(importedInOrder, importedControllers);
                 ImportInvalidLottie(
                     context,
                     $"Container default animation '{container.DefaultAnimationId}' was not imported.");
                 return;
             }
+
+
+            LottieAnimatorController initialController = null;
+            for (var index = 0; index < importedControllers.Count; index++)
+            {
+                if (importedControllers[index].IsManifestInitial)
+                {
+                    initialController = importedControllers[index];
+                    break;
+                }
+            }
+            mainAsset.SetEmbeddedControllers(importedControllers.ToArray(), initialController);
 
             for (var animationIndex = 0; animationIndex < container.Animations.Count; animationIndex++)
             {
@@ -942,16 +974,41 @@ namespace BabyCheese.Lottie.Editor
                         : $" {asset.ImportDiagnostic}"),
                     asset);
             }
+            for (var machineIndex = 0; machineIndex < importedControllers.Count; machineIndex++)
+            {
+                LottieAnimatorController importedController = importedControllers[machineIndex];
+                context.AddObjectToAsset(
+                    StateMachineSubassetIdentifier(importedController.MachineId),
+                    importedController);
+                Debug.Log(
+                    $"Lottie import '{context.assetPath}' state machine " +
+                    $"[{importedController.MachineId}]: imported read-only; " +
+                    importedController.ExecutionDiagnostic,
+                    importedController);
+            }
             context.SetMainObject(mainAsset);
         }
 
-        private static void DestroyTransientAssets(List<LottieAsset> assets)
+        private static void DestroyTransientAssets(
+            List<LottieAsset> assets,
+            List<LottieAnimatorController> controllers)
         {
+            for (var index = 0; index < controllers.Count; index++)
+            {
+                if (controllers[index] != null)
+                    UnityEngine.Object.DestroyImmediate(controllers[index]);
+            }
             for (var index = 0; index < assets.Count; index++)
             {
                 if (assets[index] != null)
                     UnityEngine.Object.DestroyImmediate(assets[index]);
             }
+        }
+
+        private static string StateMachineSubassetIdentifier(string machineId)
+        {
+            string hash = ComputeSha256(Encoding.UTF8.GetBytes(machineId ?? string.Empty));
+            return "state-machine-" + hash.Substring(0, 32);
         }
 
         internal string GetFontMapDependencyHash()

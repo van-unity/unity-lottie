@@ -4,6 +4,34 @@ All notable changes to Baby Cheese Lottie are documented here. The package is
 pre-1.0; entries describe delivered behavior and do not imply universal Lottie
 or After Effects parity.
 
+## [0.2.0] - 2026-07-15
+
+### Animator-style Lottie state machines
+
+- Added reusable `LottieAnimatorController` assets with named Lottie states,
+  a default Entry state, Any State transitions, normalized Exit Time, ordered
+  transition priority, and AND-combined conditions.
+- Added Float, Integer, and Bool parameters with stable name hashes, authored
+  defaults, and type-safe runtime setters/getters. One-shot Trigger parameters
+  expose set/reset APIs and are consumed only after a destination state
+  successfully starts.
+- Extended `LottieRenderer` with controller playback, direct state play,
+  current-state queries/events, state Speed and Loop Mode, parameter APIs, and
+  zero-allocation steady-state transition evaluation through its existing
+  single-backend playback owner. Destination preparation is transactional:
+  failed state entry retains triggers and restores the prior playable state,
+  with bounded retries instead of per-frame backend rebuilds or log flooding.
+- Added a dockable Animator-style graph editor with Entry/Any State nodes,
+  native pan/zoom/selection, Lottie asset drag-and-drop, ports and transitions,
+  parameter and selection sidebars, Undo/Redo, contextual state actions, and
+  Play Mode active-state highlighting.
+- Kept transitions honest and instantaneous: the current renderer owns one
+  render output, so the UI does not expose a blend duration that cannot be
+  composited correctly. Embedded dotLottie v2 state machines now import as
+  stable read-only controller subassets with lossless inspection and editable
+  extraction, but remain explicitly non-runnable until their v2 evaluator and
+  renderer integration are implemented.
+
 ## [0.1.0] - 2026-07-14
 
 ### Offline import optimization

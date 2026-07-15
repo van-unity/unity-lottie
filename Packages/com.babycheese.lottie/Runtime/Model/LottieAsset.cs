@@ -160,6 +160,9 @@ namespace BabyCheese.Lottie
         [SerializeField] private LottieTextPlan textPlan = LottieTextPlan.Empty();
         [SerializeField] private LottieOptimizationReport optimizationReport =
             LottieOptimizationReport.Original();
+        [SerializeField] private LottieAnimatorController[] embeddedControllers =
+            Array.Empty<LottieAnimatorController>();
+        [SerializeField] private LottieAnimatorController initialEmbeddedController;
 
         [NonSerialized] private LottieGeometryArena geometryArena;
         [NonSerialized] private int geometryArenaLeaseCount;
@@ -195,6 +198,9 @@ namespace BabyCheese.Lottie
         public LottieTextPlan TextPlan => textPlan;
         public LottieOptimizationReport Optimization =>
             optimizationReport ?? LottieOptimizationReport.Original();
+        public ReadOnlySpan<LottieAnimatorController> EmbeddedControllers =>
+            embeddedControllers ?? Array.Empty<LottieAnimatorController>();
+        public LottieAnimatorController InitialEmbeddedController => initialEmbeddedController;
 
         internal ReadOnlySpan<byte> BakedIr => bakedIr;
         internal ReadOnlySpan<byte> PropertyIr => propertyIr;
@@ -577,6 +583,14 @@ namespace BabyCheese.Lottie
         {
             return !float.IsNaN(value) && !float.IsInfinity(value) &&
                    value >= MinimumNativeRenderScale && value <= MaximumNativeRenderScale;
+        }
+
+        internal void SetEmbeddedControllers(
+            LottieAnimatorController[] controllers,
+            LottieAnimatorController initialController)
+        {
+            embeddedControllers = controllers ?? Array.Empty<LottieAnimatorController>();
+            initialEmbeddedController = initialController;
         }
 
         private static int CalculateRequestedNativeTextureDimension(

@@ -89,12 +89,44 @@ namespace BabyCheese.Lottie.Editor
         }
     }
 
+    internal readonly struct LottieContainerStateMachine
+    {
+        private readonly byte[] jsonUtf8;
+
+        internal string Id { get; }
+        internal string Name { get; }
+        internal string Path { get; }
+        internal byte[] JsonUtf8 => CloneBytes(jsonUtf8);
+
+        internal LottieContainerStateMachine(
+            string id,
+            string name,
+            string path,
+            byte[] jsonUtf8)
+        {
+            Id = id;
+            Name = name;
+            Path = path;
+            this.jsonUtf8 = CloneBytes(jsonUtf8);
+        }
+
+        private static byte[] CloneBytes(byte[] source)
+        {
+            if (source == null || source.Length == 0)
+                return Array.Empty<byte>();
+            var copy = new byte[source.Length];
+            Buffer.BlockCopy(source, 0, copy, 0, source.Length);
+            return copy;
+        }
+    }
+
     internal sealed class LottieContainerContent
     {
         private readonly LottieContainerAnimation[] animations;
         private readonly LottieContainerResource[] images;
         private readonly LottieContainerResource[] themes;
         private readonly LottieContainerResource[] fonts;
+        private readonly LottieContainerStateMachine[] stateMachines;
         private readonly int packagedResourceCount;
 
         internal string DefaultAnimationId { get; }
@@ -102,6 +134,8 @@ namespace BabyCheese.Lottie.Editor
         internal IReadOnlyList<LottieContainerResource> Images => images;
         internal IReadOnlyList<LottieContainerResource> Themes => themes;
         internal IReadOnlyList<LottieContainerResource> Fonts => fonts;
+        internal IReadOnlyList<LottieContainerStateMachine> StateMachines => stateMachines;
+        internal string InitialStateMachineId { get; }
         internal int PackagedResourceCount => packagedResourceCount;
 
         internal LottieContainerContent(
@@ -113,6 +147,8 @@ namespace BabyCheese.Lottie.Editor
                 Array.Empty<LottieContainerResource>(),
                 Array.Empty<LottieContainerResource>(),
                 Array.Empty<LottieContainerResource>(),
+                Array.Empty<LottieContainerStateMachine>(),
+                null,
                 0)
         {
         }
@@ -129,6 +165,8 @@ namespace BabyCheese.Lottie.Editor
                 images,
                 themes,
                 fonts,
+                Array.Empty<LottieContainerStateMachine>(),
+                null,
                 checked(images.Length + themes.Length + fonts.Length))
         {
         }
@@ -139,6 +177,8 @@ namespace BabyCheese.Lottie.Editor
             LottieContainerResource[] images,
             LottieContainerResource[] themes,
             LottieContainerResource[] fonts,
+            LottieContainerStateMachine[] stateMachines,
+            string initialStateMachineId,
             int packagedResourceCount)
         {
             DefaultAnimationId = defaultAnimationId;
@@ -146,6 +186,8 @@ namespace BabyCheese.Lottie.Editor
             this.images = images;
             this.themes = themes;
             this.fonts = fonts;
+            this.stateMachines = stateMachines;
+            InitialStateMachineId = initialStateMachineId;
             this.packagedResourceCount = Math.Max(0, packagedResourceCount);
         }
     }
@@ -350,6 +392,8 @@ namespace BabyCheese.Lottie.Editor
             Func<float, string, bool> cancellation)
         {
             var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
+            var originalPathByCaseInsensitivePath =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             long decodedBytes = 0L;
             var entryIndex = 0;
             foreach (ZipArchiveEntry entry in archive.Entries)
@@ -375,6 +419,14 @@ namespace BabyCheese.Lottie.Editor
                         $"dotLottie ZIP entries '{previousEntry.FullName}' and '{entry.FullName}' " +
                         $"have duplicate canonical path '{canonicalPath}'.");
                 }
+                if (originalPathByCaseInsensitivePath.TryGetValue(
+                        canonicalPath,
+                        out string caseAmbiguousPath))
+                {
+                    throw new FormatException(
+                        $"dotLottie ZIP entries '{caseAmbiguousPath}' and '{entry.FullName}' " +
+                        "are case-ambiguous archive paths.");
+                }
 
                 if (!IsDirectoryEntry(entry))
                 {
@@ -388,6 +440,7 @@ namespace BabyCheese.Lottie.Editor
                 }
 
                 entries.Add(canonicalPath, entry);
+                originalPathByCaseInsensitivePath.Add(canonicalPath, entry.FullName);
                 entryIndex++;
             }
 
@@ -522,6 +575,13 @@ namespace BabyCheese.Lottie.Editor
                     $"dotLottie manifest default animation '{defaultAnimationId}' is not declared in 'animations'.");
             }
 
+            LottieContainerStateMachine[] stateMachines = ReadStateMachines(
+                manifest,
+                version,
+                entries,
+                cancellation,
+                out string initialStateMachineId);
+
             LottieContainerResource[] images = ReadResources(
                 entries,
                 imageDirectory,
@@ -577,7 +637,150 @@ namespace BabyCheese.Lottie.Editor
                 images,
                 themes,
                 fonts,
+                stateMachines,
+                initialStateMachineId,
                 packagedResourceCount);
+        }
+
+        private static LottieContainerStateMachine[] ReadStateMachines(
+            JObject manifest,
+            string version,
+            Dictionary<string, ZipArchiveEntry> entries,
+            Func<float, string, bool> cancellation,
+            out string initialStateMachineId)
+        {
+            initialStateMachineId = null;
+            if (version != "2")
+                return Array.Empty<LottieContainerStateMachine>();
+
+            JToken descriptorsToken = manifest["stateMachines"];
+            JArray descriptors;
+            if (descriptorsToken == null || descriptorsToken.Type == JTokenType.Null)
+            {
+                descriptors = new JArray();
+            }
+            else
+            {
+                descriptors = descriptorsToken as JArray ?? throw new FormatException(
+                    "dotLottie v2 manifest property 'stateMachines' must be an array.");
+            }
+
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            var declaredPaths = new HashSet<string>(StringComparer.Ordinal);
+            var result = new LottieContainerStateMachine[descriptors.Count];
+            for (var index = 0; index < descriptors.Count; index++)
+            {
+                ThrowIfCancelled(
+                    cancellation,
+                    ProgressBetween(0.58f, 0.6f, index, Math.Max(1, descriptors.Count)),
+                    "Reading dotLottie v2 state-machine declarations");
+                JObject descriptor = descriptors[index] as JObject ?? throw new FormatException(
+                    $"dotLottie manifest state machine at index {index} must be an object.");
+                RejectUnknownProperties(
+                    descriptor,
+                    new[] { "id", "name" },
+                    $"dotLottie manifest state machine at index {index}");
+
+                JToken idToken = descriptor["id"];
+                if (idToken == null || idToken.Type != JTokenType.String)
+                {
+                    throw new FormatException(
+                        $"dotLottie manifest state machine at index {index} requires a string 'id'.");
+                }
+                string id = idToken.Value<string>();
+                if (!IsSafeAnimationId(id))
+                {
+                    throw new FormatException(
+                        $"dotLottie manifest state-machine id '{id}' is not a safe filename identifier.");
+                }
+                if (!ids.Add(id))
+                {
+                    throw new FormatException(
+                        $"dotLottie manifest contains duplicate state-machine id '{id}'.");
+                }
+
+                string displayName = null;
+                JToken nameToken = descriptor["name"];
+                if (nameToken != null && nameToken.Type != JTokenType.Null)
+                {
+                    if (nameToken.Type != JTokenType.String)
+                    {
+                        throw new FormatException(
+                            $"dotLottie manifest state machine '{id}' property 'name' must be a string.");
+                    }
+                    displayName = nameToken.Value<string>();
+                    if (!IsSafeDisplayName(displayName))
+                    {
+                        throw new FormatException(
+                            $"dotLottie manifest state machine '{id}' has an invalid display name.");
+                    }
+                    if (!names.Add(displayName))
+                    {
+                        throw new FormatException(
+                            $"dotLottie manifest contains duplicate state-machine name '{displayName}'.");
+                    }
+                }
+
+                string path = "s/" + id + ".json";
+                declaredPaths.Add(path);
+                if (!entries.TryGetValue(path, out ZipArchiveEntry stateMachineEntry) ||
+                    IsDirectoryEntry(stateMachineEntry))
+                {
+                    throw new FormatException(
+                        $"dotLottie state machine '{id}' is missing required ZIP entry '{path}'.");
+                }
+                byte[] jsonUtf8 = ReadEntry(
+                    stateMachineEntry,
+                    cancellation,
+                    ProgressBetween(0.58f, 0.6f, index, Math.Max(1, descriptors.Count)),
+                    ProgressBetween(0.58f, 0.6f, index + 1, Math.Max(1, descriptors.Count)),
+                    $"Reading dotLottie state machine '{id}'");
+                ValidateStrictUtf8(jsonUtf8, $"dotLottie state machine '{id}' entry '{path}'");
+                result[index] = new LottieContainerStateMachine(
+                    id,
+                    displayName,
+                    path,
+                    jsonUtf8);
+            }
+
+            foreach (KeyValuePair<string, ZipArchiveEntry> entry in entries)
+            {
+                if (!IsDirectoryEntry(entry.Value) &&
+                    entry.Key.StartsWith("s/", StringComparison.Ordinal) &&
+                    !declaredPaths.Contains(entry.Key))
+                {
+                    throw new FormatException(
+                        $"dotLottie ZIP contains undeclared state-machine entry '{entry.Key}'.");
+                }
+            }
+
+            JToken initialToken = manifest["initial"];
+            if (initialToken != null && initialToken.Type != JTokenType.Null)
+            {
+                JObject initial = initialToken as JObject ?? throw new FormatException(
+                    "dotLottie v2 manifest property 'initial' must be an object.");
+                JToken stateMachineToken = initial["stateMachine"];
+                if (stateMachineToken != null && stateMachineToken.Type != JTokenType.Null)
+                {
+                    if (stateMachineToken.Type != JTokenType.String ||
+                        string.IsNullOrWhiteSpace(stateMachineToken.Value<string>()))
+                    {
+                        throw new FormatException(
+                            "dotLottie manifest property 'initial.stateMachine' must be a non-empty string.");
+                    }
+                    initialStateMachineId = stateMachineToken.Value<string>();
+                    if (!ids.Contains(initialStateMachineId))
+                    {
+                        throw new FormatException(
+                            $"dotLottie manifest initial state machine '{initialStateMachineId}' " +
+                            "is not declared in 'stateMachines'.");
+                    }
+                }
+            }
+
+            ThrowIfCancelled(cancellation, 0.6f, "Prepared dotLottie v2 state machines");
+            return result;
         }
 
         private static string ReadManifestVersion(JObject manifest)
@@ -1309,6 +1512,39 @@ namespace BabyCheese.Lottie.Editor
             }
         }
 
+        private static void ValidateStrictUtf8(byte[] jsonUtf8, string context)
+        {
+            try
+            {
+                StrictUtf8.GetString(jsonUtf8);
+            }
+            catch (DecoderFallbackException exception)
+            {
+                throw new FormatException($"{context} is not valid UTF-8.", exception);
+            }
+        }
+
+        private static void RejectUnknownProperties(
+            JObject item,
+            string[] allowed,
+            string context)
+        {
+            foreach (JProperty property in item.Properties())
+            {
+                var accepted = false;
+                for (var index = 0; index < allowed.Length; index++)
+                {
+                    if (string.Equals(property.Name, allowed[index], StringComparison.Ordinal))
+                    {
+                        accepted = true;
+                        break;
+                    }
+                }
+                if (!accepted)
+                    throw new FormatException($"{context} has unknown property '{property.Name}'.");
+            }
+        }
+
         private static void RequireString(JObject root, string propertyName, string context)
         {
             JToken token = root[propertyName];
@@ -1382,6 +1618,18 @@ namespace BabyCheese.Lottie.Editor
                     return false;
             }
 
+            return true;
+        }
+
+        private static bool IsSafeDisplayName(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Length > 256)
+                return false;
+            for (var index = 0; index < value.Length; index++)
+            {
+                if (char.IsControl(value[index]))
+                    return false;
+            }
             return true;
         }
 
