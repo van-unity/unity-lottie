@@ -736,42 +736,40 @@ The `World-Space Playback` sample can be imported through Package Manager.
   Colliders, or resize the Collider when the asset changes.
 - iOS and WebGL use `__Internal`; a missing/stripped archive or entry point is a
   player link failure and cannot be recovered by managed runtime fallback.
-- iOS signed-device runtime, Windows/Linux players, CoreCLR players,
-  macOS IL2CPP, and a broad reference-image/device performance matrix remain
+- Fresh Android High runtime/API evidence remains unavailable while the audit
+  device is securely locked. A signed iOS-device run, Windows/Linux players,
+  CoreCLR players, macOS IL2CPP, live macOS UI Profiler/Frame Debugger
+  inspection, and a broad reference-image/device performance matrix remain
   additional release-validation work.
 
 ## Verification status
 
-The completed pre-0.3 Unity `6000.3.10f1` baseline executed 371 EditMode tests
-(356 passed, 15 intentionally skipped, 0 failed) and passed all 64 macOS Metal
-PlayMode tests with no failures or inconclusive results. Focused Animator
-fixtures passed 12/12 EditMode and 8/8 PlayMode checks; focused dotLottie v2
-Task 1 import/model fixtures passed 21/21 EditMode checks, and focused Task 2
-runtime fixtures passed 22/22 EditMode and 18/18 Metal PlayMode checks. Coverage
-includes the serialized controller graph and runtime state-machine behavior,
-clean golden import,
-native and forced-managed two-loop visible playback, zero steady-state managed
-allocation, 25 managed instances, geometry/color bindings, native lifecycle,
-straight-alpha, dimensions/transparency, masks/effects/themes at reduced native
-scale, lit/Forward+/MSAA, merge modes, and semantic parity snapshots.
+Package `0.4.0` verification used Unity `6000.3.10f1`. The accepted Task 8
+correction ran 404 EditMode tests (389 passed, 15 intentional skips) and 105/105
+Metal PlayMode tests; the focused UGUI PlayMode suite passed 16/16. Two clean,
+external new-user UGUI sample projects also passed: the fallback configuration
+uses `StandaloneInputModule`, and the Input System-only configuration uses
+`InputSystemUIInputModule`. Those checks cover the assigned asset, CanvasScaler,
+GraphicRaycaster, EventSystem, CanvasRenderer-backed graphics, nested
+Mask/RectMask, CanvasGroup alpha, resize, controls, aspect toggle, and multiple
+instances.
 
-All four native scripts rebuilt their final artifacts from clean pins. Fresh
-Unity players built with zero BuildReport errors/warnings for macOS Mono,
-Android ARM64 IL2CPP, WebGL, and iOS DeviceSDK. The macOS GUI/Metal and WebGL
-browser players completed the native two-loop/dynamic-text smoke. Android's APK
-passed 16 KiB zip alignment and exact packaged-library identity. On the OnePlus
-BE2013, all four exact frame streams, the exhaustive arm64 blend probe, and the
-four-canvas concurrency stress passed; benchmark results are in
-`RUN_REPORT.md`. The iOS export completed a signing-disabled device link
-with the exact isolated archive, zero duplicate/package warnings, and no static
-archive embedded in the app; no signing identity/device was available.
+Android ARM64 IL2CPP/High and WebGL IL2CPP/High builds root and execute the
+public `LottieGraphic` API. The accepted Task 8 Android device log records
+public-API completion on the OnePlus BE2013; its WebGL browser log records the
+same completion. The independent Task 9 audit also recorded a fresh WebGL
+browser completion, a signing-disabled iOS DeviceSDK link, and public-API
+completion in an arm64 iOS Simulator build. These are platform-specific build
+and runtime checks, not a production-readiness certification.
 
-The 0.3 automated interaction, security, background, Animator, and AOT matrix
-is recorded in `RUN_REPORT.md`. Android and WebGL high-stripping builds root the
-public APIs but do not execute them; no 0.3 Android-device or WebGL-browser
-interaction run was performed. The remaining manual UX and same-JSON
-official-player comparisons are also listed there, so no final Task 3 release
-certification is inferred from the green automated/build results.
+All current and historical suite totals, raw logs, hashes, device/browser
+context, performance measurements, unavailable-platform observations, and
+remaining manual UX/same-JSON official-player comparisons are preserved in
+[RUN_REPORT.md](RUN_REPORT.md). In particular, Task 9 could not obtain fresh
+Android High runtime/API evidence because the audit device remained securely
+locked, and it could not perform live macOS UI Profiler/Frame Debugger
+inspection. Those limitations do not erase the accepted Task 8 Android/WebGL
+runtime evidence and remain release-validation work.
 
 See [RUN_REPORT.md](RUN_REPORT.md) for exact evidence and hardware boundaries,
 and [CHANGELOG.md](CHANGELOG.md) for the delivered feature list.
