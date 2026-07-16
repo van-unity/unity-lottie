@@ -16,23 +16,11 @@ namespace BabyCheese.Lottie
         private const float VisibleOpacityEpsilon = 1e-5f;
         private const float PositionComparisonEpsilon = 1e-5f;
 
-        private static readonly int FramePropertyId = Shader.PropertyToID("_LottieFrame");
-        private static readonly int FrameSelectionPropertyId =
-            Shader.PropertyToID("_LottieUseFrameSelection");
-        private static readonly int UseTexturePropertyId = Shader.PropertyToID("_UseTexture");
-        private static readonly int[] LayerRow0PropertyIds = CreateLayerPropertyIds("_LottieLayerRow0_");
-        private static readonly int[] LayerRow1PropertyIds = CreateLayerPropertyIds("_LottieLayerRow1_");
-        private static readonly int[] LayerStylePropertyIds = CreateLayerPropertyIds("_LottieLayerStyle_");
-
-        private readonly MaterialPropertyBlock materialProperties = new MaterialPropertyBlock();
-        private MeshFilter meshFilter;
-        private MeshRenderer meshRenderer;
+        private ILottieRenderSurface surface;
         private LottieAsset asset;
         private LottieGeometryArena geometryArena;
         private Mesh sharedFrameMesh;
         private LottieRuntimeMorphMesh runtimeMorphMesh;
-        private Material sourceMaterial;
-        private Material gradientMaterial;
         private NativeArray<float4> evaluatedProperties;
         private NativeArray<float4> hitTestProperties;
         private NativeArray<float4> propertyOverrides;
@@ -43,6 +31,7 @@ namespace BabyCheese.Lottie
         private int displayedFrame = -1;
         private bool hasRenderDrivenLayers;
         private bool runtimeMorphFailureLogged;
+        private bool displayingRuntimeMorph;
 
         public bool Supports(LottieAsset candidate, RenderPath path)
         {
@@ -57,8 +46,7 @@ namespace BabyCheese.Lottie
                 throw new InvalidOperationException("The asset has no renderable managed baked IR.");
 
             asset = candidate;
-            meshFilter = renderer.MeshFilter;
-            meshRenderer = renderer.MeshRenderer;
+            surface = renderer.RenderSurface;
             try
             {
                 geometryArena = asset.AcquireGeometryArena(renderer.ActiveThemeId);
@@ -112,18 +100,13 @@ namespace BabyCheese.Lottie
                 sharedFrameMesh = geometryArena.GetOrCreateSharedFrameMesh(
                     $"{candidate.name} (Shared Managed IR)",
                     renderDrivenEligibility);
-                meshFilter.sharedMesh = sharedFrameMesh;
-                sourceMaterial = meshRenderer.sharedMaterial;
-                gradientMaterial = geometryArena.GetOrCreateGradientMaterial(
-                    sourceMaterial,
+                surface.PrepareManaged(
+                    geometryArena,
+                    sharedFrameMesh,
                     $"{candidate.name} Managed Gradient");
-                meshRenderer.sharedMaterial = gradientMaterial;
-
-                meshRenderer.GetPropertyBlock(materialProperties);
-                materialProperties.SetFloat(UseTexturePropertyId, 0f);
-                materialProperties.SetFloat(FrameSelectionPropertyId, 1f);
                 InitializeLayerProperties();
                 displayedFrame = -1;
+                displayingRuntimeMorph = false;
                 Evaluate(0f);
             }
             catch
@@ -136,7 +119,7 @@ namespace BabyCheese.Lottie
         public void Evaluate(float timeSeconds)
         {
             if (asset == null || geometryArena == null || !geometryArena.IsCreated ||
-                sharedFrameMesh == null || meshRenderer == null)
+                sharedFrameMesh == null || surface == null)
             {
                 return;
             }
@@ -149,12 +132,10 @@ namespace BabyCheese.Lottie
                     evaluatedProperties);
                 if (runtimeSucceeded)
                 {
-                    if (meshFilter.sharedMesh != runtimeMorphMesh.Mesh)
+                    if (!displayingRuntimeMorph)
                     {
-                        meshFilter.sharedMesh = runtimeMorphMesh.Mesh;
-                        materialProperties.SetFloat(FramePropertyId, 0f);
-                        materialProperties.SetFloat(FrameSelectionPropertyId, 0f);
-                        meshRenderer.SetPropertyBlock(materialProperties);
+                        surface.PresentManaged(runtimeMorphMesh.Mesh, 0, false);
+                        displayingRuntimeMorph = true;
                     }
                     displayedFrame = -1;
                     return;
@@ -167,10 +148,10 @@ namespace BabyCheese.Lottie
                         asset);
                     runtimeMorphFailureLogged = true;
                 }
-                if (meshFilter.sharedMesh != sharedFrameMesh)
+                if (displayingRuntimeMorph)
                 {
-                    meshFilter.sharedMesh = sharedFrameMesh;
-                    materialProperties.SetFloat(FrameSelectionPropertyId, 1f);
+                    surface.PresentManaged(sharedFrameMesh, 0, true);
+                    displayingRuntimeMorph = false;
                     displayedFrame = -1;
                 }
             }
@@ -184,8 +165,7 @@ namespace BabyCheese.Lottie
             if (frameIndex == displayedFrame && !hasRenderDrivenLayers)
                 return;
 
-            materialProperties.SetFloat(FramePropertyId, frameIndex);
-            meshRenderer.SetPropertyBlock(materialProperties);
+            surface.PresentManaged(sharedFrameMesh, frameIndex, true);
             displayedFrame = frameIndex;
         }
 
@@ -346,8 +326,7 @@ namespace BabyCheese.Lottie
                 return false;
             }
 
-            if (runtimeMorphMesh != null && meshFilter != null &&
-                meshFilter.sharedMesh == runtimeMorphMesh.Mesh)
+            if (runtimeMorphMesh != null && displayingRuntimeMorph)
             {
                 if (runtimeMorphMesh.LayerOwner != owner)
                 {
@@ -398,26 +377,12 @@ namespace BabyCheese.Lottie
 
         public void Render(CommandBuffer commandBuffer)
         {
-            // MeshRenderer submits the shared immutable frame mesh through URP.
+            // The attached surface submits the evaluated managed presentation.
         }
 
         public void Dispose()
         {
-            if (meshFilter != null &&
-                (meshFilter.sharedMesh == sharedFrameMesh ||
-                 runtimeMorphMesh != null && meshFilter.sharedMesh == runtimeMorphMesh.Mesh))
-            {
-                meshFilter.sharedMesh = null;
-            }
-            if (meshRenderer != null && meshRenderer.sharedMaterial == gradientMaterial)
-                meshRenderer.sharedMaterial = sourceMaterial;
-            if (meshRenderer != null)
-            {
-                materialProperties.SetFloat(FramePropertyId, 0f);
-                materialProperties.SetFloat(FrameSelectionPropertyId, 0f);
-                InitializeLayerProperties();
-                meshRenderer.SetPropertyBlock(materialProperties);
-            }
+            surface?.ClearOutput();
             if (propertyOverrideFlags.IsCreated)
                 propertyOverrideFlags.Dispose();
             propertyOverrideFlags = default;
@@ -440,12 +405,10 @@ namespace BabyCheese.Lottie
             layerGeometryOwnership = Array.Empty<byte>();
             hasRenderDrivenLayers = false;
             runtimeMorphFailureLogged = false;
+            displayingRuntimeMorph = false;
             sharedFrameMesh = null;
-            gradientMaterial = null;
-            sourceMaterial = null;
             geometryArena = null;
-            meshRenderer = null;
-            meshFilter = null;
+            surface = null;
             asset = null;
             displayedFrame = -1;
         }
@@ -1420,14 +1383,10 @@ namespace BabyCheese.Lottie
                           (plan.ColorProperty >= 0 ? style.w / plan.BaseColorAlpha : 1f);
 
                 int owner = plan.SourceArrayIndex;
-                materialProperties.SetVector(
-                    LayerRow0PropertyIds[owner],
-                    new Vector4(unityDelta.c0.x, unityDelta.c1.x, unityDelta.c2.x, mode));
-                materialProperties.SetVector(
-                    LayerRow1PropertyIds[owner],
-                    new Vector4(unityDelta.c0.y, unityDelta.c1.y, unityDelta.c2.y, 0f));
-                materialProperties.SetVector(
-                    LayerStylePropertyIds[owner],
+                surface.SetManagedLayer(
+                    owner,
+                    new Vector4(unityDelta.c0.x, unityDelta.c1.x, unityDelta.c2.x, mode),
+                    new Vector4(unityDelta.c0.y, unityDelta.c1.y, unityDelta.c2.y, 0f),
                     new Vector4(style.x, style.y, style.z, style.w));
             }
         }
@@ -1571,14 +1530,10 @@ namespace BabyCheese.Lottie
         {
             for (var index = 0; index < MaximumRenderDrivenLayers; index++)
             {
-                materialProperties.SetVector(
-                    LayerRow0PropertyIds[index],
-                    new Vector4(1f, 0f, 0f, 0f));
-                materialProperties.SetVector(
-                    LayerRow1PropertyIds[index],
-                    new Vector4(0f, 1f, 0f, 0f));
-                materialProperties.SetVector(
-                    LayerStylePropertyIds[index],
+                surface.SetManagedLayer(
+                    index,
+                    new Vector4(1f, 0f, 0f, 0f),
+                    new Vector4(0f, 1f, 0f, 0f),
                     Vector4.one);
             }
         }
@@ -1595,14 +1550,6 @@ namespace BabyCheese.Lottie
                 LottiePropertyValueType.Float4 => bindingType == LottieBindingValueKind.Vector4,
                 _ => false
             };
-        }
-
-        private static int[] CreateLayerPropertyIds(string prefix)
-        {
-            var result = new int[MaximumRenderDrivenLayers];
-            for (var index = 0; index < result.Length; index++)
-                result[index] = Shader.PropertyToID(prefix + index);
-            return result;
         }
 
         private static class LayerSemantic

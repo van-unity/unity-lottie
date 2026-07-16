@@ -13,12 +13,9 @@ namespace BabyCheese.Lottie
 {
     internal sealed unsafe class ThorVGBackend : ILottieRenderBackend
     {
-        private const float PixelsPerUnit = 100f;
         private const int DefaultEngineOption = 1;
         private const int Abgr8888Straight = 2;
 
-        private static readonly int MainTextureId = Shader.PropertyToID("_MainTex");
-        private static readonly int UseTextureId = Shader.PropertyToID("_UseTexture");
         private static readonly ProfilerMarker EvaluateMarker =
             new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.ThorVG.Evaluate");
         private static readonly ProfilerMarker TargetMarker =
@@ -36,17 +33,14 @@ namespace BabyCheese.Lottie
         private static readonly ProfilerMarker UploadMarker =
             new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.ThorVG.TextureApply");
 
-        private readonly MaterialPropertyBlock materialProperties = new MaterialPropertyBlock();
         private readonly Dictionary<string, uint> layerIds =
             new Dictionary<string, uint>(StringComparer.Ordinal);
         private readonly Dictionary<uint, string> layerNamesById =
             new Dictionary<uint, string>();
         private readonly HashSet<uint> ambiguousLayerIds = new HashSet<uint>();
 
-        private MeshFilter meshFilter;
-        private MeshRenderer meshRenderer;
+        private ILottieRenderSurface surface;
         private Texture2D texture;
-        private Mesh quad;
         private NativeArray<int> evaluationResults;
         private JobHandle pendingEvaluation;
         private IntPtr canvas;
@@ -261,6 +255,7 @@ namespace BabyCheese.Lottie
 
             Dispose();
             preparedAsset = candidate;
+            surface = renderer.RenderSurface;
             LottieTextPlan textPlan = candidate.GetTextPlan(renderer.ActiveThemeId);
             if ((candidate.NativeFeatures & LottieFeature.Text) != LottieFeature.None &&
                 (textPlan == null || textPlan.NativePreparationUnavailable))
@@ -270,17 +265,6 @@ namespace BabyCheese.Lottie
                     "imported. Reimport it in an editor where the BabyCheese native text ABI " +
                     "is packaged; until then only the managed mesh-able subset can render");
             }
-            meshFilter = renderer.MeshFilter;
-            meshRenderer = renderer.MeshRenderer;
-            var renderMaterial = meshRenderer.sharedMaterial;
-            if (renderMaterial == null ||
-                !renderMaterial.HasProperty(MainTextureId) ||
-                !renderMaterial.HasProperty(UseTextureId))
-            {
-                throw new InvalidOperationException(
-                    "the assigned material does not expose the _MainTex and _UseTexture properties required by the native texture path");
-            }
-
             // ThorVG's internal workers regressed this workload on Android. Independent
             // canvases are scheduled through Unity's existing worker pool instead.
             Require(ThorVGNative.EngineInit(0), "engine initialization");
@@ -381,13 +365,7 @@ namespace BabyCheese.Lottie
             if (totalFrames <= 0f || durationSeconds <= 0f)
                 throw new InvalidOperationException("ThorVG loaded the source but reported no animation frames.");
 
-            quad = CreateQuad(candidate);
-            meshFilter.sharedMesh = quad;
-
-            meshRenderer.GetPropertyBlock(materialProperties);
-            materialProperties.SetTexture(MainTextureId, texture);
-            materialProperties.SetFloat(UseTextureId, 1f);
-            meshRenderer.SetPropertyBlock(materialProperties);
+            surface.PrepareNative(candidate, texture);
 
             displayedFrame = -1f;
             hasRenderedFrame = false;
@@ -583,7 +561,7 @@ namespace BabyCheese.Lottie
 
         public void Render(CommandBuffer commandBuffer)
         {
-            // MeshRenderer submits the textured quad through URP.
+            // The attached surface submits the completed native texture.
         }
 
         public void Dispose()
@@ -595,15 +573,7 @@ namespace BabyCheese.Lottie
                 pendingEvaluation.Complete();
                 evaluationPending = false;
             }
-            if (meshRenderer != null)
-            {
-                meshRenderer.GetPropertyBlock(materialProperties);
-                materialProperties.SetTexture(MainTextureId, Texture2D.whiteTexture);
-                materialProperties.SetFloat(UseTextureId, 0f);
-                meshRenderer.SetPropertyBlock(materialProperties);
-            }
-            if (meshFilter != null && meshFilter.sharedMesh == quad)
-                meshFilter.sharedMesh = null;
+            surface?.ClearOutput();
 
             if (canvas != IntPtr.Zero)
             {
@@ -640,12 +610,9 @@ namespace BabyCheese.Lottie
             if (evaluationResults.IsCreated)
                 evaluationResults.Dispose();
 
-            DestroyUnityObject(quad);
             DestroyUnityObject(texture);
-            quad = null;
             texture = null;
-            meshFilter = null;
-            meshRenderer = null;
+            surface = null;
             totalFrames = 0f;
             durationSeconds = 0f;
             displayedFrame = -1f;
@@ -742,41 +709,6 @@ namespace BabyCheese.Lottie
                 "software target setup");
             textureDataPointer = currentPointer;
             return true;
-        }
-
-        private static Mesh CreateQuad(LottieAsset asset)
-        {
-            var halfWidth = asset.Width / (PixelsPerUnit * 2f);
-            var halfHeight = asset.Height / (PixelsPerUnit * 2f);
-            var mesh = new Mesh
-            {
-                name = $"{asset.name} (ThorVG Quad)",
-                hideFlags = HideFlags.DontSave,
-                vertices = new[]
-                {
-                    new Vector3(-halfWidth, -halfHeight),
-                    new Vector3(halfWidth, -halfHeight),
-                    new Vector3(halfWidth, halfHeight),
-                    new Vector3(-halfWidth, halfHeight)
-                },
-                uv = new[]
-                {
-                    new Vector2(0f, 1f),
-                    new Vector2(1f, 1f),
-                    new Vector2(1f, 0f),
-                    new Vector2(0f, 0f)
-                },
-                colors32 = new[]
-                {
-                    new Color32(255, 255, 255, 255),
-                    new Color32(255, 255, 255, 255),
-                    new Color32(255, 255, 255, 255),
-                    new Color32(255, 255, 255, 255)
-                },
-                triangles = new[] { 0, 2, 1, 0, 3, 2 }
-            };
-            mesh.RecalculateBounds();
-            return mesh;
         }
 
         private static bool ContainsInclusive(ThorVGPoint* bounds, Vector2 point)

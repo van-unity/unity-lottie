@@ -12,7 +12,6 @@ namespace BabyCheese.Lottie
 
         private readonly LottieRenderer renderer;
         private ILottieRenderBackend backend;
-        private Material warnedMaterialOverride;
         private float timeSeconds;
         private float segmentStart;
         private float segmentEnd;
@@ -267,7 +266,7 @@ namespace BabyCheese.Lottie
                 if (backgroundColor == value)
                     return;
                 backgroundColor = value;
-                renderer.UpdateBackgroundVisual(asset, EffectiveBackgroundColor);
+                renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
             }
         }
         public Color EffectiveBackgroundColor => hasStateBackgroundColor
@@ -321,7 +320,6 @@ namespace BabyCheese.Lottie
                     return;
                 materialOverride = value;
                 ClearAnimatorEntryFailure();
-                warnedMaterialOverride = null;
                 playbackRevision++;
                 if (isActiveAndEnabled)
                     ReprepareVariantPreservingPlayback();
@@ -646,15 +644,12 @@ namespace BabyCheese.Lottie
 
         internal void OnAwake()
         {
-            renderer.CacheComponents();
             RestoreEmbeddedStateMachineSelection();
         }
 
         internal void OnEnable()
         {
-            renderer.CacheComponents();
             RestoreEmbeddedStateMachineSelection();
-            renderer.ApplyRendererSettings();
             if (Application.isPlaying && ActiveController != null)
             {
                 bool shouldPlay = animatorRuntime != null &&
@@ -670,7 +665,7 @@ namespace BabyCheese.Lottie
                 if (Application.isPlaying && playOnEnable)
                     Play();
             }
-            renderer.UpdateBackgroundVisual(asset, EffectiveBackgroundColor);
+            renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
         }
 
         internal void OnDisable()
@@ -768,7 +763,6 @@ namespace BabyCheese.Lottie
 
         internal void OnValidate()
         {
-            renderer.CacheComponents();
             if (!Application.isPlaying && embeddedControllerSourceAsset != null &&
                 embeddedControllerSourceAsset != asset)
             {
@@ -777,7 +771,6 @@ namespace BabyCheese.Lottie
                 embeddedStateMachineId = string.Empty;
             }
             RestoreEmbeddedStateMachineSelection();
-            renderer.ApplyRendererSettings();
             if (!Application.isPlaying)
             {
                 if (isActiveAndEnabled)
@@ -1562,7 +1555,7 @@ namespace BabyCheese.Lottie
             animatorRunning = true;
             hasStateBackgroundColor = target.HasBackgroundColor;
             stateBackgroundColor = target.BackgroundColor;
-            renderer.UpdateBackgroundVisual(asset, EffectiveBackgroundColor);
+            renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
             ulong generation = stateMachineGeneration;
             if (!NotifyStateEnter(target, generation))
                 return;
@@ -1890,7 +1883,6 @@ namespace BabyCheese.Lottie
             bool previousWarnedAboutFallback = warnedAboutFallback;
             bool previousWarnedAboutMarkerReplayLimit = warnedAboutMarkerReplayLimit;
             bool previousWarnedAboutManagedBindings = warnedAboutManagedBindings;
-            Material previousWarnedMaterialOverride = warnedMaterialOverride;
             bool previousBackendReady = backend != null;
 
             loopMode = state.LoopMode;
@@ -1924,8 +1916,6 @@ namespace BabyCheese.Lottie
                     warnedAboutFallback = previousWarnedAboutFallback;
                     warnedAboutMarkerReplayLimit = previousWarnedAboutMarkerReplayLimit;
                     warnedAboutManagedBindings = previousWarnedAboutManagedBindings;
-                    warnedMaterialOverride = previousWarnedMaterialOverride;
-
                     if (previousBackendReady)
                     {
                         Prepare();
@@ -1934,7 +1924,7 @@ namespace BabyCheese.Lottie
                     else
                     {
                         ReleaseBackend();
-                        renderer.ReleasePreparedMaterial();
+                        renderer.RenderSurface.Prepare(null);
                     }
 
                     segmentStart = previousSegmentStart;
@@ -1958,7 +1948,7 @@ namespace BabyCheese.Lottie
                     }
                     try
                     {
-                        renderer.ReleasePreparedMaterial();
+                        renderer.RenderSurface.Prepare(null);
                     }
                     catch
                     {
@@ -2095,7 +2085,7 @@ namespace BabyCheese.Lottie
             }
             hasStateBackgroundColor = initial.HasBackgroundColor;
             stateBackgroundColor = initial.BackgroundColor;
-            renderer.UpdateBackgroundVisual(asset, EffectiveBackgroundColor);
+            renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
 
             ulong generation = stateMachineGeneration;
             if (!NotifyTransition(string.Empty, initial.Name, false, generation))
@@ -2310,7 +2300,7 @@ namespace BabyCheese.Lottie
             animatorRuntime.ResetPlaybackForState(destination);
             hasStateBackgroundColor = destination.HasBackgroundColor;
             stateBackgroundColor = destination.BackgroundColor;
-            renderer.UpdateBackgroundVisual(asset, EffectiveBackgroundColor);
+            renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
             if (!NotifyStateEnter(destination, generation))
                 return true;
             if (!ExecuteDotLottieActions(
@@ -3458,10 +3448,7 @@ namespace BabyCheese.Lottie
             }
             EnsureBindingState();
             ReleaseBackend();
-            renderer.ReleasePreparedMaterial();
-            renderer.CacheComponents();
-            renderer.ApplyRendererSettings();
-            renderer.SetBackgroundVisualEnabled(false);
+            bool surfaceReady = renderer.RenderSurface.Prepare(asset);
             timeSeconds = 0f;
             segmentStart = 0f;
             segmentEnd = asset != null ? asset.DurationSeconds : 0f;
@@ -3470,10 +3457,7 @@ namespace BabyCheese.Lottie
             if (asset == null || !asset.IsValid)
                 return;
 
-            if (!renderer.EnsureMaterial(
-                    materialOverride,
-                    lightingMode,
-                    ref warnedMaterialOverride))
+            if (!surfaceReady)
                 return;
             bool tryNative = backendPreference != LottieBackendPreference.Managed &&
                              (backendPreference == LottieBackendPreference.Native ||
@@ -3494,7 +3478,7 @@ namespace BabyCheese.Lottie
                             ReleaseBackend();
                             return;
                         }
-                        renderer.UpdateBackgroundVisual(asset, EffectiveBackgroundColor);
+                        renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
                         return;
                     }
                 }
@@ -3531,7 +3515,7 @@ namespace BabyCheese.Lottie
                     ReleaseBackend();
                     return;
                 }
-                renderer.UpdateBackgroundVisual(asset, EffectiveBackgroundColor);
+                renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
             }
             catch
             {
@@ -4124,7 +4108,7 @@ namespace BabyCheese.Lottie
         {
             hasStateBackgroundColor = false;
             stateBackgroundColor = 0u;
-            renderer.UpdateBackgroundVisual(asset, EffectiveBackgroundColor);
+            renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
         }
 
         private static Color DecodeRgba(uint rgba)

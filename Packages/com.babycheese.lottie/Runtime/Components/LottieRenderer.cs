@@ -37,29 +37,6 @@ namespace BabyCheese.Lottie
     [RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
     public sealed class LottieRenderer : MonoBehaviour
     {
-        private const string DefaultUnlitMaterialResourcePath = "BabyCheese/LottieDefault";
-        private const string DefaultLitMaterialResourcePath = "BabyCheese/LottieLit";
-        private const string CompatibleShaderName = "BabyCheese/Lottie/Unlit";
-        private const string LitShaderKeyword = "_LOTTIE_LIT";
-
-        private static readonly int OpacityPropertyId = Shader.PropertyToID("_Opacity");
-        private static readonly int MainTexturePropertyId = Shader.PropertyToID("_MainTex");
-        private static readonly int UseTexturePropertyId = Shader.PropertyToID("_UseTexture");
-        private static readonly int LitPropertyId = Shader.PropertyToID("_LottieLit");
-        private static readonly int GradientAtlasPropertyId =
-            Shader.PropertyToID("_LottieGradientAtlas");
-        private static readonly int FramePropertyId = Shader.PropertyToID("_LottieFrame");
-        private static readonly int FrameSelectionPropertyId =
-            Shader.PropertyToID("_LottieUseFrameSelection");
-        private static readonly int[] BackgroundTriangles = { 0, 2, 1, 0, 3, 2 };
-        private static readonly Vector2[] BackgroundUvs =
-        {
-            new Vector2(0f, 1f),
-            new Vector2(1f, 1f),
-            new Vector2(1f, 0f),
-            new Vector2(0f, 0f)
-        };
-
         [SerializeField] private LottieAsset asset;
         [SerializeField] private LottieAnimatorController controller;
         [SerializeField] private bool playOnEnable = true;
@@ -76,23 +53,12 @@ namespace BabyCheese.Lottie
         [SerializeField] private LottieOpenUrlPolicy openUrlPolicy = new LottieOpenUrlPolicy();
 
         [NonSerialized] private LottiePlaybackRuntime runtime;
-        private MeshFilter meshFilter;
-        private MeshRenderer meshRenderer;
-        private Material preparedMaterial;
-        private bool ownsPreparedMaterial;
-        private GameObject backgroundObject;
-        private Mesh backgroundMesh;
-        private MeshRenderer backgroundRenderer;
-        private MaterialPropertyBlock backgroundProperties;
-        private readonly Vector3[] backgroundVertices = new Vector3[4];
-        private readonly Color32[] backgroundVertexColors = new Color32[4];
-        private int backgroundAssetWidth = -1;
-        private int backgroundAssetHeight = -1;
-        private Color32 appliedBackgroundColor;
-        private bool hasAppliedBackgroundColor;
+        [NonSerialized] private LottieWorldRenderSurface worldSurface;
 
         private LottiePlaybackRuntime Runtime =>
             runtime ??= new LottiePlaybackRuntime(this);
+        private LottieWorldRenderSurface WorldSurface =>
+            worldSurface ??= new LottieWorldRenderSurface(this);
 
         internal LottieAsset SerializedAsset
         {
@@ -130,6 +96,8 @@ namespace BabyCheese.Lottie
             set => speed = value;
         }
 
+        internal bool SerializedBillboard => billboard;
+
         internal Material SerializedMaterialOverride
         {
             get => materialOverride;
@@ -141,6 +109,9 @@ namespace BabyCheese.Lottie
             get => lightingMode;
             set => lightingMode = value;
         }
+
+        internal string SerializedSortingLayerName => sortingLayerName;
+        internal int SerializedSortingOrder => sortingOrder;
 
         internal Color SerializedBackgroundColor
         {
@@ -321,8 +292,7 @@ namespace BabyCheese.Lottie
                 if (string.Equals(sortingLayerName, normalized, StringComparison.Ordinal))
                     return;
                 sortingLayerName = normalized;
-                CacheComponents();
-                ApplyRendererSettings();
+                WorldSurface.ApplySettings();
             }
         }
         public int SortingOrder
@@ -333,8 +303,7 @@ namespace BabyCheese.Lottie
                 if (sortingOrder == value)
                     return;
                 sortingOrder = value;
-                CacheComponents();
-                ApplyRendererSettings();
+                WorldSurface.ApplySettings();
             }
         }
         public RenderPath ActiveRenderPath => Runtime.ActiveRenderPath;
@@ -345,9 +314,7 @@ namespace BabyCheese.Lottie
         /// playback is paused); normal GPU rendering remains synchronized by LateUpdate.
         /// </summary>
         public Texture OutputTexture => Runtime.OutputTexture;
-        public int VertexCount => meshFilter != null && meshFilter.sharedMesh != null
-            ? meshFilter.sharedMesh.vertexCount
-            : 0;
+        public int VertexCount => WorldSurface.VertexCount;
 
         public bool SelectEmbeddedStateMachine(string machineId) =>
             Runtime.SelectEmbeddedStateMachine(machineId);
@@ -517,8 +484,9 @@ namespace BabyCheese.Lottie
         public void ResetBindings() => Runtime.ResetBindings();
         public void Advance(float deltaSeconds) => Runtime.Advance(deltaSeconds);
 
-        internal MeshFilter MeshFilter => meshFilter;
-        internal MeshRenderer MeshRenderer => meshRenderer;
+        internal MeshFilter MeshFilter => WorldSurface.MeshFilter;
+        internal MeshRenderer MeshRenderer => WorldSurface.MeshRenderer;
+        internal ILottieRenderSurface RenderSurface => WorldSurface;
         internal LottieAnimatorController DebugController => Runtime.DebugController;
         internal LottieAnimatorTransition DebugActiveTransition =>
             Runtime.DebugActiveTransition;
@@ -530,28 +498,24 @@ namespace BabyCheese.Lottie
 
         private void Awake()
         {
-            CacheComponents();
             Runtime.OnAwake();
         }
 
         private void OnEnable()
         {
-            CacheComponents();
             Runtime.OnEnable();
         }
 
         private void OnDisable()
         {
             runtime?.OnDisable();
-            ReleasePreparedMaterial();
-            ReleaseBackgroundVisual();
+            worldSurface?.ReleaseResources();
         }
 
         private void OnDestroy()
         {
             runtime?.OnDestroy();
-            ReleasePreparedMaterial();
-            ReleaseBackgroundVisual();
+            worldSurface?.ReleaseResources();
         }
 
         private void Update()
@@ -562,300 +526,28 @@ namespace BabyCheese.Lottie
         private void LateUpdate()
         {
             runtime?.LateUpdate();
-            if (!billboard)
-                return;
-
-            Camera mainCamera = Camera.main;
-            if (mainCamera == null)
-                return;
-            Transform cameraTransform = mainCamera.transform;
-            transform.rotation = Quaternion.LookRotation(cameraTransform.forward, cameraTransform.up);
+            worldSurface?.ApplyBillboard();
         }
 
         private void OnValidate()
         {
-            CacheComponents();
             Runtime.OnValidate();
-        }
-
-        internal void CacheComponents()
-        {
-            if (meshFilter == null)
-                meshFilter = GetComponent<MeshFilter>();
-            if (meshRenderer == null)
-                meshRenderer = GetComponent<MeshRenderer>();
-        }
-
-        internal void UpdateBackgroundVisual(LottieAsset playbackAsset, Color effectiveColor)
-        {
-            Color32 color = effectiveColor;
-            if (playbackAsset == null || !playbackAsset.IsValid || color.a == 0)
-            {
-                SetBackgroundVisualEnabled(false);
-                return;
-            }
-            if (!EnsureBackgroundVisual())
-                return;
-
-            if (backgroundAssetWidth != playbackAsset.Width ||
-                backgroundAssetHeight != playbackAsset.Height)
-            {
-                float halfWidth = playbackAsset.Width / 200f;
-                float halfHeight = playbackAsset.Height / 200f;
-                backgroundVertices[0] = new Vector3(-halfWidth, -halfHeight);
-                backgroundVertices[1] = new Vector3(halfWidth, -halfHeight);
-                backgroundVertices[2] = new Vector3(halfWidth, halfHeight);
-                backgroundVertices[3] = new Vector3(-halfWidth, halfHeight);
-                backgroundMesh.Clear();
-                backgroundMesh.vertices = backgroundVertices;
-                backgroundMesh.uv = BackgroundUvs;
-                backgroundMesh.triangles = BackgroundTriangles;
-                backgroundMesh.RecalculateBounds();
-                backgroundAssetWidth = playbackAsset.Width;
-                backgroundAssetHeight = playbackAsset.Height;
-                hasAppliedBackgroundColor = false;
-            }
-            if (!hasAppliedBackgroundColor ||
-                appliedBackgroundColor.r != color.r ||
-                appliedBackgroundColor.g != color.g ||
-                appliedBackgroundColor.b != color.b ||
-                appliedBackgroundColor.a != color.a)
-            {
-                for (var index = 0; index < backgroundVertexColors.Length; index++)
-                    backgroundVertexColors[index] = color;
-                backgroundMesh.colors32 = backgroundVertexColors;
-                appliedBackgroundColor = color;
-                hasAppliedBackgroundColor = true;
-            }
-            ApplyRendererSettings();
-            SetBackgroundVisualEnabled(true);
-        }
-
-        private bool EnsureBackgroundVisual()
-        {
-            if (backgroundObject != null && backgroundMesh != null && backgroundRenderer != null)
-                return true;
-
-            ReleaseBackgroundVisual();
-            Material backgroundMaterial = Resources.Load<Material>(DefaultUnlitMaterialResourcePath);
-            if (backgroundMaterial == null)
-            {
-                Debug.LogError(
-                    $"The package background material resource '{DefaultUnlitMaterialResourcePath}' is missing.",
-                    this);
-                return false;
-            }
-
-            backgroundObject = new GameObject("Lottie Background")
-            {
-                hideFlags = HideFlags.HideAndDontSave
-            };
-            Transform backgroundTransform = backgroundObject.transform;
-            backgroundTransform.SetParent(transform, false);
-            backgroundTransform.localPosition = new Vector3(0f, 0f, 0.001f);
-            var filter = backgroundObject.AddComponent<MeshFilter>();
-            backgroundRenderer = backgroundObject.AddComponent<MeshRenderer>();
-            backgroundRenderer.sharedMaterial = backgroundMaterial;
-            backgroundRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            backgroundRenderer.receiveShadows = false;
-            backgroundRenderer.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
-            backgroundRenderer.reflectionProbeUsage =
-                UnityEngine.Rendering.ReflectionProbeUsage.Off;
-
-            backgroundMesh = new Mesh
-            {
-                name = "Lottie Background Quad",
-                hideFlags = HideFlags.HideAndDontSave
-            };
-            filter.sharedMesh = backgroundMesh;
-            backgroundProperties = new MaterialPropertyBlock();
-            backgroundProperties.SetFloat(OpacityPropertyId, 1f);
-            backgroundProperties.SetFloat(UseTexturePropertyId, 0f);
-            backgroundProperties.SetFloat(LitPropertyId, 0f);
-            backgroundProperties.SetFloat(FrameSelectionPropertyId, 0f);
-            backgroundRenderer.SetPropertyBlock(backgroundProperties);
-            backgroundAssetWidth = -1;
-            backgroundAssetHeight = -1;
-            hasAppliedBackgroundColor = false;
-            return true;
-        }
-
-        internal void SetBackgroundVisualEnabled(bool enabled)
-        {
-            if (backgroundRenderer != null)
-                backgroundRenderer.enabled = enabled;
-        }
-
-        private void ReleaseBackgroundVisual()
-        {
-            if (backgroundRenderer != null)
-                backgroundRenderer.enabled = false;
-            if (backgroundObject != null)
-                backgroundObject.SetActive(false);
-            if (backgroundMesh != null)
-            {
-                if (Application.isPlaying)
-                    Destroy(backgroundMesh);
-                else
-                    DestroyImmediate(backgroundMesh);
-            }
-            if (backgroundObject != null)
-            {
-                if (Application.isPlaying)
-                    Destroy(backgroundObject);
-                else
-                    DestroyImmediate(backgroundObject);
-            }
-            backgroundObject = null;
-            backgroundMesh = null;
-            backgroundRenderer = null;
-            backgroundProperties = null;
-            backgroundAssetWidth = -1;
-            backgroundAssetHeight = -1;
-            hasAppliedBackgroundColor = false;
-        }
-
-        internal void ApplyRendererSettings()
-        {
-            if (meshRenderer == null)
-                return;
-            meshRenderer.sortingLayerName = sortingLayerName;
-            meshRenderer.sortingOrder = sortingOrder;
-            if (backgroundRenderer != null)
-            {
-                backgroundRenderer.sortingLayerName = sortingLayerName;
-                backgroundRenderer.sortingOrder = sortingOrder == int.MinValue
-                    ? int.MinValue
-                    : sortingOrder - 1;
-            }
-        }
-
-        internal bool EnsureMaterial(
-            Material requestedOverride,
-            LottieLightingMode requestedLightingMode,
-            ref Material warnedOverride)
-        {
-            if (meshRenderer == null)
-                return false;
-
-            Material source = requestedOverride;
-            if (source != null && !IsCompatibleMaterial(source, out string overrideFailure))
-            {
-                if (warnedOverride != source)
-                {
-                    warnedOverride = source;
-                    Debug.LogWarning(
-                        $"Lottie material override '{source.name}' is incompatible: {overrideFailure}. " +
-                        "Using the package material so frame selection, gradients, native textures, " +
-                        "premultiplied alpha, and lighting remain correct.",
-                        this);
-                }
-                source = null;
-            }
-
-            if (source == null)
-            {
-                string resourcePath = requestedLightingMode == LottieLightingMode.Lit
-                    ? DefaultLitMaterialResourcePath
-                    : DefaultUnlitMaterialResourcePath;
-                source = Resources.Load<Material>(resourcePath);
-                if (source == null)
-                {
-                    Debug.LogError(
-                        $"The package material resource '{resourcePath}' is missing.",
-                        this);
-                    return false;
-                }
-                if (!IsCompatibleMaterial(source, out string packageFailure))
-                {
-                    Debug.LogError(
-                        $"The package material resource '{resourcePath}' is incompatible: {packageFailure}.",
-                        this);
-                    return false;
-                }
-
-                preparedMaterial = source;
-                ownsPreparedMaterial = false;
-            }
-            else
-            {
-                preparedMaterial = new Material(source)
-                {
-                    name = $"{source.name} ({requestedLightingMode} Lottie Runtime)",
-                    hideFlags = HideFlags.DontSave,
-                    enableInstancing = true
-                };
-                ownsPreparedMaterial = true;
-                preparedMaterial.SetFloat(
-                    LitPropertyId,
-                    requestedLightingMode == LottieLightingMode.Lit ? 1f : 0f);
-                if (requestedLightingMode == LottieLightingMode.Lit)
-                    preparedMaterial.EnableKeyword(LitShaderKeyword);
-                else
-                    preparedMaterial.DisableKeyword(LitShaderKeyword);
-            }
-
-            meshRenderer.sharedMaterial = preparedMaterial;
-            return true;
         }
 
         internal static bool IsCompatibleMaterial(Material candidate, out string failure)
         {
-            if (candidate == null)
-            {
-                failure = "the material is missing";
-                return false;
-            }
-            if (candidate.shader == null ||
-                !string.Equals(candidate.shader.name, CompatibleShaderName, StringComparison.Ordinal))
-            {
-                failure = $"its shader must be '{CompatibleShaderName}'";
-                return false;
-            }
-            if (!candidate.HasProperty(OpacityPropertyId) ||
-                !candidate.HasProperty(MainTexturePropertyId) ||
-                !candidate.HasProperty(UseTexturePropertyId) ||
-                !candidate.HasProperty(LitPropertyId) ||
-                !candidate.HasProperty(GradientAtlasPropertyId) ||
-                !candidate.HasProperty(FramePropertyId) ||
-                !candidate.HasProperty(FrameSelectionPropertyId))
-            {
-                failure = "it does not expose the complete BabyCheese Lottie material property contract";
-                return false;
-            }
+            return LottieWorldRenderSurface.IsCompatibleMaterial(candidate, out failure);
+        }
 
-            failure = string.Empty;
-            return true;
+        internal void ForgetPreparedMaterial()
+        {
+            WorldSurface.ForgetPreparedMaterial();
         }
 
         internal void ReleaseResourcesForAssemblyReload()
         {
             runtime?.ReleaseResourcesForAssemblyReload();
-            ReleasePreparedMaterial();
-            ReleaseBackgroundVisual();
-        }
-
-        internal void ReleasePreparedMaterial()
-        {
-            if (preparedMaterial == null)
-                return;
-            if (meshRenderer != null && meshRenderer.sharedMaterial == preparedMaterial)
-                meshRenderer.sharedMaterial = null;
-            if (ownsPreparedMaterial)
-            {
-                if (Application.isPlaying)
-                    Destroy(preparedMaterial);
-                else
-                    DestroyImmediate(preparedMaterial);
-            }
-            preparedMaterial = null;
-            ownsPreparedMaterial = false;
-        }
-
-        internal void ForgetPreparedMaterial()
-        {
-            preparedMaterial = null;
-            ownsPreparedMaterial = false;
+            worldSurface?.ReleaseResources();
         }
 
         private static bool IsFinite(Vector3 value)
