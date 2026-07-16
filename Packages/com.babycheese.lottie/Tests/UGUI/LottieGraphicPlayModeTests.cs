@@ -3,6 +3,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using BabyCheese.Lottie.UGUI;
 using NUnit.Framework;
 using UnityEditor;
@@ -210,16 +211,410 @@ namespace BabyCheese.Lottie.Tests
             File.WriteAllBytes("/tmp/ugui-task4-camera.png", capture.EncodeToPNG());
         }
 
+        [UnityTest]
+        public IEnumerator NativeGraphicUsesOneDirectUploadWithoutGeometryDirtyOrGc()
+        {
+            RequireGraphics();
+            LottieAsset asset = LoadFixture();
+            Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
+            LottieGraphic graphic = CreateGraphic(
+                canvas.transform,
+                asset,
+                "Native Direct Texture",
+                LottieBackendPreference.Native);
+            graphic.Pause();
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+
+            Assert.That(graphic.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+            LottieCanvasChunkGraphic chunk =
+                graphic.GetComponentInChildren<LottieCanvasChunkGraphic>(true);
+            var texture = graphic.OutputTexture as Texture2D;
+            Assert.That(texture, Is.Not.Null);
+            Assert.That(chunk.mainTexture, Is.SameAs(texture));
+            Assert.That(chunk.DirectMesh.vertexCount, Is.EqualTo(4));
+            Assert.That(chunk.material.GetFloat("_UseTexture"), Is.EqualTo(1f));
+            Assert.That(texture.width, Is.EqualTo(asset.RequestedNativeTextureSize.x));
+            Assert.That(texture.height, Is.EqualTo(asset.RequestedNativeTextureSize.y));
+
+            int unchangedUploads = graphic.NativeTextureUploadCount;
+            int unchangedSubmissions = graphic.MeshSubmissionCount;
+            graphic.SeekSeconds(0f);
+            Canvas.ForceUpdateCanvases();
+            Assert.That(graphic.NativeTextureUploadCount, Is.EqualTo(unchangedUploads));
+            Assert.That(graphic.MeshSubmissionCount, Is.EqualTo(unchangedSubmissions));
+
+            for (var frame = 0; frame < asset.BakedFrameCount; frame++)
+                graphic.SeekSeconds(frame / asset.FrameRate);
+            int uploadsBefore = graphic.NativeTextureUploadCount;
+            long bytesBefore = graphic.NativeTextureUploadBytes;
+            int submissionsBefore = graphic.MeshSubmissionCount;
+            long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (var loop = 0; loop < 2; loop++)
+            {
+                for (var frame = 0; frame < asset.BakedFrameCount; frame++)
+                    graphic.SeekSeconds(frame / asset.FrameRate);
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+            int changedFrames = graphic.NativeTextureUploadCount - uploadsBefore;
+            long uploadedBytes = graphic.NativeTextureUploadBytes - bytesBefore;
+            long expectedBytes = (long)texture.width * texture.height * 4L * changedFrames;
+
+            Assert.That(changedFrames, Is.EqualTo(asset.BakedFrameCount * 2));
+            Assert.That(uploadedBytes, Is.EqualTo(expectedBytes));
+            Assert.That(graphic.MeshSubmissionCount, Is.EqualTo(submissionsBefore));
+            Assert.That(allocated, Is.Zero, "Warmed native Canvas playback allocated managed memory.");
+            Debug.Log(
+                $"UGUI_TASK5_NATIVE uploads={changedFrames};bytes={uploadedBytes};" +
+                $"mesh_dirty_delta={graphic.MeshSubmissionCount - submissionsBefore};gc={allocated}");
+        }
+
+        [UnityTest]
+        public IEnumerator NativeGraphicsRetainDeferredJobOverlapUntilLateUpdate()
+        {
+            RequireGraphics();
+            yield return null;
+            LottieAsset asset = LoadFixture();
+            Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
+            LottieGraphic first = CreateGraphic(
+                canvas.transform,
+                asset,
+                "First Native Deferred",
+                LottieBackendPreference.Native);
+            LottieGraphic second = CreateGraphic(
+                canvas.transform,
+                asset,
+                "Second Native Deferred",
+                LottieBackendPreference.Native);
+            first.LoopMode = LottieLoopMode.Once;
+            second.LoopMode = LottieLoopMode.Once;
+            float step = Mathf.Min(0.25f, asset.DurationSeconds * 0.25f);
+            float speed = step / Time.deltaTime;
+            first.Speed = speed;
+            second.Speed = speed;
+            first.Play();
+            second.Play();
+            int firstUploads = first.NativeTextureUploadCount;
+            int secondUploads = second.NativeTextureUploadCount;
+
+            first.SendMessage("Update", SendMessageOptions.RequireReceiver);
+            second.SendMessage("Update", SendMessageOptions.RequireReceiver);
+            Assert.That(first.NativeEvaluationPending, Is.True);
+            Assert.That(second.NativeEvaluationPending, Is.True);
+            Assert.That(first.NativeTextureUploadCount, Is.EqualTo(firstUploads));
+            Assert.That(second.NativeTextureUploadCount, Is.EqualTo(secondUploads));
+
+            first.SendMessage("LateUpdate", SendMessageOptions.RequireReceiver);
+            Assert.That(first.NativeEvaluationPending, Is.False);
+            Assert.That(second.NativeEvaluationPending, Is.True);
+            Assert.That(first.NativeTextureUploadCount, Is.EqualTo(firstUploads + 1));
+            Assert.That(second.NativeTextureUploadCount, Is.EqualTo(secondUploads));
+            second.SendMessage("LateUpdate", SendMessageOptions.RequireReceiver);
+            Assert.That(second.NativeEvaluationPending, Is.False);
+            Assert.That(second.NativeTextureUploadCount, Is.EqualTo(secondUploads + 1));
+            Debug.Log("UGUI_TASK5_SYNC scheduled=2;early_uploads=0;lateupdate_completions=2");
+        }
+
+        [UnityTest]
+        public IEnumerator NativeAndManagedCanvasProduceMatchingVisibleArtifacts()
+        {
+            RequireGraphics();
+            LottieAsset asset = LoadFixture();
+            Camera camera = CreateCamera();
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.clear;
+            var target = Own(new RenderTexture(256, 256, 24, RenderTextureFormat.ARGB32));
+            camera.targetTexture = target;
+            Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceCamera, camera);
+            canvas.planeDistance = 1f;
+
+            LottieGraphic native = CreateGraphic(
+                canvas.transform,
+                asset,
+                "Native Parity",
+                LottieBackendPreference.Native);
+            native.rectTransform.sizeDelta = new Vector2(180f, 180f);
+            native.Pause();
+            native.SeekSeconds(0f);
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+            Color32[] nativePixels = Capture(camera, target, "/tmp/ugui-task5-native.png");
+
+            native.gameObject.SetActive(false);
+            LottieGraphic managed = CreateGraphic(
+                canvas.transform,
+                asset,
+                "Managed Parity",
+                LottieBackendPreference.Managed);
+            managed.rectTransform.sizeDelta = new Vector2(180f, 180f);
+            managed.Pause();
+            managed.SeekSeconds(0f);
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+            Color32[] managedPixels = Capture(camera, target, "/tmp/ugui-task5-managed.png");
+
+            var nativeVisible = 0;
+            var managedVisible = 0;
+            var sharedVisible = 0;
+            long channelError = 0;
+            for (var index = 0; index < nativePixels.Length; index++)
+            {
+                bool hasNative = nativePixels[index].a > 8;
+                bool hasManaged = managedPixels[index].a > 8;
+                nativeVisible += hasNative ? 1 : 0;
+                managedVisible += hasManaged ? 1 : 0;
+                if (!hasNative || !hasManaged)
+                    continue;
+                sharedVisible++;
+                channelError += Mathf.Abs(nativePixels[index].r - managedPixels[index].r);
+                channelError += Mathf.Abs(nativePixels[index].g - managedPixels[index].g);
+                channelError += Mathf.Abs(nativePixels[index].b - managedPixels[index].b);
+                channelError += Mathf.Abs(nativePixels[index].a - managedPixels[index].a);
+            }
+
+            Assert.That(nativeVisible, Is.GreaterThan(100));
+            Assert.That(managedVisible, Is.GreaterThan(100));
+            Assert.That(sharedVisible, Is.GreaterThan(Mathf.Min(nativeVisible, managedVisible) * 0.85f));
+            double meanChannelError = channelError / (double)(sharedVisible * 4);
+            Debug.Log(
+                $"UGUI_TASK5_PARITY native_visible={nativeVisible};managed_visible={managedVisible};" +
+                $"shared_visible={sharedVisible};mean_channel_error={meanChannelError:F3}");
+            Assert.That(meanChannelError, Is.LessThan(40d));
+        }
+
+        [UnityTest]
+        public IEnumerator PendingNativeResourcesReleaseAcrossDisableSwapAndCanvasDestroy()
+        {
+            RequireGraphics();
+            yield return null;
+            LottieAsset asset = LoadFixture();
+            Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
+            var overrideMaterial = Own(new Material(Shader.Find("BabyCheese/Lottie/UI")));
+            var gameObject = Own(new GameObject(
+                "Native Lifecycle",
+                typeof(RectTransform),
+                typeof(CanvasRenderer)));
+            gameObject.transform.SetParent(canvas.transform, false);
+            var graphic = gameObject.AddComponent<LottieGraphic>();
+            graphic.material = overrideMaterial;
+            graphic.BackendPreference = LottieBackendPreference.Native;
+            graphic.Asset = asset;
+            LottieCanvasChunkGraphic chunk =
+                graphic.GetComponentInChildren<LottieCanvasChunkGraphic>(true);
+            Texture firstTexture = graphic.OutputTexture;
+            Mesh firstQuad = chunk.DirectMesh;
+            Material firstMaterial = chunk.material;
+            Assert.That(firstMaterial, Is.Not.SameAs(overrideMaterial));
+
+            float step = Mathf.Min(0.25f, asset.DurationSeconds * 0.25f);
+            graphic.LoopMode = LottieLoopMode.Once;
+            graphic.Speed = step / Time.deltaTime;
+            graphic.Play();
+            graphic.SendMessage("Update", SendMessageOptions.RequireReceiver);
+            Assert.That(graphic.NativeEvaluationPending, Is.True);
+            gameObject.SetActive(false);
+            Assert.That(graphic.OutputTexture, Is.Null);
+            yield return null;
+            Assert.That(firstTexture == null, Is.True);
+            Assert.That(firstQuad == null, Is.True);
+            Assert.That(firstMaterial == null, Is.True);
+
+            gameObject.SetActive(true);
+            Assert.That(graphic.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+            Texture secondTexture = graphic.OutputTexture;
+            Mesh secondQuad = graphic.GetComponentInChildren<LottieCanvasChunkGraphic>(true).DirectMesh;
+            graphic.Asset = null;
+            yield return null;
+            Assert.That(secondTexture == null, Is.True);
+            Assert.That(secondQuad == null, Is.True);
+            Assert.That(graphic.OutputTexture, Is.Null);
+
+            graphic.Asset = asset;
+            Assert.That(graphic.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+            Texture thirdTexture = graphic.OutputTexture;
+            Mesh thirdQuad = graphic.GetComponentInChildren<LottieCanvasChunkGraphic>(true).DirectMesh;
+            graphic.BackendPreference = LottieBackendPreference.Managed;
+            yield return null;
+            Assert.That(thirdTexture == null, Is.True);
+            Assert.That(thirdQuad == null, Is.True);
+            Assert.That(graphic.ActiveRenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(graphic.VertexCount, Is.GreaterThan(0));
+
+            graphic.BackendPreference = LottieBackendPreference.Native;
+            Texture fourthTexture = graphic.OutputTexture;
+            Mesh fourthQuad = graphic.GetComponentInChildren<LottieCanvasChunkGraphic>(true).DirectMesh;
+            Object.Destroy(canvas.gameObject);
+            yield return null;
+            Assert.That(fourthTexture == null, Is.True);
+            Assert.That(fourthQuad == null, Is.True);
+            Assert.That(overrideMaterial, Is.Not.Null);
+            Debug.Log("UGUI_TASK5_LIFECYCLE pending_disable=clean;backend_swap=clean;canvas_destroy=clean");
+        }
+
+        [UnityTest]
+        public IEnumerator CanvasAndWorldReportTheSameNativeFailureBeforeManagedFallback()
+        {
+            RequireGraphics();
+            LottieAsset source = LoadFixture();
+            int maximumTextureSize = Mathf.Max(1, SystemInfo.maxTextureSize);
+            var fallback = Own(ScriptableObject.CreateInstance<LottieAsset>());
+            fallback.name = "UGUI Task 5 Forced Native Fallback";
+            fallback.SetImportedData(
+                "ugui-task5-fallback",
+                fallback.name,
+                source.SourceVersion,
+                maximumTextureSize + 1,
+                source.Height,
+                source.FrameRate,
+                source.InFrame,
+                source.OutFrame,
+                RenderPath.Native,
+                source.NativeFeatures,
+                source.FeatureReport,
+                source.ImportDiagnostic,
+                source.BakedIr.ToArray(),
+                source.SourceJsonUtf8.ToArray(),
+                source.Markers.ToArray(),
+                source.LayerRoutes.ToArray(),
+                source.InitialThemeId,
+                source.Themes.ToArray(),
+                source.Bindings.ToArray(),
+                source.PropertyIr.ToArray(),
+                source.TextPlan);
+            Assert.That(fallback.IsValid, Is.True);
+            string requirement = fallback.NativeFeatures != LottieFeature.None
+                ? fallback.NativeFeatures.ToString()
+                : fallback.Bindings.Length > 0
+                    ? "runtime binding slot application"
+                    : "its imported native route";
+            string failure =
+                $"asset '{fallback.name}' requests a {maximumTextureSize + 1}x{source.Height} " +
+                $"ThorVG texture, which exceeds this device's {maximumTextureSize}-pixel texture " +
+                "limit. Lower Native Render Scale in the asset importer and reimport it";
+            string expected =
+                $"Lottie asset '{fallback.name}' requires the native path for {requirement}, but " +
+                $"{failure}. Rendering the baked mesh-able subset; parity features are skipped.";
+
+            var worldObject = Own(new GameObject("World Native Fallback"));
+            var world = worldObject.AddComponent<LottieRenderer>();
+            world.BackendPreference = LottieBackendPreference.Native;
+            LogAssert.Expect(LogType.Warning, expected);
+            world.Asset = fallback;
+            Assert.That(world.ActiveRenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(world.VertexCount, Is.GreaterThan(0));
+
+            Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
+            LogAssert.Expect(LogType.Warning, expected);
+            LottieGraphic graphic = CreateGraphic(
+                canvas.transform,
+                fallback,
+                "Canvas Native Fallback",
+                LottieBackendPreference.Native);
+            Assert.That(graphic.ActiveRenderPath, Is.EqualTo(RenderPath.Mesh));
+            Assert.That(graphic.VertexCount, Is.GreaterThan(0));
+            Debug.Log($"UGUI_TASK5_FALLBACK reason={failure}");
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator NativeCanvasBindingUpdatesThorVGTextureInPlace()
+        {
+            RequireGraphics();
+            const string json =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":32,\"h\":32," +
+                "\"slots\":{},\"layers\":[{\"ddd\":0,\"ind\":1,\"ty\":4,\"nm\":\"Bound\",\"sr\":1," +
+                "\"ks\":{\"o\":{\"a\":0,\"k\":100},\"r\":{\"a\":0,\"k\":0}," +
+                "\"p\":{\"a\":0,\"k\":[0,0]},\"a\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]}},\"ao\":0,\"shapes\":[{" +
+                "\"ty\":\"rc\",\"s\":{\"a\":0,\"k\":[24,24]},\"p\":{\"a\":0,\"k\":[16,16]}," +
+                "\"r\":{\"a\":0,\"k\":0}},{\"ty\":\"fl\"," +
+                "\"c\":{\"a\":0,\"k\":[1,0,0,1],\"sid\":\"dynamic_color\"}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}],\"ip\":0,\"op\":30,\"st\":0,\"bm\":0}]}";
+            LottieAsset golden = LoadFixture();
+            var binding = new LottieBinding(
+                "animation:$/layers/0/shapes/1/c",
+                "$/layers/0/shapes/1/c",
+                "dynamic_color",
+                -1,
+                LottieBindingValueKind.Vector4,
+                new Vector4(1f, 0f, 0f, 1f),
+                false,
+                string.Empty,
+                "test");
+            var asset = Own(ScriptableObject.CreateInstance<LottieAsset>());
+            asset.SetImportedData(
+                "native-canvas-binding",
+                "Native Canvas Binding Test",
+                "5.12.1",
+                32,
+                32,
+                30f,
+                0f,
+                30f,
+                RenderPath.Native,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                golden.BakedIr.ToArray(),
+                Encoding.UTF8.GetBytes(json),
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                Array.Empty<LottieTheme>(),
+                new[] { binding });
+            Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
+            LottieGraphic graphic = CreateGraphic(
+                canvas.transform,
+                asset,
+                "Native Canvas Binding",
+                LottieBackendPreference.Native);
+            var texture = (Texture2D)graphic.OutputTexture;
+            uint redHash = TextureHash(texture);
+            int initialSubmissions = graphic.MeshSubmissionCount;
+
+            Assert.That(graphic.TrySetBinding(binding.Id, Color.blue), Is.True);
+            Assert.That(graphic.OutputTexture, Is.SameAs(texture));
+            Assert.That(TextureHash(texture), Is.Not.EqualTo(redHash));
+            Color32 strongest = StrongestPixel(texture);
+            Assert.That(strongest.b, Is.GreaterThan(240));
+            Assert.That(strongest.r, Is.LessThan(15));
+            Assert.That(graphic.MeshSubmissionCount, Is.EqualTo(initialSubmissions));
+            Debug.Log("UGUI_TASK5_BINDING texture_identity=stable;mesh_dirty_delta=0");
+            yield return null;
+        }
+
         private LottieGraphic CreateGraphic(Transform parent, LottieAsset asset, string name)
+        {
+            return CreateGraphic(parent, asset, name, LottieBackendPreference.Managed);
+        }
+
+        private LottieGraphic CreateGraphic(
+            Transform parent,
+            LottieAsset asset,
+            string name,
+            LottieBackendPreference preference)
         {
             var gameObject = Own(new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer)));
             gameObject.transform.SetParent(parent, false);
             var graphic = gameObject.AddComponent<LottieGraphic>();
             graphic.rectTransform.sizeDelta = new Vector2(320f, 180f);
-            graphic.BackendPreference = LottieBackendPreference.Managed;
+            graphic.BackendPreference = preference;
             graphic.Asset = asset;
             graphic.Pause();
             return graphic;
+        }
+
+        private Color32[] Capture(Camera camera, RenderTexture target, string path)
+        {
+            camera.Render();
+            RenderTexture previous = RenderTexture.active;
+            RenderTexture.active = target;
+            var capture = Own(new Texture2D(target.width, target.height, TextureFormat.RGBA32, false));
+            capture.ReadPixels(new Rect(0f, 0f, target.width, target.height), 0, 0);
+            capture.Apply();
+            RenderTexture.active = previous;
+            File.WriteAllBytes(path, capture.EncodeToPNG());
+            return capture.GetPixels32();
         }
 
         private Canvas CreateCanvas(RenderMode mode, Camera camera)
@@ -259,6 +654,36 @@ namespace BabyCheese.Lottie.Tests
         {
             if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
                 Assert.Ignore("UGUI rendering requires a graphics device.");
+        }
+
+        private static uint TextureHash(Texture2D texture)
+        {
+            Color32[] pixels = texture.GetPixels32();
+            var hash = 2166136261u;
+            for (var index = 0; index < pixels.Length; index++)
+            {
+                hash = (hash ^ pixels[index].r) * 16777619u;
+                hash = (hash ^ pixels[index].g) * 16777619u;
+                hash = (hash ^ pixels[index].b) * 16777619u;
+                hash = (hash ^ pixels[index].a) * 16777619u;
+            }
+            return hash;
+        }
+
+        private static Color32 StrongestPixel(Texture2D texture)
+        {
+            Color32[] pixels = texture.GetPixels32();
+            Color32 strongest = default;
+            var strength = -1;
+            for (var index = 0; index < pixels.Length; index++)
+            {
+                int candidate = pixels[index].r + pixels[index].g + pixels[index].b;
+                if (candidate <= strength)
+                    continue;
+                strength = candidate;
+                strongest = pixels[index];
+            }
+            return strongest;
         }
 
         private GameObject Own(GameObject value)

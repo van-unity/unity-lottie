@@ -76,6 +76,10 @@ namespace BabyCheese.Lottie
             }
         }
 
+        internal int TextureUploadCount { get; private set; }
+        internal long TextureUploadBytes { get; private set; }
+        internal bool EvaluationPending => evaluationPending;
+
         internal bool TryHitTestLayer(
             string exactLayerName,
             Vector2 compositionPoint,
@@ -207,10 +211,21 @@ namespace BabyCheese.Lottie
 
         internal bool TryPrepare(LottieRenderer renderer, LottieAsset candidate, out string failure)
         {
+            if (renderer == null)
+                throw new ArgumentNullException(nameof(renderer));
+            return TryPrepare(renderer.PlaybackRuntime, renderer, candidate, out failure);
+        }
+
+        internal bool TryPrepare(
+            LottiePlaybackRuntime playback,
+            ILottiePlaybackHost host,
+            LottieAsset candidate,
+            out string failure)
+        {
             var prepared = false;
             try
             {
-                Prepare(renderer, candidate);
+                Prepare(playback, host, candidate);
                 prepared = true;
                 failure = string.Empty;
                 return true;
@@ -250,13 +265,27 @@ namespace BabyCheese.Lottie
 
         public void Prepare(LottieRenderer renderer, LottieAsset candidate)
         {
+            if (renderer == null)
+                throw new ArgumentNullException(nameof(renderer));
+            Prepare(renderer.PlaybackRuntime, renderer, candidate);
+        }
+
+        private void Prepare(
+            LottiePlaybackRuntime playback,
+            ILottiePlaybackHost host,
+            LottieAsset candidate)
+        {
+            if (playback == null)
+                throw new ArgumentNullException(nameof(playback));
+            if (host == null)
+                throw new ArgumentNullException(nameof(host));
             if (!Supports(candidate, RenderPath.Native))
                 throw new InvalidOperationException("ThorVG is not available for the current platform or asset.");
 
             Dispose();
             preparedAsset = candidate;
-            surface = renderer.RenderSurface;
-            LottieTextPlan textPlan = candidate.GetTextPlan(renderer.ActiveThemeId);
+            surface = host.RenderSurface;
+            LottieTextPlan textPlan = candidate.GetTextPlan(playback.ActiveThemeId);
             if ((candidate.NativeFeatures & LottieFeature.Text) != LottieFeature.None &&
                 (textPlan == null || textPlan.NativePreparationUnavailable))
             {
@@ -321,7 +350,7 @@ namespace BabyCheese.Lottie
                 (byte)'l', (byte)'o', (byte)'t', (byte)'t', (byte)'i', (byte)'e',
                 (byte)'+', (byte)'j', (byte)'s', (byte)'o', (byte)'n', 0
             };
-            ReadOnlySpan<byte> sourceJson = candidate.GetSourceJsonUtf8(renderer.ActiveThemeId);
+            ReadOnlySpan<byte> sourceJson = candidate.GetSourceJsonUtf8(playback.ActiveThemeId);
             byte[] generatedTextJson = null;
             if (textPlan != null && textPlan.HasRuntimeTemplate)
             {
@@ -334,7 +363,7 @@ namespace BabyCheese.Lottie
                 }
                 if (!runtimeText.TryBuild(
                         sourceJson,
-                        renderer.BuildRuntimeTextOverrides(textPlan),
+                        playback.BuildRuntimeTextOverrides(textPlan),
                         out generatedTextJson,
                         out runtimeTextFailure))
                 {
@@ -369,7 +398,7 @@ namespace BabyCheese.Lottie
 
             displayedFrame = -1f;
             hasRenderedFrame = false;
-            if (!TryApplyBindings(renderer, out string bindingFailure))
+            if (!TryApplyBindings(playback, out string bindingFailure))
                 throw new InvalidOperationException(bindingFailure);
             Evaluate(0f);
         }
@@ -378,21 +407,41 @@ namespace BabyCheese.Lottie
             LottieRenderer renderer,
             out string failure)
         {
+            if (renderer == null)
+                throw new ArgumentNullException(nameof(renderer));
+            return TryValidateRuntimeTextState(renderer.PlaybackRuntime, out failure);
+        }
+
+        internal bool TryValidateRuntimeTextState(
+            LottiePlaybackRuntime playback,
+            out string failure)
+        {
+            if (playback == null)
+                throw new ArgumentNullException(nameof(playback));
             if (runtimeText == null)
             {
                 failure = "The active ThorVG animation has no dynamic-text template.";
                 return false;
             }
-            LottieTextPlan textPlan = renderer.Asset.GetTextPlan(renderer.ActiveThemeId);
+            LottieTextPlan textPlan = playback.Asset.GetTextPlan(playback.ActiveThemeId);
             return runtimeText.TryBuild(
-                renderer.Asset.GetSourceJsonUtf8(renderer.ActiveThemeId),
-                renderer.BuildRuntimeTextOverrides(textPlan),
+                playback.Asset.GetSourceJsonUtf8(playback.ActiveThemeId),
+                playback.BuildRuntimeTextOverrides(textPlan),
                 out _,
                 out failure);
         }
 
         internal bool TryApplyBindings(LottieRenderer renderer, out string failure)
         {
+            if (renderer == null)
+                throw new ArgumentNullException(nameof(renderer));
+            return TryApplyBindings(renderer.PlaybackRuntime, out failure);
+        }
+
+        internal bool TryApplyBindings(LottiePlaybackRuntime playback, out string failure)
+        {
+            if (playback == null)
+                throw new ArgumentNullException(nameof(playback));
             CompletePendingEvaluation();
 
             if (animation == IntPtr.Zero)
@@ -401,7 +450,7 @@ namespace BabyCheese.Lottie
                 return false;
             }
 
-            string slotJson = renderer.BuildNativeBindingSlotJson();
+            string slotJson = playback.BuildNativeBindingSlotJson();
             if (appliedSlotId != 0 || retainedSlotId != 0)
             {
                 ThorVGResult reset = ThorVGNative.AnimationApplySlot(animation, 0);
@@ -630,6 +679,8 @@ namespace BabyCheese.Lottie
             layerIdsIndexed = false;
             appliedSlotId = 0;
             retainedSlotId = 0;
+            TextureUploadCount = 0;
+            TextureUploadBytes = 0;
         }
 
         private void IndexImportedLayerIds()
@@ -672,6 +723,8 @@ namespace BabyCheese.Lottie
         {
             using (UploadMarker.Auto())
                 texture.Apply(false, false);
+            TextureUploadCount++;
+            TextureUploadBytes += checked((long)renderWidth * renderHeight * 4L);
             hasRenderedFrame = true;
             displayedFrame = frame;
         }

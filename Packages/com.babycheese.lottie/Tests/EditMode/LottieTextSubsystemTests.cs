@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using BabyCheese.Lottie.Editor;
+using BabyCheese.Lottie.UGUI;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -761,6 +762,38 @@ namespace BabyCheese.Lottie.Tests
             finally
             {
                 UnityEngine.Object.DestroyImmediate(renderObject);
+            }
+
+            var canvasObject = new GameObject("Dynamic Text Canvas", typeof(Canvas));
+            var graphicObject = new GameObject(
+                "Dynamic Text Lottie Graphic",
+                typeof(RectTransform),
+                typeof(CanvasRenderer));
+            try
+            {
+                graphicObject.transform.SetParent(canvasObject.transform, false);
+                var graphic = graphicObject.AddComponent<LottieGraphic>();
+                graphic.BackendPreference = LottieBackendPreference.Native;
+                graphic.Asset = asset;
+                Assert.That(graphic.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+                graphic.SeekSeconds(0.75f);
+                graphic.Play();
+                Assert.That(graphic.SetTheme("night"), Is.True);
+                Assert.That(graphic.TrySetText("Text", mixed), Is.True);
+                Assert.That(graphic.ActiveThemeId, Is.EqualTo("night"));
+                Assert.That(graphic.TimeSeconds, Is.EqualTo(0.75f).Within(0.0001f));
+                Assert.That(graphic.IsPlaying, Is.True);
+                Assert.That(
+                    ((Texture2D)graphic.OutputTexture).GetPixels32().Any(pixel => pixel.a != 0),
+                    Is.True,
+                    "Runtime-shaped Canvas text rendered a blank native texture.");
+                Assert.That(graphic.ResetBinding("Text"), Is.True);
+                Assert.That(graphic.TrySetText("Text", "مرحبا 汉🙂"), Is.True);
+                graphic.ResetBindings();
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(canvasObject);
             }
 #endif
         }

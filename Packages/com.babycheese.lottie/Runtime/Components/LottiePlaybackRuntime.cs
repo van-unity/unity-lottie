@@ -344,6 +344,12 @@ namespace BabyCheese.Lottie
         /// playback is paused); normal GPU rendering remains synchronized by LateUpdate.
         /// </summary>
         public Texture OutputTexture => (backend as ThorVGBackend)?.OutputTexture;
+        internal int NativeTextureUploadCount =>
+            (backend as ThorVGBackend)?.TextureUploadCount ?? 0;
+        internal long NativeTextureUploadBytes =>
+            (backend as ThorVGBackend)?.TextureUploadBytes ?? 0L;
+        internal bool NativeEvaluationPending =>
+            (backend as ThorVGBackend)?.EvaluationPending ?? false;
 
         /// <summary>
         /// Selects an embedded machine by exact manifest id. An explicitly assigned Controller
@@ -3460,14 +3466,14 @@ namespace BabyCheese.Lottie
             bool tryNative = backendPreference != LottieBackendPreference.Managed &&
                              (backendPreference == LottieBackendPreference.Native ||
                               asset.PreferredRenderPath == RenderPath.Native);
-            if (tryNative && host is LottieRenderer worldRenderer)
+            if (tryNative)
             {
                 var native = new ThorVGBackend();
                 var nativeFailure = string.Empty;
                 try
                 {
                     if (native.Supports(asset, RenderPath.Native) &&
-                        native.TryPrepare(worldRenderer, asset, out nativeFailure))
+                        native.TryPrepare(this, host, asset, out nativeFailure))
                     {
                         backend = native;
                         if (!ValidateLayerHitTestCapability(out string layerFailure))
@@ -3491,11 +3497,6 @@ namespace BabyCheese.Lottie
                     nativeFailure = "no ThorVG binary is available for this platform";
                 WarnAboutFallback(nativeFailure);
             }
-            else if (tryNative)
-            {
-                WarnAboutFallback("native Canvas texture presentation is unavailable");
-            }
-
             var managed = new ManagedMeshBackend();
             if (!managed.Supports(asset, RenderPath.Mesh))
             {
@@ -3596,14 +3597,7 @@ namespace BabyCheese.Lottie
                 return true;
             if (backend is ThorVGBackend native)
             {
-                if (host is not LottieRenderer worldRenderer)
-                {
-                    Debug.LogWarning(
-                        "Lottie binding update failed: native Canvas binding updates are unavailable.",
-                        host.Context);
-                    return false;
-                }
-                if (!native.TryApplyBindings(worldRenderer, out string failure))
+                if (!native.TryApplyBindings(this, out string failure))
                 {
                     Debug.LogWarning($"Lottie binding update failed: {failure}", host.Context);
                     return false;
@@ -3697,12 +3691,7 @@ namespace BabyCheese.Lottie
                 failure = "dynamic text requires the Native backend on an active renderer";
                 return false;
             }
-            if (host is not LottieRenderer worldRenderer)
-            {
-                failure = "dynamic native text is unavailable on the Canvas render surface";
-                return false;
-            }
-            if (!native.TryValidateRuntimeTextState(worldRenderer, out failure))
+            if (!native.TryValidateRuntimeTextState(this, out failure))
                 return false;
 
             attemptedReprepare = true;

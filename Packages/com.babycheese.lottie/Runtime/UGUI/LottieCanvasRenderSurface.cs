@@ -10,12 +10,14 @@ namespace BabyCheese.Lottie.UGUI
     internal sealed class LottieCanvasRenderSurface : ILottieRenderSurface, IDisposable
     {
         private const string MaterialResourcePath = "BabyCheese/LottieUI";
+        private const string NativeMaterialResourcePath = "BabyCheese/LottieUINative";
         private const string CompatibleShaderName = "BabyCheese/Lottie/UI";
         private const int MaximumRenderDrivenLayers = 16;
 
         private static readonly int GradientAtlasPropertyId =
             Shader.PropertyToID("_LottieGradientAtlas");
         private static readonly int MainTexturePropertyId = Shader.PropertyToID("_MainTex");
+        private static readonly int UseTexturePropertyId = Shader.PropertyToID("_UseTexture");
         private readonly LottieGraphic owner;
         private readonly List<LottieCanvasChunkGraphic> contentGraphics =
             new List<LottieCanvasChunkGraphic>();
@@ -30,8 +32,12 @@ namespace BabyCheese.Lottie.UGUI
         private Mesh sharedFrameMesh;
         private Material preparedMaterial;
         private Material managedMaterial;
+        private Material nativeMaterial;
+        private bool ownsNativeMaterial;
+        private bool usesMaterialOverride;
         private LottieCanvasDynamicMesh renderDrivenMesh;
         private LottieCanvasDynamicMesh morphMesh;
+        private Mesh nativeQuad;
         private LottieCanvasChunkGraphic backgroundGraphic;
         private Mesh backgroundMesh;
         private Mesh[] staticMeshes = Array.Empty<Mesh>();
@@ -83,6 +89,7 @@ namespace BabyCheese.Lottie.UGUI
             sharedFrameMesh = null;
             preparedMaterial = null;
             managedMaterial = null;
+            usesMaterialOverride = false;
             EnsureCanvasChannels();
             ApplyLayout();
             ApplyGraphicState();
@@ -114,6 +121,7 @@ namespace BabyCheese.Lottie.UGUI
                 candidateOverride = null;
             }
             preparedMaterial = candidateOverride != null ? candidateOverride : packageMaterial;
+            usesMaterialOverride = candidateOverride != null;
             return true;
         }
 
@@ -209,8 +217,52 @@ namespace BabyCheese.Lottie.UGUI
 
         public void PrepareNative(LottieAsset candidate, Texture texture)
         {
-            throw new InvalidOperationException(
-                "Native texture presentation is not available on the managed Canvas surface.");
+            if (candidate == null)
+                throw new ArgumentNullException(nameof(candidate));
+            if (texture == null)
+                throw new ArgumentNullException(nameof(texture));
+            if (preparedMaterial == null)
+                throw new InvalidOperationException("The Lottie Canvas material is not prepared.");
+
+            ReleaseNativePresentation();
+            if (usesMaterialOverride)
+            {
+                nativeMaterial = new Material(preparedMaterial)
+                {
+                    name = $"{preparedMaterial.name} (Native Lottie Canvas)",
+                    hideFlags = HideFlags.DontSave
+                };
+                nativeMaterial.SetFloat(UseTexturePropertyId, 1f);
+                ownsNativeMaterial = true;
+            }
+            else
+            {
+                nativeMaterial = Resources.Load<Material>(NativeMaterialResourcePath);
+                if (nativeMaterial == null)
+                {
+                    throw new InvalidOperationException(
+                        $"The package UGUI native material resource '{NativeMaterialResourcePath}' is missing.");
+                }
+                if (!IsCompatibleMaterial(nativeMaterial, out string failure) ||
+                    nativeMaterial.GetFloat(UseTexturePropertyId) <= 0.5f)
+                {
+                    if (string.IsNullOrEmpty(failure))
+                        failure = "native texture mode is disabled";
+                    nativeMaterial = null;
+                    throw new InvalidOperationException(
+                        $"The package UGUI native material resource '{NativeMaterialResourcePath}' " +
+                        $"is incompatible: {failure}");
+                }
+            }
+
+            nativeQuad = CreateNativeQuad(candidate);
+            LottieCanvasChunkGraphic graphic = EnsureContentGraphic(0);
+            if (!graphic.gameObject.activeSelf)
+                graphic.gameObject.SetActive(true);
+            graphic.SetDirectTexture(texture);
+            graphic.SetDirectMesh(nativeQuad);
+            ApplyGraphicState(graphic);
+            DisableContentAfter(1);
         }
 
         public void PresentBackground(LottieAsset candidate, Color color)
@@ -250,6 +302,7 @@ namespace BabyCheese.Lottie.UGUI
             displayedFrame = -1;
             for (var index = 0; index < contentGraphics.Count; index++)
             {
+                contentGraphics[index].ClearDirectTexture();
                 contentGraphics[index].ClearDirectMesh();
                 contentGraphics[index].gameObject.SetActive(false);
             }
@@ -258,6 +311,7 @@ namespace BabyCheese.Lottie.UGUI
                 backgroundGraphic.ClearDirectMesh();
                 backgroundGraphic.gameObject.SetActive(false);
             }
+            ReleaseNativePresentation();
         }
 
         internal void ApplyLayout()
@@ -290,9 +344,10 @@ namespace BabyCheese.Lottie.UGUI
                 return false;
             }
             if (!material.HasProperty(MainTexturePropertyId) ||
-                !material.HasProperty(GradientAtlasPropertyId))
+                !material.HasProperty(GradientAtlasPropertyId) ||
+                !material.HasProperty(UseTexturePropertyId))
             {
-                failure = "shader is missing the Lottie texture or gradient properties";
+                failure = "shader is missing the Lottie texture, mode, or gradient properties";
                 return false;
             }
             return true;
@@ -315,6 +370,7 @@ namespace BabyCheese.Lottie.UGUI
             sharedFrameMesh = null;
             preparedMaterial = null;
             managedMaterial = null;
+            usesMaterialOverride = false;
         }
 
         private void PresentBakedMeshes()
@@ -393,7 +449,13 @@ namespace BabyCheese.Lottie.UGUI
                 return;
             if (graphic.color != owner.color)
                 graphic.color = owner.color;
-            Material next = managedMaterial != null ? managedMaterial : preparedMaterial;
+            Material next = graphic == backgroundGraphic
+                ? preparedMaterial
+                : nativeMaterial != null
+                    ? nativeMaterial
+                    : managedMaterial != null
+                        ? managedMaterial
+                        : preparedMaterial;
             if (next != null && graphic.material != next)
                 graphic.material = next;
         }
@@ -489,6 +551,51 @@ namespace BabyCheese.Lottie.UGUI
             morphMesh?.Dispose();
             morphMesh = null;
             renderDrivenDirty = false;
+        }
+
+        private void ReleaseNativePresentation()
+        {
+            DestroyUnityObject(nativeQuad);
+            nativeQuad = null;
+            if (ownsNativeMaterial)
+                DestroyUnityObject(nativeMaterial);
+            nativeMaterial = null;
+            ownsNativeMaterial = false;
+        }
+
+        private static Mesh CreateNativeQuad(LottieAsset candidate)
+        {
+            float halfWidth = candidate.Width / 200f;
+            float halfHeight = candidate.Height / 200f;
+            var mesh = new Mesh
+            {
+                name = $"{candidate.name} (ThorVG Canvas Quad)",
+                hideFlags = HideFlags.DontSave,
+                vertices = new[]
+                {
+                    new Vector3(-halfWidth, -halfHeight),
+                    new Vector3(halfWidth, -halfHeight),
+                    new Vector3(halfWidth, halfHeight),
+                    new Vector3(-halfWidth, halfHeight)
+                },
+                uv = new[]
+                {
+                    new Vector2(0f, 1f),
+                    new Vector2(1f, 1f),
+                    new Vector2(1f, 0f),
+                    new Vector2(0f, 0f)
+                },
+                colors32 = new[]
+                {
+                    new Color32(255, 255, 255, 255),
+                    new Color32(255, 255, 255, 255),
+                    new Color32(255, 255, 255, 255),
+                    new Color32(255, 255, 255, 255)
+                },
+                triangles = new[] { 0, 2, 1, 0, 3, 2 }
+            };
+            mesh.RecalculateBounds();
+            return mesh;
         }
 
         private static void DestroyUnityObject(Object value)

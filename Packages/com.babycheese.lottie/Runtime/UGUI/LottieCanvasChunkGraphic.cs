@@ -8,9 +8,13 @@ namespace BabyCheese.Lottie.UGUI
     internal sealed class LottieCanvasChunkGraphic : MaskableGraphic
     {
         private Mesh directMesh;
+        private Texture directTexture;
 
         internal int MeshSubmissionCount { get; private set; }
         internal Mesh DirectMesh => directMesh;
+        public override Texture mainTexture => directTexture != null
+            ? directTexture
+            : base.mainTexture;
 
         internal void SetDirectMesh(Mesh mesh)
         {
@@ -23,6 +27,19 @@ namespace BabyCheese.Lottie.UGUI
         internal void ResubmitMesh()
         {
             SubmitMesh();
+        }
+
+        internal void SetDirectTexture(Texture texture)
+        {
+            if (directTexture == texture)
+                return;
+            directTexture = texture;
+            SetMaterialDirty();
+        }
+
+        internal void ClearDirectTexture()
+        {
+            SetDirectTexture(null);
         }
 
         internal void ClearDirectMesh()

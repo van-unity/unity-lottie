@@ -487,6 +487,7 @@ namespace BabyCheese.Lottie
         internal MeshFilter MeshFilter => WorldSurface.MeshFilter;
         internal MeshRenderer MeshRenderer => WorldSurface.MeshRenderer;
         internal ILottieRenderSurface RenderSurface => WorldSurface;
+        internal LottiePlaybackRuntime PlaybackRuntime => Runtime;
         internal LottieAnimatorController DebugController => Runtime.DebugController;
         internal LottieAnimatorTransition DebugActiveTransition =>
             Runtime.DebugActiveTransition;

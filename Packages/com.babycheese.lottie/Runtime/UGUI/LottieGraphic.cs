@@ -337,6 +337,9 @@ namespace BabyCheese.Lottie.UGUI
 
         internal Material MaterialOverride => m_Material;
         internal int MeshSubmissionCount => RenderSurface.MeshSubmissionCount;
+        internal int NativeTextureUploadCount => Runtime.NativeTextureUploadCount;
+        internal long NativeTextureUploadBytes => Runtime.NativeTextureUploadBytes;
+        internal bool NativeEvaluationPending => Runtime.NativeEvaluationPending;
 
         internal void WarnIncompatibleMaterial(Material candidate, string failure)
         {
@@ -485,5 +488,12 @@ namespace BabyCheese.Lottie.UGUI
         UnityEngine.Object ILottiePlaybackHost.Context => this;
         ILottieRenderSurface ILottiePlaybackHost.RenderSurface => RenderSurface;
         void ILottiePlaybackHost.ForgetPreparedMaterial() { }
+
+        internal void ReleaseResourcesForAssemblyReload()
+        {
+            runtime?.ReleaseResourcesForAssemblyReload();
+            renderSurface?.Dispose();
+            renderSurface = null;
+        }
     }
 }
