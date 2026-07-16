@@ -4,6 +4,86 @@ All notable changes to Baby Cheese Lottie are documented here. The package is
 pre-1.0; entries describe delivered behavior and do not imply universal Lottie
 or After Effects parity.
 
+## [0.3.0] - 2026-07-15
+
+### dotLottie v2 interaction and rendering integration
+
+- Added the optional `LottieInputSystemPointerAdapter` for Input System mouse,
+  pen, and multitouch input through an application-owned world-space Collider.
+  Screen rays are projected into top-left-origin composition coordinates under
+  rotation, non-uniform scale, and mirrored transforms; the renderer owns
+  enter/move/exit, press capture/cancel, release, and single-click synthesis.
+  Input-action cancellation clears pressed and hover state before any stale
+  release can route. Device-plus-touch-control identity and adapter-owned
+  renderer pointer ids keep simultaneous mouse, pen, and touch gestures
+  independent even when their raw integer ids would collide.
+  The existing host-routed pointer/event APIs remain available to custom input
+  systems and are deliberately not treated as trusted OS gestures.
+- Added exact, case-sensitive layer routing against the current layer oriented
+  bounding box. The managed lane uses owned root-layer baked/runtime-morph
+  geometry and evaluated transforms; nested, matte-composited, native-only, or
+  unowned managed layers fail visibly instead of becoming global interactions.
+  The native lane queries the current ThorVG paint OBB through the packaged
+  accessor ABI and honors Native Render Scale. Empty or zero-area OBBs do not
+  hit, and unavailable ABI/geometry makes the machine non-runnable with an
+  actionable diagnostic. Distinct names that collide in ThorVG's 32-bit
+  accessor id, plus the reserved id zero, fail closed instead of querying the
+  wrong paint.
+- Implemented `OpenUrl` security with the official safe defaults: trusted user
+  interaction required and an empty allowlist that blocks every URL. Added
+  transactional exact/wildcard allowlist configuration, strict absolute
+  `http`/`https` validation, trusted Click/PointerDown provenance, typed allowed
+  and blocked callbacks, and reentrant configuration ownership. The package
+  never calls `Application.OpenURL`; HTML targets remain request data for the
+  host to interpret.
+- Rendered state `backgroundColor` as u32 RGBA on a full-composition unlit quad
+  behind both managed and native output. The target color begins only when a
+  tween completes; states without a color restore the component Background,
+  and stop/controller swap/asset swap/disable restore or release the visual.
+  Fully transparent backgrounds remain disabled.
+- Kept behavior traces for state-machine ambiguities pinned to
+  [dotlottie-rs commit `b098d84`](https://github.com/LottieFiles/dotlottie-rs/commit/b098d84dbe5e1d24114c655d17d0469afe500069)
+  while treating the published [dotLottie v2.0 specification](https://dotlottie.io/spec/2.0/)
+  as the format contract.
+
+### Animator and Inspector experience
+
+- Expanded the imported-machine banner with package provenance, machine
+  id/name, manifest-initial status, read-only ownership, runnable diagnostics,
+  and a prominent **Extract Editable Copy…** action. Importer-owned graphs remain
+  immutable across reimport while retaining graph navigation and inspection.
+- Made extracted dotLottie controllers genuinely editable through serialized,
+  Undo/Redo-aware playback fields, ordered entry/exit actions, interactions,
+  typed operands, input defaults, guards, transition kind/duration/easing, and
+  transition priority. State/input identities and transition endpoints remain
+  protected from generic graph mutation so exact v2 references cannot be
+  corrupted.
+- Added textual Global/Any, Playback, Final, Immediate, and Tweened distinctions
+  rather than relying only on color. Live debug follows the selected matching
+  `LottieRenderer`, marks current state, active transition, and tween target,
+  and displays runtime input values without mutating imported data.
+- Expanded the renderer Inspector with explicit-controller precedence, embedded
+  machine selection and **Direct Animation** opt-out, Play Mode inputs/events,
+  current errors/tween status, component/state background ownership, and the URL
+  policy editor. The importer Inspector continues to list every machine with
+  its initial/runnable state and Open/Extract actions.
+
+### Platform boundary
+
+- Preserved the new serialized URL-policy type for high-stripping players and
+  kept Input System integration in an optional version-gated assembly; the core
+  runtime still has no `UnityEditor` or Newtonsoft JSON reference.
+- Checked-in native artifacts expose the ThorVG accessor/paint OBB symbols on
+  the shipped macOS, Android, WebGL, and iOS architectures. This release does
+  not infer Android-device or WebGL-browser execution of the new interaction
+  path from symbol presence or build success; exact build/run evidence remains
+  in `RUN_REPORT.md`. Windows/Linux still have no packaged native lane, and
+  managed exact-layer support retains the geometry limits described above.
+- Automated runtime, allocation, and build-only evidence is recorded in
+  `RUN_REPORT.md`. The full manual UX matrix and same-JSON official-player
+  scenario comparison were not completed in this implementation run, so this
+  entry does not claim final Task 3 release certification.
+
 ## [0.2.0] - 2026-07-15
 
 ### Animator-style Lottie state machines

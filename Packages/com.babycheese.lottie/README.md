@@ -5,9 +5,9 @@ playing them on world-space `MeshRenderer` objects in URP. It combines a
 managed mesh fast lane with a native ThorVG parity lane and records the route,
 features, and fallback limits on every imported `LottieAsset`.
 
-The package is pre-1.0. It implements the complete workflow described below,
-but it does not claim pixel identity with After Effects or universal coverage
-of every vendor extension. Inspect `LottieAsset.FeatureReport` and
+The package is pre-1.0. It implements the workflow described below, but it does
+not claim pixel identity with After Effects or universal coverage of every
+vendor extension. Inspect `LottieAsset.FeatureReport` and
 `ImportDiagnostic` for each production animation.
 
 ## Requirements
@@ -18,6 +18,9 @@ of every vendor extension. Inspect `LottieAsset.FeatureReport` and
   and HDRP are outside this package's scope.
 - The dependencies declared by `package.json`: Burst 1.8.28, Collections
   2.6.2, Mathematics 1.3.3, Newtonsoft JSON 3.2.1, and URP 17.3.0.
+- Optional: Unity Input System 1.0 or newer for automatic mouse, pen, and touch
+  routing through `LottieInputSystemPointerAdapter`. The host-routed pointer API
+  has no Input System dependency.
 
 The package is designed for Mono editor use, CoreCLR-compatible runtime code,
 and IL2CPP/AOT players. Runtime interop uses source-generated
@@ -148,9 +151,19 @@ sub-state machines.
 
 ### Embedded dotLottie v2 runtime
 
-Embedded machines remain opt-in so assigning a `.lottie` asset does not change
-existing direct-animation playback. Select the manifest initial machine or an
-exact id, then use the typed API:
+The importer follows the published
+[dotLottie v2.0 specification](https://dotlottie.io/spec/2.0/) for embedded
+machines. Transition priority, Tweened timing/input locking, non-positive speed,
+and final/global routing ambiguities are covered by local golden traces pinned
+to [dotlottie-rs commit `b098d84`](https://github.com/LottieFiles/dotlottie-rs/commit/b098d84dbe5e1d24114c655d17d0469afe500069),
+not by a production dependency on the Rust or web player.
+
+Embedded machines remain opt-in, so assigning a `.lottie` asset preserves
+existing direct-animation playback. In the renderer Inspector, choose a named
+machine (the manifest initial machine is marked) or choose **Direct Animation
+(No State Machine)**. An explicitly assigned `Controller` always has priority;
+its embedded selection remains only as the fallback used after that Controller
+is cleared. Selection loads a machine but does not start it:
 
 ```csharp
 renderer.Asset = importedDotLottie;
@@ -164,12 +177,12 @@ renderer.SetBooleanInput("ready", true);
 renderer.FireEvent("submit");
 ```
 
-An explicitly assigned `Controller` has priority over a selected embedded
-machine. `ClearEmbeddedStateMachine` returns to direct playback. Runtime status,
-active machine id/current state, typed getters, explicit state override, and
-host-routed pointer events are available on `LottieRenderer`. Host pointer
-events use composition coordinates and an optional exact layer name; a
-layer-scoped interaction never runs without that matching name.
+`SelectEmbeddedStateMachine`/`LoadEmbeddedStateMachine` match the manifest id
+exactly; `SelectInitialEmbeddedStateMachine`/`LoadInitialEmbeddedStateMachine`
+select the manifest initial machine. `ClearEmbeddedStateMachine` is the direct
+animation opt-out. Runtime status, active machine id/current state, typed
+getters, explicit state override, and synchronous state/input/custom/error
+events are available on `LottieRenderer`.
 
 Callbacks are synchronous. Transition notification precedes source exit
 actions/state-exit notification; immediate target assignment precedes
@@ -178,11 +191,131 @@ controller, asset, input, or state request invalidates the older in-flight
 commit. Event inputs use one last-write-wins slot and are retained when target
 preparation fails.
 
-Task 2 deliberately does not call `Application.OpenURL`. `OpenUrlRequested` is
-followed by `OpenUrlBlocked` and `StateMachineError` under the empty default-deny
-policy. Automatic Unity pointer capture/hit testing, configurable URL
-allowlists/provenance, and actual state `backgroundColor` rendering are Task 3
-boundaries; background data is exposed but not drawn yet.
+### Pointer input and exact layer regions
+
+For automatic world-space input, install Unity's Input System package and add
+`LottieInputSystemPointerAdapter` to the same GameObject as `LottieRenderer`.
+Add a 3D Collider and assign it to **Hit Collider**, or leave the field empty to
+use a Collider on the same GameObject. A centered `BoxCollider` is the simplest
+setup: keep its local X/Y size synchronized to `Asset.Width / 100` by
+`Asset.Height / 100` and give Z a small positive thickness. Assign **Event
+Camera** when input should not use `Camera.main`.
+
+Every enabled adapter observes the global Input System pointer actions and tests
+only its assigned Collider. Keep automatic-input Colliders non-overlapping and
+unoccluded for a given screen ray. Applications that need centralized sorting,
+occlusion, UI priority, or multiple overlapping Lottie targets should perform
+their own pick and use the host-routed APIs below.
+
+The adapter routes Input System mouse, pen, and each touch independently. The
+Collider decides whether the pointer is over the renderer; the renderer's plane
+projection produces top-left-origin composition coordinates, where `(0, 0)` is
+the animation's top-left and `(Width, Height)` is its bottom-right. Rotation,
+non-uniform scale, and negative/mirrored axes are supported. Presses capture the
+pointer until Up or Cancel, and one Click is synthesized only when the release
+returns over the same renderer. A layer-scoped Click tests that layer's current
+OBB after PointerUp and enter/exit actions finish; layer membership at Down does
+not replace the reference runtime's Click-time hit test.
+
+Custom input systems can keep the same renderer-owned capture semantics:
+
+```csharp
+Ray ray = eventCamera.ScreenPointToRay(screenPosition);
+if (renderer.TryProjectPointerRay(ray, out Vector2 compositionPoint))
+{
+    bool isOver = targetCollider.Raycast(ray, out _, float.PositiveInfinity);
+    renderer.PostStateMachinePointer(pointerId, phase, compositionPoint, isOver);
+}
+```
+
+`phase` is `Move`, `Down`, `Up`, or `Cancel`; keep `pointerId` stable through a
+gesture and supply `isOver` from the host's current target test. A host that
+already owns capture and exact layer selection can instead post one semantic
+event with `PostStateMachineEvent(type, compositionPoint, "Exact Layer Name")`;
+do not post both APIs for the same gesture. Public host-routed calls are
+intentionally not trusted OS interaction provenance for URL authorization. The
+Input System adapter is the built-in trusted boundary.
+
+Layer names match exactly and case-sensitively. "Exact" identifies the authored
+layer and tests its current oriented bounding box (OBB); it is not per-pixel
+alpha or path-fill testing. On the managed lane, automatic layer input requires
+a root-composition layer with owned baked or runtime-morph geometry and an
+invertible evaluated transform. Nested-composition, matte-composited,
+native-only, or unowned managed layers fail preparation with a visible
+`StateMachineError`. The native lane uses the current ThorVG paint OBB at the
+asset's Native Render Scale. Missing/empty/zero-area paints do not hit. If OBBs
+overlap, scoped Down/Up/Click actions run for every hit interaction in declaration
+order. PointerEnter/PointerExit follow the pinned runtime's ordered single-current-
+layer scan, so listener order determines the active layer and later exit target.
+
+### Open URL security
+
+The defaults match the official
+[dotLottie web state-machine policy](https://github.com/LottieFiles/dotlottie-web/wiki/State-Machines#statemachineconfig-options):
+trusted user interaction is required and the empty allowlist blocks every URL.
+Import, state entry/exit, completion, and programmatic/host-routed events cannot
+open a URL under those defaults. The package never calls
+`Application.OpenURL`; an allowed action emits `OpenUrlRequested`, and the host
+owns the final platform operation and interpretation of `_blank`, `_self`,
+`_parent`, `_top`, or `_unfencedTop`.
+
+```csharp
+private void OnEnable()
+{
+    renderer.OpenUrlRequested += OnOpenUrlRequested;
+    renderer.OpenUrlBlocked += OnOpenUrlBlocked;
+
+    if (!renderer.ConfigureOpenUrlPolicy(
+            true,
+            new[] { "https://example.com/help/*" },
+            out string failure))
+    {
+        Debug.LogError(failure);
+    }
+}
+
+private void OnDisable()
+{
+    renderer.OpenUrlRequested -= OnOpenUrlRequested;
+    renderer.OpenUrlBlocked -= OnOpenUrlBlocked;
+}
+
+private static void OnOpenUrlRequested(LottieOpenUrlRequest request)
+{
+    // This is the app-owned platform boundary. Add any confirmation UX here.
+    Application.OpenURL(request.Url);
+}
+
+private static void OnOpenUrlBlocked(LottieOpenUrlRequest request)
+{
+    Debug.LogWarning(request.Diagnostic);
+}
+```
+
+Configuration is transactional: one invalid pattern leaves the last valid
+policy active. Only absolute `http`/`https` URLs are eligible. Credentials,
+whitespace/control characters, encoded controls, backslashes, malformed hosts,
+and dangerous schemes are rejected even by the full `*` pattern. Exact hosts
+do not match misleading suffixes; `https://*.example.com/*` is constrained to
+that DNS boundary, and resource wildcards are deterministic and case-sensitive.
+With **Require Interaction** enabled, only the built-in adapter's current
+PointerDown/Click pipeline can authorize a request. `OpenUrlBlocked` and
+`StateMachineError` expose denied requests and their diagnostics.
+
+### State backgrounds
+
+A PlaybackState `backgroundColor` is decoded as u32 RGBA in most-significant to
+least-significant byte order: `0x11223344` becomes
+`Color32(0x11, 0x22, 0x33, 0x44)`. The renderer draws it on an unlit
+full-composition quad one sorting order behind the animation on both managed and
+native paths. `BackgroundColor` is the component fallback used whenever the
+active state omits `backgroundColor`; `EffectiveBackgroundColor`,
+`HasStateBackgroundColor`, and `StateBackgroundColor` expose the resolved state.
+
+An immediate target applies its color on entry. A Tweened target keeps the
+source/component background until the tween completes. Stopping or replacing a
+state machine, switching assets/controllers, or disabling the component
+restores/releases state ownership. Alpha zero disables the background visual.
 
 ## Import pipeline
 
@@ -492,9 +625,28 @@ workflow without materializing the imported animation's large baked buffers.
 
 The **Lottie Animator** window provides the reusable state graph, parameter
 rail, transition/state Inspector, controller validation, Project-window asset
-drop, native GraphView navigation, Undo/Redo, and selected-renderer Play Mode
-highlighting. The renderer Inspector opens its assigned controller directly and
-keeps direct single-animation assignment visibly separate from controller mode.
+drop, native GraphView navigation, and Undo/Redo. Imported dotLottie graphs show
+their package path, machine id/name, manifest-initial badge, read-only
+provenance, and runnable diagnostic beside **Extract Editable Copy…**. They can
+be selected, panned, zoomed, framed, and inspected, but reimport-owned data
+cannot be mutated.
+
+An extracted copy is a standalone asset. Its state playback options,
+entry/exit actions, ordered interactions, typed operands, input defaults,
+guards, transition type/duration/easing, and transition priority are serialized
+Undo/Redo-aware fields. Exact v2 state/input identities and transition endpoints
+remain fixed, so generic graph creation/deletion cannot invalidate references.
+Global/Any, Playback, Final, Immediate, and Tweened semantics have textual
+labels in addition to color. In Play Mode, the window follows the selected
+matching renderer and marks current state, active transition, tween target, and
+live input values without writing runtime state back to the asset.
+
+The renderer Inspector exposes explicit-controller precedence, every embedded
+machine plus the **Direct Animation** opt-out, runtime inputs/events, active
+tween/errors, component/state background ownership, and transactional URL
+policy. The importer Inspector lists every embedded machine, marks the manifest
+initial machine, reports validation/runnable state, and provides Open/Extract
+actions.
 
 The `World-Space Playback` sample can be imported through Package Manager.
 
@@ -512,6 +664,16 @@ The `World-Space Playback` sample can be imported through Package Manager.
   reordering within a unit.
 - No Windows/Linux native libraries are included. Their managed fallback cannot
   render text-only or other native-only content.
+- Automatic layer interactions use current per-layer OBBs, not pixel-alpha or
+  path-fill containment. Managed OBB ownership is limited to eligible root
+  layers; nested, matte/native-only, and unowned layers are rejected rather than
+  treated as global. Native OBB queries require the packaged ThorVG accessor
+  symbols and a prepared paint; accessor-id collisions and the reserved zero id
+  are rejected rather than risking a different layer's paint.
+- `LottieInputSystemPointerAdapter` is compiled only when Unity's Input System
+  package is present and requires an application-sized 3D Collider. It does not
+  add UGUI/EventSystem support, arbitrate overlapping/occluded automatic-input
+  Colliders, or resize the Collider when the asset changes.
 - iOS and WebGL use `__Internal`; a missing/stripped archive or entry point is a
   player link failure and cannot be recovered by managed runtime fallback.
 - iOS signed-device runtime, Windows/Linux players, CoreCLR players,
@@ -520,7 +682,7 @@ The `World-Space Playback` sample can be imported through Package Manager.
 
 ## Verification status
 
-The latest Unity `6000.3.10f1` certification executed 371 EditMode tests
+The completed pre-0.3 Unity `6000.3.10f1` baseline executed 371 EditMode tests
 (356 passed, 15 intentionally skipped, 0 failed) and passed all 64 macOS Metal
 PlayMode tests with no failures or inconclusive results. Focused Animator
 fixtures passed 12/12 EditMode and 8/8 PlayMode checks; focused dotLottie v2
@@ -543,6 +705,13 @@ four-canvas concurrency stress passed; benchmark results are in
 `RUN_REPORT.md`. The iOS export completed a signing-disabled device link
 with the exact isolated archive, zero duplicate/package warnings, and no static
 archive embedded in the app; no signing identity/device was available.
+
+The 0.3 automated interaction, security, background, Animator, and AOT matrix
+is recorded in `RUN_REPORT.md`. Android and WebGL high-stripping builds root the
+public APIs but do not execute them; no 0.3 Android-device or WebGL-browser
+interaction run was performed. The remaining manual UX and same-JSON
+official-player comparisons are also listed there, so no final Task 3 release
+certification is inferred from the green automated/build results.
 
 See [RUN_REPORT.md](RUN_REPORT.md) for exact evidence and hardware boundaries,
 and [CHANGELOG.md](CHANGELOG.md) for the delivered feature list.

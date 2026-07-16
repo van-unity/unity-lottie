@@ -14,6 +14,7 @@ namespace BabyCheese.Lottie.Editor
     {
         private const float ParametersWidth = 230f;
         private const float InspectorWidth = 300f;
+        private const string RuntimeValueLabelName = "lottie-runtime-input-value";
 
         [SerializeField] private LottieAnimatorController controller;
 
@@ -151,8 +152,8 @@ namespace BabyCheese.Lottie.Editor
         private void BuildReadOnlyBanner()
         {
             readOnlyBanner = new VisualElement();
-            readOnlyBanner.style.flexDirection = FlexDirection.Row;
-            readOnlyBanner.style.alignItems = Align.Center;
+            readOnlyBanner.style.flexDirection = FlexDirection.Column;
+            readOnlyBanner.style.alignItems = Align.Stretch;
             readOnlyBanner.style.paddingLeft = 10f;
             readOnlyBanner.style.paddingRight = 8f;
             readOnlyBanner.style.paddingTop = 6f;
@@ -162,9 +163,12 @@ namespace BabyCheese.Lottie.Editor
                 : new Color(1f, 0.82f, 0.45f);
             readOnlyLabel = new Label();
             readOnlyLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-            readOnlyLabel.style.flexGrow = 1f;
+            readOnlyLabel.style.minWidth = 0f;
+            readOnlyLabel.style.whiteSpace = WhiteSpace.Normal;
             readOnlyBanner.Add(readOnlyLabel);
             var extract = new Button(ExtractEditableCopy) { text = "Extract Editable Copy…" };
+            extract.style.alignSelf = Align.FlexEnd;
+            extract.style.marginTop = 4f;
             extract.tooltip = "Create an independent standalone controller that reimport will not overwrite.";
             readOnlyBanner.Add(extract);
             rootVisualElement.Add(readOnlyBanner);
@@ -304,15 +308,18 @@ namespace BabyCheese.Lottie.Editor
         {
             string activeStateId = string.Empty;
             string activeStateName = string.Empty;
+            string activeTransitionId = string.Empty;
+            string tweenTargetStateId = string.Empty;
+            string tweenTargetStateName = string.Empty;
             bool waitingForSelection = false;
+            LottieRenderer renderer = null;
             if (EditorApplication.isPlaying && controller != null)
             {
-                LottieRenderer renderer = null;
                 if (Selection.activeGameObject != null)
                 {
                     LottieRenderer selectedRenderer =
                         Selection.activeGameObject.GetComponent<LottieRenderer>();
-                    if (selectedRenderer != null && selectedRenderer.Controller == controller)
+                    if (selectedRenderer != null && selectedRenderer.DebugController == controller)
                         renderer = selectedRenderer;
                 }
 
@@ -320,6 +327,10 @@ namespace BabyCheese.Lottie.Editor
                 {
                     activeStateId = renderer.CurrentStateId;
                     activeStateName = renderer.CurrentStateName;
+                    activeTransitionId = renderer.DebugActiveTransition?.Id ?? string.Empty;
+                    tweenTargetStateName = renderer.DebugTweenTargetStateName;
+                    tweenTargetStateId = controller.FindStateByName(tweenTargetStateName)?.Id ??
+                                         string.Empty;
                 }
                 else
                 {
@@ -327,15 +338,78 @@ namespace BabyCheese.Lottie.Editor
                 }
             }
 
-            graphView?.SetActiveState(activeStateId);
+            graphView?.SetLiveState(activeStateId, activeTransitionId, tweenTargetStateId);
+            RefreshLiveInputValues(renderer);
             if (liveStateLabel != null)
             {
-                liveStateLabel.text = !string.IsNullOrEmpty(activeStateName)
-                    ? $"Playing: {activeStateName}"
+                liveStateLabel.text = !string.IsNullOrEmpty(tweenTargetStateName)
+                    ? $"Tween: {activeStateName} → {tweenTargetStateName}"
+                    : !string.IsNullOrEmpty(activeStateName)
+                    ? $"{renderer.StateMachineStatus}: {activeStateName}"
                     : waitingForSelection
                         ? "Select a matching renderer for live state"
                         : string.Empty;
             }
+        }
+
+        private void RefreshLiveInputValues(LottieRenderer renderer)
+        {
+            if (parametersScroll == null || controller == null)
+                return;
+            foreach (VisualElement row in parametersScroll.Children())
+            {
+                if (row.userData is not string parameterId)
+                    continue;
+                LottieAnimatorParameter parameter = controller.FindParameterById(parameterId);
+                Label valueLabel = row.Q<Label>(RuntimeValueLabelName);
+                if (parameter == null || valueLabel == null)
+                    continue;
+
+                valueLabel.text = FormatInputValue(parameter, renderer, out bool isLive);
+                valueLabel.tooltip = isLive
+                    ? "Current runtime value from the selected LottieRenderer."
+                    : "Serialized input default.";
+                valueLabel.style.unityFontStyleAndWeight = isLive
+                    ? FontStyle.Bold
+                    : FontStyle.Normal;
+            }
+        }
+
+        private static string FormatInputValue(
+            LottieAnimatorParameter parameter,
+            LottieRenderer renderer,
+            out bool isLive)
+        {
+            isLive = renderer != null && renderer.IsStateMachineRunning;
+            if (isLive)
+            {
+                switch (parameter.Type)
+                {
+                    case LottieAnimatorParameterType.Numeric
+                        when renderer.TryGetNumericInput(parameter.Name, out double numeric):
+                        return numeric.ToString("R");
+                    case LottieAnimatorParameterType.String
+                        when renderer.TryGetStringInput(parameter.Name, out string text):
+                        return text;
+                    case LottieAnimatorParameterType.Boolean
+                        when renderer.TryGetBooleanInput(parameter.Name, out bool boolean):
+                        return boolean.ToString();
+                    case LottieAnimatorParameterType.Event:
+                        return "Event";
+                    default:
+                        isLive = false;
+                        break;
+                }
+            }
+
+            return parameter.Type switch
+            {
+                LottieAnimatorParameterType.Numeric => parameter.DefaultNumeric.ToString("R"),
+                LottieAnimatorParameterType.String => parameter.DefaultString,
+                LottieAnimatorParameterType.Boolean => parameter.DefaultBool.ToString(),
+                LottieAnimatorParameterType.Event => "Event",
+                _ => string.Empty
+            };
         }
 
         private void RefreshAll()
@@ -345,8 +419,7 @@ namespace BabyCheese.Lottie.Editor
             graphView.Populate(controller, selectedStateId, selectedTransitionId);
             RebuildParameters();
             RebuildInspector();
-            bool readOnly = IsReadOnly;
-            parameterAddMenu?.SetEnabled(controller != null && !readOnly);
+            parameterAddMenu?.SetEnabled(CanEditGraphStructure);
             UpdateStatus();
             RefreshLiveState();
         }
@@ -452,14 +525,10 @@ namespace BabyCheese.Lottie.Editor
                 importedName.style.flexGrow = 1f;
                 importedName.style.unityTextAlign = TextAnchor.MiddleLeft;
                 row.Add(importedName);
-                var importedValue = new Label(parameter.Type switch
+                var importedValue = new Label(FormatInputValue(parameter, null, out _))
                 {
-                    LottieAnimatorParameterType.Numeric => parameter.DefaultNumeric.ToString("R"),
-                    LottieAnimatorParameterType.String => parameter.DefaultString,
-                    LottieAnimatorParameterType.Boolean => parameter.DefaultBool.ToString(),
-                    LottieAnimatorParameterType.Event => "Event",
-                    _ => string.Empty
-                });
+                    name = RuntimeValueLabelName
+                };
                 importedValue.style.maxWidth = 80f;
                 row.Add(importedValue);
                 return row;
@@ -782,16 +851,33 @@ namespace BabyCheese.Lottie.Editor
             AddInspectorTitle("dotLottie v2", controller.MachineName);
             AddReadOnlyLine("Machine ID", controller.MachineId);
             AddReadOnlyLine("Initial Machine", controller.IsManifestInitial ? "Yes" : "No");
+            AddReadOnlyLine("Ownership", IsReadOnly ? "Imported package data (read-only)" : "Editable copy");
+            AddReadOnlyLine("Package Asset", AssetDatabase.GetAssetPath(controller));
             AddReadOnlyLine("Source", controller.SourcePath);
             AddReadOnlyLine("SHA-256", controller.SourceHash);
             AddReadOnlyLine("Source Bytes", controller.SourceJsonUtf8.Length.ToString());
-            inspectorScroll.Add(Help(
-                controller.ExecutionDiagnostic,
-                HelpBoxMessageType.Warning));
+            inspectorScroll.Add(controller.IsRunnable
+                ? Help("Runnable with the current imported data.", HelpBoxMessageType.Info)
+                : Help(controller.ExecutionDiagnostic, HelpBoxMessageType.Warning));
             if (!string.IsNullOrEmpty(controller.SourceDiagnostic))
                 inspectorScroll.Add(Help(controller.SourceDiagnostic, HelpBoxMessageType.Info));
 
             AddSectionLabel("Interactions");
+            if (!IsReadOnly)
+            {
+                var serialized = new SerializedObject(controller);
+                SerializedProperty interactionsProperty = serialized.FindProperty("interactions");
+                AddSerializedInspector(
+                    "Edit dotLottie interactions",
+                    serialized,
+                    () => EditorGUILayout.PropertyField(
+                        interactionsProperty,
+                        new GUIContent("Ordered Interactions"),
+                        true));
+                AddCurrentValidationMessage();
+                return;
+            }
+
             ReadOnlySpan<LottieAnimatorInteraction> interactions = controller.Interactions;
             if (interactions.Length == 0)
                 inspectorScroll.Add(Help("No interactions.", HelpBoxMessageType.None));
@@ -811,6 +897,35 @@ namespace BabyCheese.Lottie.Editor
         private void DrawDotLottieStateInspector(LottieAnimatorState state)
         {
             AddInspectorTitle(state.Kind.ToString(), state.Name);
+            AddReadOnlyLine("State ID", state.Id);
+            if (!IsReadOnly)
+            {
+                var serialized = new SerializedObject(controller);
+                SerializedProperty stateProperty = FindSerializedElement(
+                    serialized,
+                    "states",
+                    state.Id);
+                if (stateProperty == null)
+                {
+                    inspectorScroll.Add(Help(
+                        "The selected state no longer exists in the serialized graph.",
+                        HelpBoxMessageType.Warning));
+                    return;
+                }
+
+                AddSerializedInspector(
+                    "Edit dotLottie playback state",
+                    serialized,
+                    () => DrawDotLottieStateProperties(stateProperty));
+                inspectorScroll.Add(Help(
+                    "State identity is fixed so transition, initial-state, and completion references remain exact. " +
+                    "Playback and ordered action data are editable.",
+                    HelpBoxMessageType.Info));
+                DrawOutgoingTransitions(state.Id, "Ordered Transitions");
+                AddCurrentValidationMessage();
+                return;
+            }
+
             AddReadOnlyLine("Animation ID", state.AnimationId);
             AddReadOnlyLine(
                 "Resolved Motion",
@@ -837,6 +952,57 @@ namespace BabyCheese.Lottie.Editor
         {
             AddInspectorTitle("Input", input.Name);
             AddReadOnlyLine("Type", input.Type.ToString());
+            if (!IsReadOnly)
+            {
+                var serialized = new SerializedObject(controller);
+                SerializedProperty inputProperty = FindSerializedElement(
+                    serialized,
+                    "parameters",
+                    input.Id);
+                if (inputProperty == null)
+                {
+                    inspectorScroll.Add(Help(
+                        "The selected input no longer exists in the serialized graph.",
+                        HelpBoxMessageType.Warning));
+                    return;
+                }
+
+                AddSerializedInspector(
+                    "Edit dotLottie input default",
+                    serialized,
+                    () =>
+                    {
+                        switch (input.Type)
+                        {
+                            case LottieAnimatorParameterType.Numeric:
+                                EditorGUILayout.PropertyField(
+                                    inputProperty.FindPropertyRelative("defaultNumeric"),
+                                    new GUIContent("Initial Value"));
+                                break;
+                            case LottieAnimatorParameterType.String:
+                                EditorGUILayout.PropertyField(
+                                    inputProperty.FindPropertyRelative("defaultString"),
+                                    new GUIContent("Initial Value"));
+                                break;
+                            case LottieAnimatorParameterType.Boolean:
+                                EditorGUILayout.PropertyField(
+                                    inputProperty.FindPropertyRelative("defaultBool"),
+                                    new GUIContent("Initial Value"));
+                                break;
+                            case LottieAnimatorParameterType.Event:
+                                EditorGUILayout.HelpBox(
+                                    "Event inputs have no persistent initial value.",
+                                    MessageType.Info);
+                                break;
+                        }
+                    });
+                inspectorScroll.Add(Help(
+                    "Input name and type are fixed so guards, actions, and input references remain exact.",
+                    HelpBoxMessageType.Info));
+                AddCurrentValidationMessage();
+                return;
+            }
+
             switch (input.Type)
             {
                 case LottieAnimatorParameterType.Numeric:
@@ -861,6 +1027,34 @@ namespace BabyCheese.Lottie.Editor
                 $"{StateName(transition.SourceStateId)} → {StateName(transition.DestinationStateId)}");
             AddReadOnlyLine("Source", StateName(transition.SourceStateId));
             AddReadOnlyLine("Destination", StateName(transition.DestinationStateId));
+            if (!IsReadOnly)
+            {
+                var serialized = new SerializedObject(controller);
+                SerializedProperty transitionProperty = FindSerializedElement(
+                    serialized,
+                    "transitions",
+                    transition.Id);
+                if (transitionProperty == null)
+                {
+                    inspectorScroll.Add(Help(
+                        "The selected transition no longer exists in the serialized graph.",
+                        HelpBoxMessageType.Warning));
+                    return;
+                }
+
+                AddTransitionPriority(transition);
+                AddSerializedInspector(
+                    "Edit dotLottie transition",
+                    serialized,
+                    () => DrawDotLottieTransitionProperties(transitionProperty));
+                inspectorScroll.Add(Help(
+                    "Transition endpoints are fixed so state references remain exact. Use the priority arrows " +
+                    "to change evaluation order.",
+                    HelpBoxMessageType.Info));
+                AddCurrentValidationMessage();
+                return;
+            }
+
             if (transition.Kind == LottieAnimatorTransitionKind.Tweened)
             {
                 AddReadOnlyLine("Duration", transition.Duration.ToString("R") + " s");
@@ -920,6 +1114,187 @@ namespace BabyCheese.Lottie.Editor
                 LottieAnimatorOperandKind.InputReference => "$" + operand.InputName,
                 _ => "(none)"
             };
+        }
+
+        private void DrawDotLottieStateProperties(SerializedProperty stateProperty)
+        {
+            SerializedProperty animationId = stateProperty.FindPropertyRelative("animationId");
+            SerializedProperty motion = stateProperty.FindPropertyRelative("motion");
+            string nextAnimationId = EditorGUILayout.DelayedTextField(
+                "Animation ID",
+                animationId.stringValue);
+            if (!string.Equals(nextAnimationId, animationId.stringValue, StringComparison.Ordinal))
+            {
+                animationId.stringValue = nextAnimationId ?? string.Empty;
+                if (motion.objectReferenceValue is LottieAsset currentMotion &&
+                    !string.Equals(
+                        currentMotion.AnimationId,
+                        animationId.stringValue,
+                        StringComparison.Ordinal))
+                {
+                    motion.objectReferenceValue = null;
+                }
+            }
+
+            var nextMotion = (LottieAsset)EditorGUILayout.ObjectField(
+                "Resolved Motion",
+                motion.objectReferenceValue,
+                typeof(LottieAsset),
+                false);
+            if (nextMotion != motion.objectReferenceValue)
+            {
+                motion.objectReferenceValue = nextMotion;
+                if (nextMotion != null)
+                    animationId.stringValue = nextMotion.AnimationId;
+            }
+
+            DrawOptionalSerializedField(stateProperty, "hasLoop", "loop", "Loop");
+            DrawOptionalSerializedField(
+                stateProperty,
+                "hasLoopCount",
+                "loopCount",
+                "Loop Count");
+            DrawOptionalSerializedField(
+                stateProperty,
+                "hasAutoplay",
+                "autoplay",
+                "Autoplay");
+            DrawOptionalSerializedField(stateProperty, "hasFinal", "final", "Final");
+            DrawOptionalSerializedField(
+                stateProperty,
+                "hasPlaybackMode",
+                "playbackMode",
+                "Playback Mode");
+            DrawOptionalSerializedField(
+                stateProperty,
+                "hasV2Speed",
+                "v2Speed",
+                "Speed");
+            DrawOptionalSerializedField(
+                stateProperty,
+                "hasSegment",
+                "segment",
+                "Segment");
+            DrawOptionalSerializedField(
+                stateProperty,
+                "hasBackgroundColor",
+                "backgroundColor",
+                "Background RGBA (u32)");
+
+            EditorGUILayout.Space(5f);
+            EditorGUILayout.PropertyField(
+                stateProperty.FindPropertyRelative("entryActions"),
+                new GUIContent("Entry Actions (ordered)"),
+                true);
+            EditorGUILayout.PropertyField(
+                stateProperty.FindPropertyRelative("exitActions"),
+                new GUIContent("Exit Actions (ordered)"),
+                true);
+        }
+
+        private static void DrawDotLottieTransitionProperties(
+            SerializedProperty transitionProperty)
+        {
+            SerializedProperty kind = transitionProperty.FindPropertyRelative("kind");
+            SerializedProperty duration = transitionProperty.FindPropertyRelative("duration");
+            SerializedProperty easing = transitionProperty.FindPropertyRelative("easing");
+            int previousKind = kind.enumValueIndex;
+            EditorGUILayout.PropertyField(kind, new GUIContent("Transition Type"));
+            if (kind.enumValueIndex == (int)LottieAnimatorTransitionKind.Tweened)
+            {
+                if (previousKind != kind.enumValueIndex && easing.arraySize != 4)
+                {
+                    easing.arraySize = 4;
+                    easing.GetArrayElementAtIndex(0).doubleValue = 0d;
+                    easing.GetArrayElementAtIndex(1).doubleValue = 0d;
+                    easing.GetArrayElementAtIndex(2).doubleValue = 1d;
+                    easing.GetArrayElementAtIndex(3).doubleValue = 1d;
+                }
+                EditorGUILayout.PropertyField(duration, new GUIContent("Duration (seconds)"));
+                EditorGUILayout.PropertyField(easing, new GUIContent("Cubic Bezier Easing"), true);
+            }
+
+            EditorGUILayout.Space(5f);
+            EditorGUILayout.PropertyField(
+                transitionProperty.FindPropertyRelative("conditions"),
+                new GUIContent("Ordered Guards (AND)"),
+                true);
+        }
+
+        private static void DrawOptionalSerializedField(
+            SerializedProperty owner,
+            string hasPropertyName,
+            string valuePropertyName,
+            string label)
+        {
+            SerializedProperty hasValue = owner.FindPropertyRelative(hasPropertyName);
+            SerializedProperty value = owner.FindPropertyRelative(valuePropertyName);
+            EditorGUILayout.PropertyField(hasValue, new GUIContent("Override " + label));
+            using (new EditorGUI.DisabledScope(!hasValue.boolValue))
+            {
+                EditorGUI.indentLevel++;
+                EditorGUILayout.PropertyField(value, new GUIContent(label), true);
+                EditorGUI.indentLevel--;
+            }
+        }
+
+        private void AddSerializedInspector(
+            string undoName,
+            SerializedObject serialized,
+            Action drawProperties)
+        {
+            var container = new IMGUIContainer(() =>
+            {
+                if (controller == null || IsReadOnly || serialized.targetObject == null)
+                    return;
+                serialized.UpdateIfRequiredOrScript();
+                EditorGUI.BeginChangeCheck();
+                drawProperties();
+                if (!EditorGUI.EndChangeCheck())
+                    return;
+
+                Undo.SetCurrentGroupName(undoName);
+                if (!serialized.ApplyModifiedProperties())
+                    return;
+                EditorUtility.SetDirty(controller);
+                UpdateStatus();
+                graphView?.schedule.Execute(() =>
+                    graphView.Populate(controller, selectedStateId, selectedTransitionId));
+                parametersScroll?.schedule.Execute(RebuildParameters);
+                Repaint();
+            });
+            container.style.marginTop = 2f;
+            container.style.marginBottom = 2f;
+            inspectorScroll.Add(container);
+        }
+
+        private static SerializedProperty FindSerializedElement(
+            SerializedObject serialized,
+            string arrayPropertyName,
+            string id)
+        {
+            SerializedProperty array = serialized.FindProperty(arrayPropertyName);
+            if (array == null || !array.isArray)
+                return null;
+            for (var index = 0; index < array.arraySize; index++)
+            {
+                SerializedProperty element = array.GetArrayElementAtIndex(index);
+                SerializedProperty elementId = element.FindPropertyRelative("id");
+                if (elementId != null && string.Equals(
+                        elementId.stringValue,
+                        id,
+                        StringComparison.Ordinal))
+                {
+                    return element;
+                }
+            }
+            return null;
+        }
+
+        private void AddCurrentValidationMessage()
+        {
+            if (!controller.TryValidate(out string failure))
+                inspectorScroll.Add(Help(failure, HelpBoxMessageType.Warning));
         }
 
         private void AddOptionalLine(string label, bool present, string value)
@@ -1280,6 +1655,10 @@ namespace BabyCheese.Lottie.Editor
 
         internal LottieAnimatorController Controller => controller;
         internal bool IsReadOnly => IsImporterOwnedController(controller);
+        internal bool CanEditGraphStructure =>
+            controller != null &&
+            !IsReadOnly &&
+            controller.SemanticMode == LottieAnimatorSemanticMode.UnityAuthored;
 
         internal static bool IsImporterOwnedController(LottieAnimatorController source)
         {
@@ -1381,15 +1760,23 @@ namespace BabyCheese.Lottie.Editor
             readOnlyBanner.style.display = readOnly ? DisplayStyle.Flex : DisplayStyle.None;
             if (readOnly && readOnlyLabel != null)
             {
-                string initial = controller.IsManifestInitial ? " • Initial" : string.Empty;
+                string initial = controller.IsManifestInitial ? " • INITIAL" : string.Empty;
+                string packagePath = AssetDatabase.GetAssetPath(controller);
+                string machineName = string.IsNullOrEmpty(controller.MachineName)
+                    ? controller.MachineId
+                    : controller.MachineName;
+                string runtime = controller.IsRunnable
+                    ? "Runnable"
+                    : "Not runnable: " + controller.ExecutionDiagnostic;
                 readOnlyLabel.text =
-                    $"Imported dotLottie v2 • {controller.MachineId}{initial} • Read-only";
+                    $"dotLottie v2 • {machineName} ({controller.MachineId}){initial} • Imported read-only\n" +
+                    $"{packagePath} → {controller.SourcePath} • {runtime}";
             }
         }
 
         internal void AddState(LottieAsset motion, Vector2 position)
         {
-            if (controller == null || IsReadOnly)
+            if (!CanEditGraphStructure)
                 return;
             LottieAnimatorState state = null;
             ChangeController(
@@ -1410,7 +1797,7 @@ namespace BabyCheese.Lottie.Editor
 
         internal void AddTransition(string sourceStateId, string destinationStateId)
         {
-            if (controller == null)
+            if (!CanEditGraphStructure)
                 return;
             LottieAnimatorTransition transition = null;
             ChangeController(
@@ -1431,6 +1818,8 @@ namespace BabyCheese.Lottie.Editor
 
         internal void RemoveState(string stateId)
         {
+            if (!CanEditGraphStructure)
+                return;
             selectedStateId = string.Empty;
             ChangeController(
                 "Delete Lottie Animator state",
@@ -1439,6 +1828,8 @@ namespace BabyCheese.Lottie.Editor
 
         internal void RemoveTransition(string transitionId)
         {
+            if (!CanEditGraphStructure)
+                return;
             selectedTransitionId = string.Empty;
             ChangeController(
                 "Delete Lottie Animator transition",
@@ -1447,6 +1838,8 @@ namespace BabyCheese.Lottie.Editor
 
         internal void SetDefaultState(string stateId)
         {
+            if (!CanEditGraphStructure)
+                return;
             ChangeController(
                 "Set default Lottie Animator state",
                 () => controller.SetDefaultState(stateId));
@@ -1471,7 +1864,7 @@ namespace BabyCheese.Lottie.Editor
 
         internal void SetAnyStatePosition(Vector2 position)
         {
-            if (controller == null || IsReadOnly)
+            if (!CanEditGraphStructure)
                 return;
             Undo.RecordObject(controller, "Move Lottie Animator Any State");
             controller.SetAnyStatePosition(position);
@@ -1480,7 +1873,7 @@ namespace BabyCheese.Lottie.Editor
 
         private void AddParameter(LottieAnimatorParameterType type)
         {
-            if (controller == null || IsReadOnly)
+            if (!CanEditGraphStructure)
                 return;
             LottieAnimatorParameter parameter = null;
             ChangeController(
@@ -1501,6 +1894,8 @@ namespace BabyCheese.Lottie.Editor
 
         private void RemoveParameter(string parameterId)
         {
+            if (!CanEditGraphStructure)
+                return;
             if (string.Equals(selectedParameterId, parameterId, StringComparison.Ordinal))
                 selectedParameterId = string.Empty;
             ChangeController(
@@ -1510,6 +1905,8 @@ namespace BabyCheese.Lottie.Editor
 
         private void AddCondition(string transitionId, string parameterId)
         {
+            if (!CanEditGraphStructure)
+                return;
             ChangeController(
                 "Add Lottie Animator condition",
                 () => controller.AddCondition(transitionId, parameterId));
@@ -1517,6 +1914,8 @@ namespace BabyCheese.Lottie.Editor
 
         private void RemoveCondition(string transitionId, int conditionIndex)
         {
+            if (!CanEditGraphStructure)
+                return;
             ChangeController(
                 "Delete Lottie Animator condition",
                 () => controller.RemoveCondition(transitionId, conditionIndex));
@@ -1564,6 +1963,8 @@ namespace BabyCheese.Lottie.Editor
         private LottieAnyStateNode anyStateNode;
         private bool suppressChanges;
         private string activeStateId = string.Empty;
+        private string activeTransitionId = string.Empty;
+        private string tweenTargetStateId = string.Empty;
 
         internal LottieAnimatorWindow Window => owner;
 
@@ -1601,6 +2002,7 @@ namespace BabyCheese.Lottie.Editor
             {
                 entryNode = new LottieEntryNode();
                 entryNode.SetReadOnly(owner.IsReadOnly);
+                entryNode.SetStructureEditable(owner.CanEditGraphStructure);
                 entryNode.SetPosition(new Rect(controller.EntryPosition, new Vector2(130f, 72f)));
                 AddElement(entryNode);
 
@@ -1620,6 +2022,7 @@ namespace BabyCheese.Lottie.Editor
                         continue;
                     var node = new LottieStateNode(this, state);
                     node.SetReadOnly(owner.IsReadOnly);
+                    node.SetStructureEditable(owner.CanEditGraphStructure);
                     node.SetPosition(new Rect(state.Position, new Vector2(190f, 86f)));
                     stateNodes.Add(state.Id, node);
                     AddElement(node);
@@ -1654,18 +2057,19 @@ namespace BabyCheese.Lottie.Editor
                         continue;
                     }
 
-                    var edge = new LottieTransitionEdge(transition.Id)
+                    var edge = new LottieTransitionEdge(transition)
                     {
                         output = output,
                         input = destination.Input
                     };
-                    if (owner.IsReadOnly)
+                    if (!owner.CanEditGraphStructure)
                         edge.capabilities &= ~Capabilities.Deletable;
                     ConnectAndAdd(edge);
                 }
 
+                string defaultStateId = controller.DefaultState?.Id ?? controller.DefaultStateId;
                 if (stateNodes.TryGetValue(
-                        controller.DefaultStateId,
+                        defaultStateId,
                         out LottieStateNode defaultState))
                 {
                     var entryEdge = new LottieEntryEdge
@@ -1681,10 +2085,19 @@ namespace BabyCheese.Lottie.Editor
                 {
                     pair.Value.SetAppearance(
                         string.Equals(
-                            controller.DefaultStateId,
+                            defaultStateId,
                             pair.Key,
                             StringComparison.Ordinal),
-                        string.Equals(activeStateId, pair.Key, StringComparison.Ordinal));
+                        string.Equals(activeStateId, pair.Key, StringComparison.Ordinal),
+                        string.Equals(tweenTargetStateId, pair.Key, StringComparison.Ordinal));
+                }
+
+                foreach (LottieTransitionEdge edge in graphElements.OfType<LottieTransitionEdge>())
+                {
+                    edge.SetLiveAppearance(string.Equals(
+                        activeTransitionId,
+                        edge.TransitionId,
+                        StringComparison.Ordinal));
                 }
 
                 if (stateNodes.TryGetValue(selectedStateId, out LottieStateNode selectedState))
@@ -1723,21 +2136,44 @@ namespace BabyCheese.Lottie.Editor
             ClearSelection();
         }
 
-        internal void SetActiveState(string stateId)
+        internal void SetLiveState(
+            string stateId,
+            string transitionId,
+            string targetStateId)
         {
-            string normalized = stateId ?? string.Empty;
-            if (string.Equals(activeStateId, normalized, StringComparison.Ordinal))
+            string normalizedState = stateId ?? string.Empty;
+            string normalizedTransition = transitionId ?? string.Empty;
+            string normalizedTarget = targetStateId ?? string.Empty;
+            if (string.Equals(activeStateId, normalizedState, StringComparison.Ordinal) &&
+                string.Equals(
+                    activeTransitionId,
+                    normalizedTransition,
+                    StringComparison.Ordinal) &&
+                string.Equals(tweenTargetStateId, normalizedTarget, StringComparison.Ordinal))
+            {
                 return;
-            activeStateId = normalized;
+            }
+            activeStateId = normalizedState;
+            activeTransitionId = normalizedTransition;
+            tweenTargetStateId = normalizedTarget;
             LottieAnimatorController controller = owner.Controller;
+            string defaultStateId = controller?.DefaultState?.Id ?? controller?.DefaultStateId;
             foreach (KeyValuePair<string, LottieStateNode> pair in stateNodes)
             {
                 pair.Value.SetAppearance(
                     controller != null && string.Equals(
-                        controller.DefaultStateId,
+                        defaultStateId,
                         pair.Key,
                         StringComparison.Ordinal),
-                    string.Equals(activeStateId, pair.Key, StringComparison.Ordinal));
+                    string.Equals(activeStateId, pair.Key, StringComparison.Ordinal),
+                    string.Equals(tweenTargetStateId, pair.Key, StringComparison.Ordinal));
+            }
+            foreach (LottieTransitionEdge edge in graphElements.OfType<LottieTransitionEdge>())
+            {
+                edge.SetLiveAppearance(string.Equals(
+                    activeTransitionId,
+                    edge.TransitionId,
+                    StringComparison.Ordinal));
             }
         }
 
@@ -1791,6 +2227,8 @@ namespace BabyCheese.Lottie.Editor
         public override List<Port> GetCompatiblePorts(Port startPort, NodeAdapter nodeAdapter)
         {
             var compatible = new List<Port>();
+            if (!owner.CanEditGraphStructure)
+                return compatible;
             foreach (Port port in ports)
             {
                 if (port == startPort || port.direction == startPort.direction)
@@ -1808,7 +2246,7 @@ namespace BabyCheese.Lottie.Editor
         public override void BuildContextualMenu(ContextualMenuPopulateEvent evt)
         {
             base.BuildContextualMenu(evt);
-            if (owner.Controller == null || owner.IsReadOnly || evt.target is GraphElement)
+            if (!owner.CanEditGraphStructure || evt.target is GraphElement)
                 return;
 
             Vector2 graphPosition = contentViewContainer.WorldToLocal(evt.mousePosition);
@@ -1826,7 +2264,7 @@ namespace BabyCheese.Lottie.Editor
         internal void AppendTransitionMenu(DropdownMenu menu, string sourceStateId)
         {
             LottieAnimatorController controller = owner.Controller;
-            if (controller == null || owner.IsReadOnly)
+            if (controller == null || !owner.CanEditGraphStructure)
                 return;
             ReadOnlySpan<LottieAnimatorState> states = controller.States;
             for (var index = 0; index < states.Length; index++)
@@ -1850,6 +2288,11 @@ namespace BabyCheese.Lottie.Editor
                 change.elementsToRemove?.Clear();
                 change.movedElements?.Clear();
                 return change;
+            }
+            if (!owner.CanEditGraphStructure)
+            {
+                change.edgesToCreate?.Clear();
+                change.elementsToRemove?.Clear();
             }
 
             if (change.edgesToCreate != null)
@@ -1933,7 +2376,7 @@ namespace BabyCheese.Lottie.Editor
 
         private void OnDragUpdated(DragUpdatedEvent evt)
         {
-            if (owner.Controller == null || owner.IsReadOnly ||
+            if (!owner.CanEditGraphStructure ||
                 !DragAndDrop.objectReferences.OfType<LottieAsset>().Any())
                 return;
             DragAndDrop.visualMode = DragAndDropVisualMode.Copy;
@@ -1942,7 +2385,7 @@ namespace BabyCheese.Lottie.Editor
 
         private void OnDragPerform(DragPerformEvent evt)
         {
-            if (owner.Controller == null || owner.IsReadOnly)
+            if (!owner.CanEditGraphStructure)
                 return;
             LottieAsset[] motions = DragAndDrop.objectReferences.OfType<LottieAsset>().ToArray();
             if (motions.Length == 0)
@@ -1966,6 +2409,7 @@ namespace BabyCheese.Lottie.Editor
     {
         private readonly LottieAnimatorGraphView graph;
         private readonly Label motionLabel;
+        private readonly Label liveBadge;
 
         internal string StateId { get; }
         internal Port Input { get; }
@@ -1976,7 +2420,7 @@ namespace BabyCheese.Lottie.Editor
             graph = owner;
             StateId = state.Id;
             title = state.Kind == LottieAnimatorStateKind.Global
-                ? "Any / " + state.Name
+                ? "GLOBAL / " + state.Name
                 : state.Name;
             viewDataKey = state.Id;
 
@@ -1996,8 +2440,20 @@ namespace BabyCheese.Lottie.Editor
             Output.portName = string.Empty;
             outputContainer.Add(Output);
 
+            string stateKind = state.Kind == LottieAnimatorStateKind.Global
+                ? "GLOBAL / ANY"
+                : state.HasFinal && state.Final
+                    ? "FINAL PLAYBACK"
+                    : "PLAYBACK";
+            var kindLabel = new Label(stateKind);
+            kindLabel.style.fontSize = 9f;
+            kindLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
+            kindLabel.style.unityTextAlign = TextAnchor.MiddleCenter;
+            kindLabel.style.opacity = 0.65f;
+            extensionContainer.Add(kindLabel);
+
             motionLabel = new Label(state.Kind == LottieAnimatorStateKind.Global
-                ? "Global State"
+                ? "Compatibility overrides"
                 : state.Motion != null
                     ? state.Motion.AnimationName
                     : string.IsNullOrEmpty(state.AnimationId)
@@ -2008,13 +2464,21 @@ namespace BabyCheese.Lottie.Editor
             motionLabel.style.whiteSpace = WhiteSpace.NoWrap;
             motionLabel.style.overflow = Overflow.Hidden;
             extensionContainer.Add(motionLabel);
+
+            liveBadge = new Label();
+            liveBadge.style.display = DisplayStyle.None;
+            liveBadge.style.fontSize = 9f;
+            liveBadge.style.unityFontStyleAndWeight = FontStyle.Bold;
+            liveBadge.style.unityTextAlign = TextAnchor.MiddleCenter;
+            liveBadge.style.marginTop = 2f;
+            extensionContainer.Add(liveBadge);
             RefreshExpandedState();
             RefreshPorts();
         }
 
         public override void BuildContextualMenu(ContextualMenuPopulateEvent evt)
         {
-            if (graph.Window.IsReadOnly)
+            if (!graph.Window.CanEditGraphStructure)
                 return;
             evt.menu.AppendAction(
                 "Set as Default",
@@ -2024,7 +2488,7 @@ namespace BabyCheese.Lottie.Editor
             evt.menu.AppendAction("Delete", _ => graph.Window.RemoveState(StateId));
         }
 
-        internal void SetAppearance(bool isDefault, bool isActive)
+        internal void SetAppearance(bool isDefault, bool isActive, bool isTweenTarget)
         {
             Color titleColor;
             if (isActive)
@@ -2046,18 +2510,24 @@ namespace BabyCheese.Lottie.Editor
                     : new Color(0.58f, 0.58f, 0.58f);
             }
             titleContainer.style.backgroundColor = titleColor;
-            float border = isActive ? 3f : 1f;
+            float border = isActive ? 3f : isTweenTarget ? 2f : 1f;
             style.borderTopWidth = border;
             style.borderBottomWidth = border;
             style.borderLeftWidth = border;
             style.borderRightWidth = border;
             Color borderColor = isActive
                 ? new Color(0.35f, 0.78f, 1f)
-                : new Color(0f, 0f, 0f, 0.35f);
+                : isTweenTarget
+                    ? new Color(0.72f, 0.56f, 1f)
+                    : new Color(0f, 0f, 0f, 0.35f);
             style.borderTopColor = borderColor;
             style.borderBottomColor = borderColor;
             style.borderLeftColor = borderColor;
             style.borderRightColor = borderColor;
+            liveBadge.text = isActive ? "CURRENT" : isTweenTarget ? "TWEEN TARGET" : string.Empty;
+            liveBadge.style.display = isActive || isTweenTarget
+                ? DisplayStyle.Flex
+                : DisplayStyle.None;
         }
 
         internal void SetReadOnly(bool readOnly)
@@ -2065,6 +2535,15 @@ namespace BabyCheese.Lottie.Editor
             if (!readOnly)
                 return;
             capabilities &= ~(Capabilities.Movable | Capabilities.Deletable | Capabilities.Copiable);
+            Input.SetEnabled(false);
+            Output.SetEnabled(false);
+        }
+
+        internal void SetStructureEditable(bool editable)
+        {
+            if (editable)
+                return;
+            capabilities &= ~(Capabilities.Deletable | Capabilities.Copiable);
             Input.SetEnabled(false);
             Output.SetEnabled(false);
         }
@@ -2095,6 +2574,12 @@ namespace BabyCheese.Lottie.Editor
                 return;
             capabilities &= ~Capabilities.Movable;
             Output.SetEnabled(false);
+        }
+
+        internal void SetStructureEditable(bool editable)
+        {
+            if (!editable)
+                Output.SetEnabled(false);
         }
     }
 
@@ -2137,6 +2622,9 @@ namespace BabyCheese.Lottie.Editor
 
     internal sealed class LottieTransitionEdge : Edge
     {
+        private Label kindBadge;
+        private string kindText = string.Empty;
+
         internal string TransitionId { get; set; }
 
         public LottieTransitionEdge()
@@ -2146,6 +2634,43 @@ namespace BabyCheese.Lottie.Editor
         internal LottieTransitionEdge(string transitionId)
         {
             TransitionId = transitionId;
+        }
+
+        internal LottieTransitionEdge(LottieAnimatorTransition transition)
+        {
+            TransitionId = transition.Id;
+            kindText = transition.Kind == LottieAnimatorTransitionKind.Tweened
+                ? $"TWEEN {transition.Duration:0.###}s"
+                : "IMMEDIATE";
+            tooltip = transition.Kind == LottieAnimatorTransitionKind.Tweened
+                ? $"Tweened transition ({transition.Duration:R} seconds)"
+                : "Immediate transition";
+            kindBadge = new Label(kindText);
+            kindBadge.pickingMode = PickingMode.Ignore;
+            kindBadge.style.position = Position.Absolute;
+            kindBadge.style.left = 4f;
+            kindBadge.style.top = 4f;
+            kindBadge.style.fontSize = 8f;
+            kindBadge.style.unityFontStyleAndWeight = FontStyle.Bold;
+            kindBadge.style.paddingLeft = 3f;
+            kindBadge.style.paddingRight = 3f;
+            kindBadge.style.backgroundColor = EditorGUIUtility.isProSkin
+                ? new Color(0.12f, 0.12f, 0.12f, 0.88f)
+                : new Color(0.88f, 0.88f, 0.88f, 0.92f);
+            Add(kindBadge);
+            SetLiveAppearance(false);
+        }
+
+        internal void SetLiveAppearance(bool active)
+        {
+            style.opacity = active ? 1f : 0.82f;
+            if (kindBadge == null)
+                return;
+            kindBadge.text = active ? "ACTIVE • " + kindText : kindText;
+            if (active)
+                kindBadge.style.color = new Color(0.35f, 0.78f, 1f);
+            else
+                kindBadge.style.color = StyleKeyword.Null;
         }
     }
 

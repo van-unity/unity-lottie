@@ -263,6 +263,90 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void ExtractedDotLottieUsesSerializedUndoAndRejectsUnityGraphStructureCommands()
+        {
+            WriteSource("First Display", "Second Display", Machine("one", false));
+            ImportSource();
+            LottieAnimatorController imported =
+                AssetDatabase.LoadAssetAtPath<LottieAsset>(SourcePath).EmbeddedControllers[0];
+            Assert.That(
+                LottieAnimatorWindow.TryExtractEditableCopy(
+                    imported,
+                    ExtractedPath,
+                    out LottieAnimatorController extracted,
+                    out string failure),
+                Is.True,
+                failure);
+
+            LottieAnimatorWindow window = ScriptableObject.CreateInstance<LottieAnimatorWindow>();
+            var serializedWindow = new SerializedObject(window);
+            serializedWindow.FindProperty("controller").objectReferenceValue = extracted;
+            serializedWindow.ApplyModifiedPropertiesWithoutUndo();
+            try
+            {
+                Assert.That(window.IsReadOnly, Is.False);
+                Assert.That(window.CanEditGraphStructure, Is.False);
+                int stateCount = extracted.States.Length;
+                int transitionCount = extracted.Transitions.Length;
+                string initialState = extracted.DefaultStateId;
+
+                window.AddState(extracted.States[0].Motion, Vector2.one * 300f);
+                window.AddTransition(extracted.States[0].Id, extracted.States[0].Id);
+                window.RemoveState(extracted.States[0].Id);
+                window.RemoveTransition("missing");
+                window.SetDefaultState("missing");
+
+                Assert.That(extracted.States.Length, Is.EqualTo(stateCount));
+                Assert.That(extracted.Transitions.Length, Is.EqualTo(transitionCount));
+                Assert.That(extracted.DefaultStateId, Is.EqualTo(initialState));
+
+                Vector2 originalPosition = extracted.States[0].Position;
+                Vector2 movedPosition = originalPosition + new Vector2(25f, 40f);
+                window.SetStatePosition(extracted.States[0].Id, movedPosition);
+                Assert.That(extracted.States[0].Position, Is.EqualTo(movedPosition));
+                Undo.PerformUndo();
+                Assert.That(extracted.States[0].Position, Is.EqualTo(originalPosition));
+                Undo.PerformRedo();
+                Assert.That(extracted.States[0].Position, Is.EqualTo(movedPosition));
+
+                Undo.ClearAll();
+                var serializedController = new SerializedObject(extracted);
+                SerializedProperty state = serializedController
+                    .FindProperty("states")
+                    .GetArrayElementAtIndex(0);
+                SerializedProperty interaction = serializedController
+                    .FindProperty("interactions")
+                    .GetArrayElementAtIndex(0);
+                state.FindPropertyRelative("hasAutoplay").boolValue = true;
+                state.FindPropertyRelative("autoplay").boolValue = true;
+                interaction.FindPropertyRelative("type").enumValueIndex =
+                    (int)LottieAnimatorInteractionType.PointerDown;
+                Assert.That(serializedController.ApplyModifiedProperties(), Is.True);
+                Assert.That(extracted.States[0].HasAutoplay, Is.True);
+                Assert.That(extracted.States[0].Autoplay, Is.True);
+                Assert.That(
+                    extracted.Interactions[0].Type,
+                    Is.EqualTo(LottieAnimatorInteractionType.PointerDown));
+
+                Undo.PerformUndo();
+                Assert.That(extracted.States[0].HasAutoplay, Is.False);
+                Assert.That(
+                    extracted.Interactions[0].Type,
+                    Is.EqualTo(LottieAnimatorInteractionType.Click));
+                Undo.PerformRedo();
+                Assert.That(extracted.States[0].HasAutoplay, Is.True);
+                Assert.That(
+                    extracted.Interactions[0].Type,
+                    Is.EqualTo(LottieAnimatorInteractionType.PointerDown));
+                Assert.That(extracted.TryValidate(out failure), Is.True, failure);
+            }
+            finally
+            {
+                Object.DestroyImmediate(window);
+            }
+        }
+
+        [Test]
         public void MalformedDeclaredMachineUsesVisibleInvalidMainAssetInsteadOfPartialAnimations()
         {
             WriteSource(

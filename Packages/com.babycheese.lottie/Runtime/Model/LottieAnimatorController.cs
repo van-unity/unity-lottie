@@ -180,20 +180,32 @@ namespace BabyCheese.Lottie
     }
 
     /// <summary>
-    /// Carries an untrusted URL request to the host. Task 2 always blocks the request; no platform
-    /// URL operation is performed.
+    /// Carries a validated URL action to the host. The package never performs the platform URL
+    /// operation; hosts decide whether and how to honor an allowed request.
     /// </summary>
     public readonly struct LottieOpenUrlRequest
     {
         public string Url { get; }
         public string Target { get; }
         public string StateName { get; }
+        public bool IsAllowed { get; }
+        public bool HadTrustedUserInteraction { get; }
+        public string Diagnostic { get; }
 
-        internal LottieOpenUrlRequest(string url, string target, string stateName)
+        internal LottieOpenUrlRequest(
+            string url,
+            string target,
+            string stateName,
+            bool isAllowed,
+            bool hadTrustedUserInteraction,
+            string diagnostic)
         {
             Url = url ?? string.Empty;
             Target = target ?? string.Empty;
             StateName = stateName ?? string.Empty;
+            IsAllowed = isAllowed;
+            HadTrustedUserInteraction = hadTrustedUserInteraction;
+            Diagnostic = diagnostic ?? string.Empty;
         }
     }
 

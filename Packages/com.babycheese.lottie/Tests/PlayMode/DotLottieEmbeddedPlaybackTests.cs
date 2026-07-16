@@ -666,7 +666,7 @@ namespace BabyCheese.Lottie.Tests
                     Is.True);
                 Assert.That(renderer.TryGetBooleanInput("flag", out value), Is.True);
                 Assert.That(value, Is.True);
-                Assert.That(events, Is.EqualTo(new[] { "request", "blocked", "error" }));
+                Assert.That(events, Is.EqualTo(new[] { "blocked", "error" }));
                 Assert.That(renderer.OpenUrlAllowedPatternCount, Is.Zero);
                 Assert.That(renderer.OpenUrlRequiresUserInteraction, Is.True);
             }
@@ -921,7 +921,8 @@ namespace BabyCheese.Lottie.Tests
             LottieAsset replacementMotion = CreateMotion("rollback-replacement");
             LottieAnimatorState idle = PlaybackState(
                 "idle", idleMotion, false, 0, false, LottieAnimatorPlaybackMode.Forward,
-                Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+                Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>(),
+                string.Empty, true, 0x2468ACE0u);
             LottieAnimatorState destination = PlaybackState(
                 "destination", failingMotion, false, 0, false,
                 LottieAnimatorPlaybackMode.Forward,
@@ -949,7 +950,11 @@ namespace BabyCheese.Lottie.Tests
             LottieRenderer renderer = CreateRenderer(controller, "rollback renderer", false);
             try
             {
+                renderer.BackgroundColor = new Color32(0x11, 0x22, 0x33, 0x44);
                 Assert.That(renderer.StartStateMachine(), Is.True);
+                Assert.That(
+                    (Color32)renderer.EffectiveBackgroundColor,
+                    Is.EqualTo(new Color32(0x24, 0x68, 0xAC, 0xE0)));
                 Object.DestroyImmediate(failingMotion);
                 failingMotion = null;
                 LogAssert.Expect(
@@ -958,6 +963,9 @@ namespace BabyCheese.Lottie.Tests
                 Assert.That(renderer.FireEvent("go"), Is.True);
                 Assert.That(renderer.CurrentStateName, Is.EqualTo("idle"));
                 Assert.That(renderer.Asset, Is.SameAs(idleMotion));
+                Assert.That(
+                    (Color32)renderer.EffectiveBackgroundColor,
+                    Is.EqualTo(new Color32(0x24, 0x68, 0xAC, 0xE0)));
                 Assert.That(renderer.OverrideCurrentState("idle"), Is.True);
 
                 destination.SetDotLottieV2Data(
@@ -985,6 +993,9 @@ namespace BabyCheese.Lottie.Tests
                 renderer.Advance(0f);
                 Assert.That(renderer.CurrentStateName, Is.EqualTo("destination"));
                 Assert.That(renderer.Asset, Is.SameAs(replacementMotion));
+                Assert.That(
+                    (Color32)renderer.EffectiveBackgroundColor,
+                    Is.EqualTo(new Color32(0x11, 0x22, 0x33, 0x44)));
             }
             finally
             {
@@ -1204,7 +1215,7 @@ namespace BabyCheese.Lottie.Tests
             yield return null;
         }
 
-        private static LottieRenderer CreateRenderer(
+        internal static LottieRenderer CreateRenderer(
             LottieAnimatorController controller,
             string name,
             bool playOnEnable)
@@ -1219,7 +1230,7 @@ namespace BabyCheese.Lottie.Tests
             return renderer;
         }
 
-        private static LottieAnimatorController Controller(
+        internal static LottieAnimatorController Controller(
             string machineId,
             string initial,
             LottieAnimatorState[] states,
@@ -1246,7 +1257,7 @@ namespace BabyCheese.Lottie.Tests
             return controller;
         }
 
-        private static LottieAnimatorState PlaybackState(
+        internal static LottieAnimatorState PlaybackState(
             string name,
             LottieAsset motion,
             bool loop,
@@ -1285,7 +1296,7 @@ namespace BabyCheese.Lottie.Tests
             return state;
         }
 
-        private static LottieAnimatorTransition NumericTransition(
+        internal static LottieAnimatorTransition NumericTransition(
             string source,
             string destination,
             string input,
@@ -1381,7 +1392,7 @@ namespace BabyCheese.Lottie.Tests
                 new[] { CustomEventAction(customEvent) });
         }
 
-        private static LottieAnimatorAction CustomEventAction(string value)
+        internal static LottieAnimatorAction CustomEventAction(string value)
         {
             return new LottieAnimatorAction(
                 LottieAnimatorActionType.FireCustomEvent,
@@ -1412,7 +1423,7 @@ namespace BabyCheese.Lottie.Tests
                 string.Empty);
         }
 
-        private static LottieAnimatorOperand StringOperand(string value)
+        internal static LottieAnimatorOperand StringOperand(string value)
         {
             return new LottieAnimatorOperand(
                 LottieAnimatorOperandKind.StringLiteral,
@@ -1430,7 +1441,7 @@ namespace BabyCheese.Lottie.Tests
                 : 0f;
         }
 
-        private static LottieAsset CreateMotion(
+        internal static LottieAsset CreateMotion(
             string id,
             LottieMarker[] markers = null,
             bool includeNightTheme = false)
@@ -1470,7 +1481,7 @@ namespace BabyCheese.Lottie.Tests
             return motion;
         }
 
-        private static void Destroy(
+        internal static void Destroy(
             LottieRenderer renderer,
             LottieAnimatorController controller,
             params Object[] assets)

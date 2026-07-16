@@ -1,0 +1,21 @@
+{
+  "name": "BabyCheese.Lottie.InputSystem",
+  "rootNamespace": "BabyCheese.Lottie",
+  "references": [
+    "BabyCheese.Lottie.Runtime",
+    "Unity.InputSystem"
+  ],
+  "defineConstraints": [
+    "BABYCHEESE_LOTTIE_INPUT_SYSTEM"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.inputsystem",
+      "expression": "1.0.0",
+      "define": "BABYCHEESE_LOTTIE_INPUT_SYSTEM"
+    }
+  ],
+  "autoReferenced": true,
+  "overrideReferences": false,
+  "noEngineReferences": false
+}

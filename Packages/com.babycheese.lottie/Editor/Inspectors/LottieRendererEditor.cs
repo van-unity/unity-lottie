@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 
@@ -17,12 +19,20 @@ namespace BabyCheese.Lottie.Editor
         private SerializedProperty lightingModeProperty;
         private SerializedProperty sortingLayerNameProperty;
         private SerializedProperty sortingOrderProperty;
+        private SerializedProperty backgroundColorProperty;
+        private SerializedProperty embeddedStateMachineIdProperty;
 
         private bool previewPlaying;
         private float previewSeconds;
         private double previewClock;
         private double lastUpdateTime;
         private double nextControllerRepaint;
+        private bool urlPolicyDraftInitialized;
+        private bool urlPolicyRequireInteraction;
+        private string[] urlPolicyPatterns = Array.Empty<string>();
+        private string urlPolicyDiagnostic = string.Empty;
+        private string embeddedSelectionDiagnostic = string.Empty;
+        private string runtimeControlDiagnostic = string.Empty;
 
         private void OnEnable()
         {
@@ -37,22 +47,29 @@ namespace BabyCheese.Lottie.Editor
             lightingModeProperty = serializedObject.FindProperty("lightingMode");
             sortingLayerNameProperty = serializedObject.FindProperty("sortingLayerName");
             sortingOrderProperty = serializedObject.FindProperty("sortingOrder");
+            backgroundColorProperty = serializedObject.FindProperty("backgroundColor");
+            embeddedStateMachineIdProperty =
+                serializedObject.FindProperty("embeddedStateMachineId");
 
             if (target is LottieRenderer renderer)
             {
                 previewSeconds = renderer.TimeSeconds;
                 previewClock = previewSeconds;
+                SyncUrlPolicyDraft(renderer);
             }
 
             lastUpdateTime = EditorApplication.timeSinceStartup;
             EditorApplication.update -= OnEditorUpdate;
             EditorApplication.update += OnEditorUpdate;
+            Undo.undoRedoPerformed -= OnUndoRedo;
+            Undo.undoRedoPerformed += OnUndoRedo;
         }
 
         private void OnDisable()
         {
             previewPlaying = false;
             EditorApplication.update -= OnEditorUpdate;
+            Undo.undoRedoPerformed -= OnUndoRedo;
         }
 
         public override void OnInspectorGUI()
@@ -63,38 +80,79 @@ namespace BabyCheese.Lottie.Editor
             serializedObject.Update();
             LottieAsset previousAsset = renderer.Asset;
             LottieAnimatorController previousController = renderer.Controller;
+            LottieAnimatorController previousActiveController = renderer.DebugController;
             LottieLoopMode previousLoopMode = renderer.LoopMode;
 
             EditorGUILayout.LabelField("Playback", EditorStyles.boldLabel);
-            EditorGUILayout.PropertyField(controllerProperty);
-            bool controllerMode = controllerProperty.objectReferenceValue != null;
-            using (new EditorGUI.DisabledScope(controllerMode))
+            EditorGUILayout.PropertyField(
+                controllerProperty,
+                new GUIContent(
+                    "Controller (Explicit)",
+                    "An explicit controller always has precedence over an embedded machine."));
+            bool explicitController = controllerProperty.objectReferenceValue != null;
+            using (new EditorGUI.DisabledScope(explicitController))
                 EditorGUILayout.PropertyField(assetProperty);
-            if (controllerMode)
+
+            string pendingEmbeddedMachineId = null;
+            bool embeddedSelectionChanged = DrawEmbeddedMachineSelector(
+                assetProperty.objectReferenceValue as LottieAsset,
+                out pendingEmbeddedMachineId);
+            bool embeddedSelected = !string.IsNullOrEmpty(
+                embeddedStateMachineIdProperty.stringValue);
+            bool stateMachineMode = explicitController || embeddedSelected;
+
+            if (explicitController)
             {
                 EditorGUILayout.HelpBox(
-                    "Controller mode: each state chooses its Lottie motion, speed, and loop mode. " +
-                    "The component Speed remains a global multiplier.",
+                    "The explicit Controller owns playback. Any embedded-machine selection is " +
+                    "retained only as a fallback for when the explicit Controller is cleared.",
                     MessageType.Info);
-                if (GUILayout.Button("Open Lottie Animator"))
-                {
-                    LottieAnimatorWindow.Open(
-                        controllerProperty.objectReferenceValue as LottieAnimatorController);
-                }
+            }
+            else if (embeddedSelected)
+            {
+                EditorGUILayout.HelpBox(
+                    "The selected embedded machine owns playback. Choose Direct Animation to " +
+                    "opt out and use the imported animation normally.",
+                    MessageType.Info);
             }
             EditorGUILayout.PropertyField(playOnEnableProperty);
-            using (new EditorGUI.DisabledScope(controllerMode))
+            using (new EditorGUI.DisabledScope(stateMachineMode))
                 EditorGUILayout.PropertyField(loopModeProperty);
-            EditorGUILayout.PropertyField(backendPreferenceProperty);
             EditorGUILayout.PropertyField(speedProperty);
+
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Rendering", EditorStyles.boldLabel);
+            EditorGUILayout.PropertyField(backendPreferenceProperty);
             EditorGUILayout.PropertyField(billboardProperty);
             EditorGUILayout.PropertyField(materialOverrideProperty);
             EditorGUILayout.PropertyField(lightingModeProperty);
             EditorGUILayout.PropertyField(sortingLayerNameProperty);
             EditorGUILayout.PropertyField(sortingOrderProperty);
+            EditorGUILayout.PropertyField(
+                backgroundColorProperty,
+                new GUIContent(
+                    "Background",
+                    "The component background restored whenever the active state has no backgroundColor."));
 
             bool propertiesChanged = serializedObject.ApplyModifiedProperties();
-            if (renderer.Controller != previousController)
+            if (embeddedSelectionChanged)
+            {
+                Undo.RecordObject(renderer, "Select embedded Lottie state machine");
+                if (!ApplyEmbeddedMachineSelection(renderer, pendingEmbeddedMachineId))
+                {
+                    embeddedSelectionDiagnostic =
+                        "The selected embedded machine is no longer available on this asset.";
+                }
+                else
+                {
+                    embeddedSelectionDiagnostic = string.Empty;
+                    RecordRuntimeConfigurationChange(renderer);
+                }
+                serializedObject.Update();
+            }
+
+            if (renderer.Controller != previousController ||
+                renderer.DebugController != previousActiveController)
             {
                 previewPlaying = false;
                 previewSeconds = 0f;
@@ -107,7 +165,7 @@ namespace BabyCheese.Lottie.Editor
                 previewClock = 0d;
                 renderer.SeekSeconds(0f);
             }
-            else if (propertiesChanged && renderer.Controller == null)
+            else if (propertiesChanged && renderer.DebugController == null)
             {
                 // OnValidate rebuilds the backend; restore the inspected preview frame.
                 if (renderer.LoopMode != previousLoopMode)
@@ -115,28 +173,39 @@ namespace BabyCheese.Lottie.Editor
                 renderer.SeekSeconds(previewSeconds);
             }
 
-            if (renderer.Controller != null)
+            if (!string.IsNullOrEmpty(embeddedSelectionDiagnostic))
+                EditorGUILayout.HelpBox(embeddedSelectionDiagnostic, MessageType.Warning);
+
+            if (renderer.DebugController != null)
                 DrawControllerDetails(renderer);
             else
             {
                 DrawAssetDetails(renderer.Asset);
                 DrawPreview(renderer);
             }
+
+            DrawOpenUrlPolicy(renderer);
         }
 
-        private static void DrawControllerDetails(LottieRenderer renderer)
+        private void DrawControllerDetails(LottieRenderer renderer)
         {
-            LottieAnimatorController controller = renderer.Controller;
+            LottieAnimatorController controller = renderer.DebugController;
             EditorGUILayout.Space();
-            EditorGUILayout.LabelField("Lottie Animator", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("State Machine", EditorStyles.boldLabel);
             if (controller == null)
                 return;
 
             using (new EditorGUI.DisabledScope(true))
             {
+                EditorGUILayout.TextField(
+                    "Playback Owner",
+                    renderer.Controller != null ? "Explicit Controller" : "Embedded Machine");
+                if (!string.IsNullOrEmpty(controller.MachineId))
+                    EditorGUILayout.TextField("Machine ID", controller.MachineId);
                 EditorGUILayout.IntField("States", controller.States.Length);
                 EditorGUILayout.IntField("Parameters", controller.Parameters.Length);
                 EditorGUILayout.IntField("Transitions", controller.Transitions.Length);
+                EditorGUILayout.EnumPopup("Status", renderer.StateMachineStatus);
                 EditorGUILayout.TextField(
                     EditorApplication.isPlaying ? "Current State" : "Default State",
                     EditorApplication.isPlaying
@@ -146,13 +215,402 @@ namespace BabyCheese.Lottie.Editor
                         : (controller.DefaultState != null
                             ? controller.DefaultState.Name
                             : "None"));
+
+                LottieAnimatorTransition activeTween = renderer.DebugActiveTransition;
+                string tween = activeTween != null
+                    ? $"{activeTween.SourceStateId} → {renderer.DebugTweenTargetStateName} " +
+                      $"({activeTween.Duration:0.###} s)"
+                    : "None";
+                EditorGUILayout.TextField("Active Tween", tween);
             }
 
-            if (!controller.TryValidate(out string failure))
+            bool validController = controller.TryValidate(out string failure);
+            if (!validController)
                 EditorGUILayout.HelpBox(failure, MessageType.Warning);
             else if (EditorApplication.isPlaying && !string.IsNullOrEmpty(renderer.CurrentStateName))
                 EditorGUILayout.HelpBox($"Playing {renderer.CurrentStateName}", MessageType.Info);
 
+            if (!string.IsNullOrEmpty(renderer.LastStateMachineError))
+                EditorGUILayout.HelpBox(renderer.LastStateMachineError, MessageType.Error);
+
+            if (GUILayout.Button("Open Lottie Animator"))
+                LottieAnimatorWindow.Open(controller);
+
+            if (validController &&
+                controller.SemanticMode == LottieAnimatorSemanticMode.DotLottieV2)
+            {
+                DrawRuntimeStateMachineControls(renderer);
+            }
+        }
+
+        private bool DrawEmbeddedMachineSelector(
+            LottieAsset source,
+            out string pendingMachineId)
+        {
+            string[] labels = BuildEmbeddedMachineOptions(source, out string[] machineIds);
+            int selectedIndex = FindMachineOption(
+                machineIds,
+                embeddedStateMachineIdProperty.stringValue);
+            using (new EditorGUI.DisabledScope(labels.Length <= 1))
+            {
+                int nextIndex = EditorGUILayout.Popup(
+                    new GUIContent(
+                        "Embedded Machine",
+                        "Direct Animation is the opt-out. Embedded state machines never start implicitly."),
+                    selectedIndex,
+                    labels);
+                if (nextIndex != selectedIndex)
+                {
+                    pendingMachineId = machineIds[nextIndex];
+                    return true;
+                }
+            }
+
+            pendingMachineId = null;
+            if (source != null && labels.Length == 1)
+            {
+                EditorGUILayout.HelpBox(
+                    "This asset contains no embedded state machines.",
+                    MessageType.None);
+            }
+            return false;
+        }
+
+        internal static string[] BuildEmbeddedMachineOptions(
+            LottieAsset source,
+            out string[] machineIds)
+        {
+            var labels = new List<string> { "Direct Animation (No State Machine)" };
+            var ids = new List<string> { string.Empty };
+            if (source != null)
+            {
+                ReadOnlySpan<LottieAnimatorController> controllers = source.EmbeddedControllers;
+                for (var index = 0; index < controllers.Length; index++)
+                {
+                    LottieAnimatorController controller = controllers[index];
+                    if (controller == null || string.IsNullOrEmpty(controller.MachineId))
+                        continue;
+
+                    string name = string.IsNullOrEmpty(controller.MachineName)
+                        ? controller.MachineId
+                        : controller.MachineName;
+                    string label = string.Equals(
+                        name,
+                        controller.MachineId,
+                        StringComparison.Ordinal)
+                        ? name
+                        : $"{name} ({controller.MachineId})";
+                    if (controller == source.InitialEmbeddedController)
+                        label += " — Initial";
+                    labels.Add(label);
+                    ids.Add(controller.MachineId);
+                }
+            }
+
+            machineIds = ids.ToArray();
+            return labels.ToArray();
+        }
+
+        internal static bool ApplyEmbeddedMachineSelection(
+            LottieRenderer renderer,
+            string machineId)
+        {
+            if (renderer == null)
+                return false;
+            if (string.IsNullOrEmpty(machineId))
+            {
+                renderer.ClearEmbeddedStateMachine();
+                return true;
+            }
+            return renderer.SelectEmbeddedStateMachine(machineId);
+        }
+
+        private static int FindMachineOption(string[] machineIds, string selectedId)
+        {
+            for (var index = 1; index < machineIds.Length; index++)
+            {
+                if (string.Equals(machineIds[index], selectedId, StringComparison.Ordinal))
+                    return index;
+            }
+            return 0;
+        }
+
+        private void DrawRuntimeStateMachineControls(LottieRenderer renderer)
+        {
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Runtime Controls", EditorStyles.boldLabel);
+            if (!EditorApplication.isPlaying)
+            {
+                EditorGUILayout.HelpBox(
+                    "State-machine inputs and events are available in Play Mode.",
+                    MessageType.Info);
+                return;
+            }
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                using (new EditorGUI.DisabledScope(renderer.IsStateMachineRunning))
+                {
+                    if (GUILayout.Button("Start"))
+                    {
+                        runtimeControlDiagnostic = renderer.StartStateMachine()
+                            ? string.Empty
+                            : RuntimeFailure(renderer, "The state machine could not start.");
+                    }
+                }
+                using (new EditorGUI.DisabledScope(!renderer.IsStateMachineRunning))
+                {
+                    if (GUILayout.Button("Stop"))
+                    {
+                        renderer.StopStateMachine();
+                        runtimeControlDiagnostic = string.Empty;
+                    }
+                }
+            }
+
+            ReadOnlySpan<LottieAnimatorParameter> parameters = renderer.AnimatorParameters;
+            var supportedInputCount = 0;
+            for (var index = 0; index < parameters.Length; index++)
+            {
+                LottieAnimatorParameter input = parameters[index];
+                if (input == null)
+                    continue;
+                switch (input.Type)
+                {
+                    case LottieAnimatorParameterType.Numeric:
+                        supportedInputCount++;
+                        if (renderer.TryGetNumericInput(input.Name, out double numeric))
+                        {
+                            EditorGUI.BeginChangeCheck();
+                            double nextNumeric = EditorGUILayout.DoubleField(input.Name, numeric);
+                            if (EditorGUI.EndChangeCheck() &&
+                                !renderer.SetNumericInput(input.Name, nextNumeric))
+                            {
+                                runtimeControlDiagnostic =
+                                    $"Numeric input '{input.Name}' rejected the value.";
+                            }
+                        }
+                        break;
+
+                    case LottieAnimatorParameterType.String:
+                        supportedInputCount++;
+                        if (renderer.TryGetStringInput(input.Name, out string text))
+                        {
+                            EditorGUI.BeginChangeCheck();
+                            string nextText = EditorGUILayout.TextField(input.Name, text);
+                            if (EditorGUI.EndChangeCheck() &&
+                                !renderer.SetStringInput(input.Name, nextText))
+                            {
+                                runtimeControlDiagnostic =
+                                    $"String input '{input.Name}' rejected the value.";
+                            }
+                        }
+                        break;
+
+                    case LottieAnimatorParameterType.Boolean:
+                        supportedInputCount++;
+                        if (renderer.TryGetBooleanInput(input.Name, out bool boolean))
+                        {
+                            EditorGUI.BeginChangeCheck();
+                            bool nextBoolean = EditorGUILayout.Toggle(input.Name, boolean);
+                            if (EditorGUI.EndChangeCheck() &&
+                                !renderer.SetBooleanInput(input.Name, nextBoolean))
+                            {
+                                runtimeControlDiagnostic =
+                                    $"Boolean input '{input.Name}' rejected the value.";
+                            }
+                        }
+                        break;
+
+                    case LottieAnimatorParameterType.Event:
+                        supportedInputCount++;
+                        using (new EditorGUILayout.HorizontalScope())
+                        {
+                            EditorGUILayout.PrefixLabel(input.Name);
+                            if (GUILayout.Button("Fire") && !renderer.FireEvent(input.Name))
+                            {
+                                runtimeControlDiagnostic =
+                                    $"Event input '{input.Name}' could not be fired.";
+                            }
+                        }
+                        break;
+                }
+            }
+
+            if (supportedInputCount == 0)
+                EditorGUILayout.HelpBox("This machine has no runtime inputs.", MessageType.None);
+            if (!string.IsNullOrEmpty(runtimeControlDiagnostic))
+                EditorGUILayout.HelpBox(runtimeControlDiagnostic, MessageType.Warning);
+        }
+
+        private void DrawOpenUrlPolicy(LottieRenderer renderer)
+        {
+            if (!urlPolicyDraftInitialized ||
+                string.IsNullOrEmpty(urlPolicyDiagnostic) && !UrlPolicyDraftMatches(renderer))
+            {
+                SyncUrlPolicyDraft(renderer);
+            }
+
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Open URL Security", EditorStyles.boldLabel);
+            bool changed = false;
+            bool requireInteraction = EditorGUILayout.Toggle(
+                new GUIContent(
+                    "Require Interaction",
+                    "Only requests carrying trusted Click or PointerDown provenance are eligible."),
+                urlPolicyRequireInteraction);
+            if (requireInteraction != urlPolicyRequireInteraction)
+            {
+                urlPolicyRequireInteraction = requireInteraction;
+                changed = true;
+            }
+
+            for (var index = 0; index < urlPolicyPatterns.Length; index++)
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    string next = EditorGUILayout.TextField(
+                        $"Allowed Pattern {index + 1}",
+                        urlPolicyPatterns[index] ?? string.Empty);
+                    if (!string.Equals(next, urlPolicyPatterns[index], StringComparison.Ordinal))
+                    {
+                        urlPolicyPatterns[index] = next;
+                        changed = true;
+                    }
+                    if (GUILayout.Button("−", GUILayout.Width(24f)))
+                    {
+                        RemoveUrlPattern(index);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+
+            if (GUILayout.Button("Add Allowed Pattern"))
+            {
+                Array.Resize(ref urlPolicyPatterns, urlPolicyPatterns.Length + 1);
+                urlPolicyPatterns[urlPolicyPatterns.Length - 1] = string.Empty;
+                changed = true;
+            }
+
+            if (changed)
+                CommitUrlPolicyDraft(renderer);
+
+            if (!string.IsNullOrEmpty(urlPolicyDiagnostic))
+            {
+                EditorGUILayout.HelpBox(
+                    $"Not applied: {urlPolicyDiagnostic} The last valid policy remains active.",
+                    MessageType.Error);
+            }
+            else if (renderer.OpenUrlAllowedPatternCount == 0)
+            {
+                EditorGUILayout.HelpBox(
+                    "The allowlist is empty, so every OpenUrl action is blocked.",
+                    MessageType.Warning);
+            }
+            else
+            {
+                EditorGUILayout.HelpBox(
+                    "Allowed requests are emitted to the host; the package never opens a URL directly.",
+                    MessageType.Info);
+            }
+        }
+
+        private void CommitUrlPolicyDraft(LottieRenderer renderer)
+        {
+            var candidate = new LottieOpenUrlPolicy();
+            if (!candidate.TryConfigure(
+                    urlPolicyRequireInteraction,
+                    urlPolicyPatterns,
+                    out urlPolicyDiagnostic))
+            {
+                return;
+            }
+
+            Undo.RecordObject(renderer, "Configure Lottie Open URL policy");
+            if (!renderer.ConfigureOpenUrlPolicy(
+                    urlPolicyRequireInteraction,
+                    urlPolicyPatterns,
+                    out urlPolicyDiagnostic))
+            {
+                return;
+            }
+
+            RecordRuntimeConfigurationChange(renderer);
+            urlPolicyDiagnostic = string.Empty;
+            SyncUrlPolicyDraft(renderer);
+            serializedObject.Update();
+        }
+
+        private void SyncUrlPolicyDraft(LottieRenderer renderer)
+        {
+            urlPolicyRequireInteraction = renderer.OpenUrlRequiresUserInteraction;
+            ReadOnlySpan<string> patterns = renderer.OpenUrlAllowedPatterns;
+            urlPolicyPatterns = patterns.Length == 0
+                ? Array.Empty<string>()
+                : patterns.ToArray();
+            urlPolicyDraftInitialized = true;
+        }
+
+        private bool UrlPolicyDraftMatches(LottieRenderer renderer)
+        {
+            if (urlPolicyRequireInteraction != renderer.OpenUrlRequiresUserInteraction)
+                return false;
+            ReadOnlySpan<string> patterns = renderer.OpenUrlAllowedPatterns;
+            if (patterns.Length != urlPolicyPatterns.Length)
+                return false;
+            for (var index = 0; index < patterns.Length; index++)
+            {
+                if (!string.Equals(
+                        patterns[index],
+                        urlPolicyPatterns[index],
+                        StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private void RemoveUrlPattern(int removeIndex)
+        {
+            var next = new string[urlPolicyPatterns.Length - 1];
+            if (removeIndex > 0)
+                Array.Copy(urlPolicyPatterns, 0, next, 0, removeIndex);
+            if (removeIndex < next.Length)
+            {
+                Array.Copy(
+                    urlPolicyPatterns,
+                    removeIndex + 1,
+                    next,
+                    removeIndex,
+                    next.Length - removeIndex);
+            }
+            urlPolicyPatterns = next;
+        }
+
+        private static string RuntimeFailure(LottieRenderer renderer, string fallback)
+        {
+            return string.IsNullOrEmpty(renderer.LastStateMachineError)
+                ? fallback
+                : renderer.LastStateMachineError;
+        }
+
+        private static void RecordRuntimeConfigurationChange(LottieRenderer renderer)
+        {
+            EditorUtility.SetDirty(renderer);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
+        }
+
+        private void OnUndoRedo()
+        {
+            if (target is LottieRenderer renderer)
+            {
+                urlPolicyDiagnostic = string.Empty;
+                SyncUrlPolicyDraft(renderer);
+                serializedObject.UpdateIfRequiredOrScript();
+                Repaint();
+            }
         }
 
         private void DrawAssetDetails(LottieAsset asset)
@@ -288,7 +746,7 @@ namespace BabyCheese.Lottie.Editor
             lastUpdateTime = now;
 
             if (EditorApplication.isPlaying && target is LottieRenderer liveRenderer &&
-                liveRenderer.Controller != null)
+                liveRenderer.DebugController != null)
             {
                 previewPlaying = false;
                 if (now >= nextControllerRepaint)
@@ -312,7 +770,7 @@ namespace BabyCheese.Lottie.Editor
                 return;
             }
 
-            if (renderer.Controller != null)
+            if (renderer.DebugController != null)
             {
                 previewPlaying = false;
                 return;

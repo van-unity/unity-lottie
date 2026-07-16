@@ -25,6 +25,15 @@ namespace BabyCheese.Lottie
         Lit = 1
     }
 
+    /// <summary>Identifies one host-routed pointer phase.</summary>
+    public enum LottiePointerPhase
+    {
+        Move = 0,
+        Down = 1,
+        Up = 2,
+        Cancel = 3
+    }
+
     [ExecuteAlways]
     [DisallowMultipleComponent]
     [RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
@@ -46,6 +55,14 @@ namespace BabyCheese.Lottie
         private static readonly int FramePropertyId = Shader.PropertyToID("_LottieFrame");
         private static readonly int FrameSelectionPropertyId =
             Shader.PropertyToID("_LottieUseFrameSelection");
+        private static readonly int[] BackgroundTriangles = { 0, 2, 1, 0, 3, 2 };
+        private static readonly Vector2[] BackgroundUvs =
+        {
+            new Vector2(0f, 1f),
+            new Vector2(1f, 1f),
+            new Vector2(1f, 0f),
+            new Vector2(0f, 0f)
+        };
 
         [SerializeField] private LottieAsset asset;
         [SerializeField] private LottieAnimatorController controller;
@@ -58,6 +75,9 @@ namespace BabyCheese.Lottie
         [SerializeField] private LottieLightingMode lightingMode;
         [SerializeField] private string sortingLayerName = "Default";
         [SerializeField] private int sortingOrder;
+        [SerializeField] private Color backgroundColor = Color.clear;
+        [SerializeField] private string embeddedStateMachineId = string.Empty;
+        [SerializeField] private LottieOpenUrlPolicy openUrlPolicy = new LottieOpenUrlPolicy();
 
         private MeshFilter meshFilter;
         private MeshRenderer meshRenderer;
@@ -101,10 +121,38 @@ namespace BabyCheese.Lottie
         private LottieAnimatorController selectedEmbeddedController;
         private LottieAsset embeddedControllerSourceAsset;
         private ulong stateMachineGeneration;
+        private ulong pointerRoutingRevision;
         private bool stateMachinePipelineInProgress;
         private bool stateMachinePipelineRequested;
+        private bool stateMachinePipelineRequestedTrustedUserInteraction;
         private bool hasStateBackgroundColor;
         private uint stateBackgroundColor;
+        private string lastStateMachineError = string.Empty;
+        private PointerRoutingState[] pointerRoutingStates = Array.Empty<PointerRoutingState>();
+        private GameObject backgroundObject;
+        private Mesh backgroundMesh;
+        private MeshRenderer backgroundRenderer;
+        private MaterialPropertyBlock backgroundProperties;
+        private readonly Vector3[] backgroundVertices = new Vector3[4];
+        private readonly Color32[] backgroundVertexColors = new Color32[4];
+        private int backgroundAssetWidth = -1;
+        private int backgroundAssetHeight = -1;
+        private Color32 appliedBackgroundColor;
+        private bool hasAppliedBackgroundColor;
+
+        private struct PointerRoutingState
+        {
+            internal int PointerId;
+            internal bool IsTracked;
+            internal bool IsOverRenderer;
+            internal bool IsCaptured;
+            internal bool PressedOverRenderer;
+            internal bool PressedTrustedUserInteraction;
+            internal Vector2 CompositionPoint;
+            internal string HoveredLayerName;
+            internal ulong[] CurrentLayerHits;
+            internal int[] BoundaryLayerSequence;
+        }
 
         private LottieAnimatorController ActiveController =>
             controller != null ? controller : selectedEmbeddedController;
@@ -145,10 +193,11 @@ namespace BabyCheese.Lottie
                 controller = null;
                 selectedEmbeddedController = null;
                 embeddedControllerSourceAsset = null;
+                embeddedStateMachineId = string.Empty;
                 animatorRuntime = null;
                 animatorRunning = false;
-                hasStateBackgroundColor = false;
-                stateBackgroundColor = 0u;
+                ResetPointerRouting();
+                ResetStateBackground();
                 ClearPendingAnimatorEntry();
                 ClearAnimatorFailureCaches();
                 SetPlaybackAsset(value, leavingControllerMode);
@@ -175,8 +224,8 @@ namespace BabyCheese.Lottie
                 controller = value;
                 animatorRuntime = null;
                 animatorRunning = false;
-                hasStateBackgroundColor = false;
-                stateBackgroundColor = 0u;
+                ResetPointerRouting();
+                ResetStateBackground();
                 ClearPendingAnimatorEntry();
                 ClearAnimatorFailureCaches();
                 playbackRevision++;
@@ -208,10 +257,30 @@ namespace BabyCheese.Lottie
         public LottieStateMachineStatus StateMachineStatus =>
             animatorRuntime?.Status ?? LottieStateMachineStatus.Stopped;
         public string ActiveStateMachineId => ActiveController?.MachineId ?? string.Empty;
-        public bool OpenUrlRequiresUserInteraction => true;
-        public int OpenUrlAllowedPatternCount => 0;
+        public string SelectedEmbeddedStateMachineId => embeddedStateMachineId ?? string.Empty;
+        public bool OpenUrlRequiresUserInteraction =>
+            (openUrlPolicy ?? (openUrlPolicy = new LottieOpenUrlPolicy())).RequireUserInteraction;
+        public int OpenUrlAllowedPatternCount =>
+            (openUrlPolicy ?? (openUrlPolicy = new LottieOpenUrlPolicy())).AllowedPatternCount;
+        public ReadOnlySpan<string> OpenUrlAllowedPatterns =>
+            (openUrlPolicy ?? (openUrlPolicy = new LottieOpenUrlPolicy())).AllowedPatterns;
         public bool HasStateBackgroundColor => hasStateBackgroundColor;
         public uint StateBackgroundColor => stateBackgroundColor;
+        public Color BackgroundColor
+        {
+            get => backgroundColor;
+            set
+            {
+                if (backgroundColor == value)
+                    return;
+                backgroundColor = value;
+                UpdateBackgroundVisual();
+            }
+        }
+        public Color EffectiveBackgroundColor => hasStateBackgroundColor
+            ? DecodeRgba(stateBackgroundColor)
+            : backgroundColor;
+        public string LastStateMachineError => lastStateMachineError ?? string.Empty;
         public float TimeSeconds => timeSeconds;
         public float NormalizedTime => asset != null && asset.DurationSeconds > 0f
             ? Mathf.Clamp01(timeSeconds / asset.DurationSeconds)
@@ -368,13 +437,16 @@ namespace BabyCheese.Lottie
         /// <summary>Returns to explicit-controller or direct-animation precedence.</summary>
         public void ClearEmbeddedStateMachine()
         {
-            if (selectedEmbeddedController == null)
+            if (selectedEmbeddedController == null && string.IsNullOrEmpty(embeddedStateMachineId))
                 return;
             bool wasActive = controller == null;
             selectedEmbeddedController = null;
+            embeddedStateMachineId = string.Empty;
             LottieAsset source = embeddedControllerSourceAsset;
             embeddedControllerSourceAsset = null;
             stateMachineGeneration++;
+            ResetPointerRouting();
+            ResetStateBackground();
             if (!wasActive)
                 return;
             animatorRuntime = null;
@@ -402,6 +474,22 @@ namespace BabyCheese.Lottie
         {
             stateMachineGeneration++;
             StopDotLottieStateMachine(true);
+        }
+
+        /// <summary>
+        /// Replaces the URL request policy atomically. Patterns are validated before the active
+        /// policy changes, so a failed update retains the last valid configuration.
+        /// </summary>
+        public bool ConfigureOpenUrlPolicy(
+            bool requireUserInteraction,
+            string[] allowedPatterns,
+            out string failure)
+        {
+            var candidate = new LottieOpenUrlPolicy();
+            if (!candidate.TryConfigure(requireUserInteraction, allowedPatterns, out failure))
+                return false;
+            openUrlPolicy = candidate;
+            return true;
         }
 
         public bool OverrideState(string stateName, bool evaluateTransitions = false)
@@ -542,6 +630,72 @@ namespace BabyCheese.Lottie
         }
 
         /// <summary>
+        /// Routes a host pointer in animation composition coordinates. The renderer owns
+        /// capture and exact layer enter/exit state. Host-routed events are intentionally not
+        /// treated as trusted operating-system gestures for URL authorization.
+        /// </summary>
+        public bool PostStateMachinePointer(
+            int pointerId,
+            LottiePointerPhase phase,
+            Vector2 compositionPoint,
+            bool isOverRenderer)
+        {
+            return PostStateMachinePointerInternal(
+                pointerId,
+                phase,
+                compositionPoint,
+                isOverRenderer,
+                false);
+        }
+
+        /// <summary>
+        /// Projects a world-space ray onto the animation plane and returns top-left-origin
+        /// composition coordinates. The transform conversion supports rotation, non-uniform
+        /// scale, and mirrored axes.
+        /// </summary>
+        public bool TryProjectPointerRay(Ray worldRay, out Vector2 compositionPoint)
+        {
+            compositionPoint = default;
+            if (asset == null || asset.Width <= 0 || asset.Height <= 0 ||
+                !IsFinite(worldRay.origin) || !IsFinite(worldRay.direction))
+            {
+                return false;
+            }
+
+            Matrix4x4 worldToLocal = transform.worldToLocalMatrix;
+            Vector3 localOrigin = worldToLocal.MultiplyPoint3x4(worldRay.origin);
+            Vector3 localDirection = worldToLocal.MultiplyVector(worldRay.direction);
+            if (!IsFinite(localOrigin) || !IsFinite(localDirection) ||
+                Mathf.Abs(localDirection.z) <= 0.000001f)
+            {
+                return false;
+            }
+
+            float distance = -localOrigin.z / localDirection.z;
+            if (distance < 0f || float.IsNaN(distance) || float.IsInfinity(distance))
+                return false;
+            Vector3 localPoint = localOrigin + localDirection * distance;
+            compositionPoint = new Vector2(
+                localPoint.x * 100f + asset.Width * 0.5f,
+                asset.Height * 0.5f - localPoint.y * 100f);
+            return IsFinite(compositionPoint);
+        }
+
+        internal bool PostTrustedStateMachinePointer(
+            int pointerId,
+            LottiePointerPhase phase,
+            Vector2 compositionPoint,
+            bool isOverRenderer)
+        {
+            return PostStateMachinePointerInternal(
+                pointerId,
+                phase,
+                compositionPoint,
+                isOverRenderer,
+                true);
+        }
+
+        /// <summary>
         /// Reads the currently evaluated value for a stable property id on the managed backend.
         /// Encoded static and topology-stable morph geometry/style channels also drive the
         /// managed render directly; channels outside those bounded lanes retain baked rendering.
@@ -556,15 +710,21 @@ namespace BabyCheese.Lottie
 
         internal MeshFilter MeshFilter => meshFilter;
         internal MeshRenderer MeshRenderer => meshRenderer;
+        internal LottieAnimatorController DebugController => ActiveController;
+        internal LottieAnimatorTransition DebugActiveTransition => animatorRuntime?.TweenTransition;
+        internal string DebugTweenTargetStateName =>
+            animatorRuntime?.TweenTargetState?.Name ?? string.Empty;
 
         private void Awake()
         {
             CacheComponents();
+            RestoreEmbeddedStateMachineSelection();
         }
 
         private void OnEnable()
         {
             CacheComponents();
+            RestoreEmbeddedStateMachineSelection();
             ApplyRendererSettings();
             if (Application.isPlaying && ActiveController != null)
             {
@@ -581,6 +741,7 @@ namespace BabyCheese.Lottie
                 if (Application.isPlaying && playOnEnable)
                     Play();
             }
+            UpdateBackgroundVisual();
         }
 
         private void OnDisable()
@@ -595,10 +756,14 @@ namespace BabyCheese.Lottie
             playing = false;
             animatorRunning = false;
             animatorRuntime = null;
+            ResetPointerRouting();
+            hasStateBackgroundColor = false;
+            stateBackgroundColor = 0u;
             ClearPendingAnimatorEntry();
             ClearAnimatorFailureCaches();
             ReleaseBackend();
             ReleasePreparedMaterial();
+            ReleaseBackgroundVisual();
         }
 
         private void OnDestroy()
@@ -612,10 +777,14 @@ namespace BabyCheese.Lottie
             playbackRevision++;
             animatorRunning = false;
             animatorRuntime = null;
+            ResetPointerRouting();
+            hasStateBackgroundColor = false;
+            stateBackgroundColor = 0u;
             ClearPendingAnimatorEntry();
             ClearAnimatorFailureCaches();
             ReleaseBackend();
             ReleasePreparedMaterial();
+            ReleaseBackgroundVisual();
         }
 
         private void Update()
@@ -684,6 +853,14 @@ namespace BabyCheese.Lottie
         private void OnValidate()
         {
             CacheComponents();
+            if (!Application.isPlaying && embeddedControllerSourceAsset != null &&
+                embeddedControllerSourceAsset != asset)
+            {
+                selectedEmbeddedController = null;
+                embeddedControllerSourceAsset = null;
+                embeddedStateMachineId = string.Empty;
+            }
+            RestoreEmbeddedStateMachineSelection();
             ApplyRendererSettings();
             if (!Application.isPlaying)
             {
@@ -1469,6 +1646,7 @@ namespace BabyCheese.Lottie
             animatorRunning = true;
             hasStateBackgroundColor = target.HasBackgroundColor;
             stateBackgroundColor = target.BackgroundColor;
+            UpdateBackgroundVisual();
             ulong generation = stateMachineGeneration;
             if (!NotifyStateEnter(target, generation))
                 return;
@@ -1600,6 +1778,13 @@ namespace BabyCheese.Lottie
             }
             if (IsRejectedControllerDeferred())
                 return false;
+            if (animatorRuntime != null &&
+                (animatorRuntime.Controller != runtimeController ||
+                 animatorRuntime.ControllerRevision != runtimeController.Revision))
+            {
+                stateMachineGeneration++;
+                ResetPointerRouting();
+            }
             bool validController = runtimeController.TryValidate(out string failure);
             if (validController && !runtimeController.IsRunnable)
             {
@@ -1620,9 +1805,9 @@ namespace BabyCheese.Lottie
                 playbackRevision++;
                 if (shouldReport)
                 {
-                    Debug.LogError(
-                        $"Lottie Animator Controller '{runtimeController.name}' could not start: {failure}",
-                        this);
+                    lastStateMachineError =
+                        $"Lottie Animator Controller '{runtimeController.name}' could not start: {failure}";
+                    Debug.LogError(lastStateMachineError, this);
                 }
                 return false;
             }
@@ -1883,10 +2068,10 @@ namespace BabyCheese.Lottie
                     string rollbackFailure = rollbackException != null
                         ? $" Rollback failed: {rollbackException.Message}"
                         : string.Empty;
-                    Debug.LogError(
+                    lastStateMachineError =
                         $"Lottie state '{state.Name}' could not enter motion " +
-                        $"'{stateMotion.name}': {preparationFailure}. {recovery}{rollbackFailure}",
-                        this);
+                        $"'{stateMotion.name}': {preparationFailure}. {recovery}{rollbackFailure}";
+                    Debug.LogError(lastStateMachineError, this);
                 }
                 return false;
             }
@@ -1923,7 +2108,10 @@ namespace BabyCheese.Lottie
             bool shouldPlay = animatorRuntime != null ? animatorRunning : playing;
             selectedEmbeddedController = selected;
             embeddedControllerSourceAsset = source;
+            embeddedStateMachineId = selected.MachineId ?? string.Empty;
             stateMachineGeneration++;
+            ResetPointerRouting();
+            ResetStateBackground();
             if (!becomesActive)
                 return true;
 
@@ -1935,6 +2123,44 @@ namespace BabyCheese.Lottie
             if (Application.isPlaying && isActiveAndEnabled)
                 return InitializeAnimator(shouldPlay || playOnEnable);
             return true;
+        }
+
+        private void RestoreEmbeddedStateMachineSelection()
+        {
+            if (controller != null || string.IsNullOrEmpty(embeddedStateMachineId))
+                return;
+            LottieAsset source = embeddedControllerSourceAsset != null
+                ? embeddedControllerSourceAsset
+                : asset;
+            if (source == null)
+                return;
+            if (selectedEmbeddedController != null &&
+                embeddedControllerSourceAsset == source &&
+                string.Equals(
+                    selectedEmbeddedController.MachineId,
+                    embeddedStateMachineId,
+                    StringComparison.Ordinal))
+            {
+                return;
+            }
+            ReadOnlySpan<LottieAnimatorController> embedded = source.EmbeddedControllers;
+            for (var index = 0; index < embedded.Length; index++)
+            {
+                LottieAnimatorController candidate = embedded[index];
+                if (candidate == null || !string.Equals(
+                        candidate.MachineId,
+                        embeddedStateMachineId,
+                        StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                selectedEmbeddedController = candidate;
+                embeddedControllerSourceAsset = source;
+                return;
+            }
+            selectedEmbeddedController = null;
+            embeddedControllerSourceAsset = null;
+            embeddedStateMachineId = string.Empty;
         }
 
         private bool StartDotLottieStateMachine(bool notifyStart)
@@ -1954,6 +2180,7 @@ namespace BabyCheese.Lottie
             }
             hasStateBackgroundColor = initial.HasBackgroundColor;
             stateBackgroundColor = initial.BackgroundColor;
+            UpdateBackgroundVisual();
 
             ulong generation = stateMachineGeneration;
             if (!NotifyTransition(string.Empty, initial.Name, false, generation))
@@ -1990,6 +2217,8 @@ namespace BabyCheese.Lottie
             animatorRuntime.SetStopped();
             animatorRunning = false;
             playing = false;
+            ResetPointerRouting();
+            ResetStateBackground();
             LottieAnimatorState state = animatorRuntime.CurrentState;
             if (state != null && state.Kind == LottieAnimatorStateKind.Playback && asset != null)
             {
@@ -2007,7 +2236,9 @@ namespace BabyCheese.Lottie
                 StateMachineStopped?.Invoke();
         }
 
-        private bool RunDotLottiePipeline(ulong generation)
+        private bool RunDotLottiePipeline(
+            ulong generation,
+            bool trustedUserInteraction = false)
         {
             if (!IsDotLottieV2Runtime ||
                 animatorRuntime.Status == LottieStateMachineStatus.Tweening)
@@ -2022,6 +2253,7 @@ namespace BabyCheese.Lottie
             if (stateMachinePipelineInProgress)
             {
                 stateMachinePipelineRequested = true;
+                stateMachinePipelineRequestedTrustedUserInteraction = trustedUserInteraction;
                 return true;
             }
 
@@ -2049,7 +2281,12 @@ namespace BabyCheese.Lottie
                         animatorRuntime.ConsumePendingEvent();
                         return true;
                     }
-                    if (!TryEnterDotLottieState(destination, transition, fromGlobal, true))
+                    if (!TryEnterDotLottieState(
+                            destination,
+                            transition,
+                            fromGlobal,
+                            true,
+                            trustedUserInteraction))
                     {
                         succeeded = false;
                         return false;
@@ -2070,11 +2307,16 @@ namespace BabyCheese.Lottie
                 stateMachinePipelineInProgress = false;
                 if (stateMachinePipelineRequested)
                 {
+                    bool pendingTrustedUserInteraction =
+                        stateMachinePipelineRequestedTrustedUserInteraction;
                     stateMachinePipelineRequested = false;
+                    stateMachinePipelineRequestedTrustedUserInteraction = false;
                     if (IsDotLottieV2Runtime &&
                         animatorRuntime.Status != LottieStateMachineStatus.Tweening)
                     {
-                        RunDotLottiePipeline(stateMachineGeneration);
+                        RunDotLottiePipeline(
+                            stateMachineGeneration,
+                            pendingTrustedUserInteraction);
                     }
                 }
                 _ = succeeded;
@@ -2085,7 +2327,8 @@ namespace BabyCheese.Lottie
             LottieAnimatorState destination,
             LottieAnimatorTransition transition,
             bool fromGlobal,
-            bool pipelineTransition)
+            bool pipelineTransition,
+            bool trustedUserInteraction = false)
         {
             if (!IsDotLottieV2Runtime || destination == null ||
                 animatorRuntime.Status == LottieStateMachineStatus.Tweening)
@@ -2118,7 +2361,11 @@ namespace BabyCheese.Lottie
                 return true;
             }
             if (!fromGlobal && source != null &&
-                !ExecuteDotLottieActions(source.ExitActions, generation, out _))
+                !ExecuteDotLottieActions(
+                    source.ExitActions,
+                    generation,
+                    out _,
+                    trustedUserInteraction))
             {
                 return true;
             }
@@ -2148,9 +2395,14 @@ namespace BabyCheese.Lottie
             animatorRuntime.ResetPlaybackForState(destination);
             hasStateBackgroundColor = destination.HasBackgroundColor;
             stateBackgroundColor = destination.BackgroundColor;
+            UpdateBackgroundVisual();
             if (!NotifyStateEnter(destination, generation))
                 return true;
-            if (!ExecuteDotLottieActions(destination.EntryActions, generation, out _))
+            if (!ExecuteDotLottieActions(
+                    destination.EntryActions,
+                    generation,
+                    out _,
+                    trustedUserInteraction))
                 return true;
             ApplyDotLottieFinal(destination, generation);
             if (!pipelineTransition && animatorRuntime.Status == LottieStateMachineStatus.Running)
@@ -2288,7 +2540,8 @@ namespace BabyCheese.Lottie
         private bool ExecuteDotLottieActions(
             ReadOnlySpan<LottieAnimatorAction> actions,
             ulong generation,
-            out bool mutatedInput)
+            out bool mutatedInput,
+            bool trustedUserInteraction = false)
         {
             mutatedInput = false;
             for (var index = 0; index < actions.Length; index++)
@@ -2366,20 +2619,35 @@ namespace BabyCheese.Lottie
                                 $"State machine '{ActiveStateMachineId}' could not resolve an OpenUrl operand.");
                             break;
                         }
-                        var request = new LottieOpenUrlRequest(
+                        LottieOpenUrlPolicy policy = openUrlPolicy ??
+                                                     (openUrlPolicy = new LottieOpenUrlPolicy());
+                        bool allowed = policy.TryAuthorize(
                             url,
+                            trustedUserInteraction,
+                            out string normalizedUrl,
+                            out string policyFailure);
+                        var request = new LottieOpenUrlRequest(
+                            allowed ? normalizedUrl : url,
                             action.Target,
-                            CurrentStateName);
+                            CurrentStateName,
+                            allowed,
+                            trustedUserInteraction,
+                            allowed
+                                ? "The host owns URL opening and target interpretation."
+                                : policyFailure);
                         ulong requestRevision = playbackRevision;
-                        OpenUrlRequested?.Invoke(request);
+                        if (allowed)
+                            OpenUrlRequested?.Invoke(request);
+                        else
+                            OpenUrlBlocked?.Invoke(request);
                         if (!HasStateMachineAuthority(generation, requestRevision))
                             return false;
-                        OpenUrlBlocked?.Invoke(request);
-                        if (!HasStateMachineAuthority(generation, requestRevision))
-                            return false;
-                        ReportStateMachineError(
-                            $"State machine '{ActiveStateMachineId}' blocked OpenUrl '{url}' " +
-                            "because Task 2 uses an empty default-deny allowlist.");
+                        if (!allowed)
+                        {
+                            ReportStateMachineError(
+                                $"State machine '{ActiveStateMachineId}' blocked OpenUrl '{url}': " +
+                                policyFailure);
+                        }
                         break;
                     default:
                         ReportStateMachineError(
@@ -2396,7 +2664,10 @@ namespace BabyCheese.Lottie
             LottieAnimatorInteractionType type,
             string exactLayerName,
             string completionStateName,
-            ulong generation)
+            ulong generation,
+            bool trustedUserInteraction = false,
+            bool includeGlobal = true,
+            bool includeLayer = true)
         {
             if (!IsDotLottieV2Runtime)
                 return false;
@@ -2418,27 +2689,783 @@ namespace BabyCheese.Lottie
                         continue;
                     }
                 }
-                else if (interaction.HasLayerName && !string.Equals(
-                             interaction.LayerName,
-                             exactLayerName,
-                             StringComparison.Ordinal))
+                else if (interaction.HasLayerName)
+                {
+                    if (!includeLayer || !string.Equals(
+                            interaction.LayerName,
+                            exactLayerName,
+                            StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                }
+                else if (!includeGlobal)
+                    continue;
+
+                if (!ExecuteDotLottieInteractionActions(
+                        interaction,
+                        generation,
+                        trustedUserInteraction))
+                    return false;
+            }
+            return true;
+        }
+
+        private bool ExecuteDotLottieInteractionActions(
+            LottieAnimatorInteraction interaction,
+            ulong generation,
+            bool trustedUserInteraction)
+        {
+            ReadOnlySpan<LottieAnimatorAction> actions = interaction.Actions;
+            for (var actionIndex = 0; actionIndex < actions.Length; actionIndex++)
+            {
+                if (!ExecuteDotLottieActions(
+                        actions.Slice(actionIndex, 1),
+                        generation,
+                        out bool mutated,
+                        trustedUserInteraction))
+                    return false;
+                if (!HasInteractionActionAuthority(generation))
+                    return false;
+                if (mutated)
+                {
+                    // The reference runtime preselects every matching action, then attempts all
+                    // of them in source order even if an earlier pipeline reaches a final state.
+                    RunDotLottiePipeline(generation, trustedUserInteraction);
+                    if (!HasInteractionActionAuthority(generation))
+                        return false;
+                }
+            }
+            return HasInteractionActionAuthority(generation);
+        }
+
+        private bool PostStateMachinePointerInternal(
+            int pointerId,
+            LottiePointerPhase phase,
+            Vector2 compositionPoint,
+            bool isOverRenderer,
+            bool trustedSource)
+        {
+            stateMachineGeneration++;
+            if (!EnsureAnimatorRuntime() || !IsDotLottieV2Runtime ||
+                animatorRuntime.Status == LottieStateMachineStatus.Stopped ||
+                !IsFinite(compositionPoint) || phase < LottiePointerPhase.Move ||
+                phase > LottiePointerPhase.Cancel)
+            {
+                return false;
+            }
+
+            ulong generation = stateMachineGeneration;
+            ulong routingRevision = pointerRoutingRevision;
+            int pointerIndex = GetOrCreatePointerRoutingState(pointerId);
+            PointerRoutingState state = pointerRoutingStates[pointerIndex];
+            bool wasOverRenderer = state.IsOverRenderer;
+            bool wasCaptured = state.IsCaptured;
+            bool routeHit = isOverRenderer && phase != LottiePointerPhase.Cancel;
+
+            state.CompositionPoint = compositionPoint;
+            if (!SnapshotPointerLayerHits(
+                    ref state,
+                    routeHit,
+                    compositionPoint))
+            {
+                return false;
+            }
+            pointerRoutingStates[pointerIndex] = state;
+
+            switch (phase)
+            {
+                case LottiePointerPhase.Move:
+                    if (routeHit || wasCaptured)
+                    {
+                        if (!ExecutePointerInteractionsAtPoint(
+                                LottieAnimatorInteractionType.PointerMove,
+                                state.CurrentLayerHits,
+                                generation,
+                                false))
+                        {
+                            return false;
+                        }
+                    }
+                    if (!HasPointerRoutingStateAuthority(
+                            generation,
+                            routingRevision,
+                            pointerIndex,
+                            pointerId))
+                    {
+                        return false;
+                    }
+                    state = pointerRoutingStates[pointerIndex];
+                    if (!ReconcilePointerBoundaries(
+                            pointerIndex,
+                            pointerId,
+                            wasOverRenderer,
+                            routeHit,
+                            ref state,
+                            generation,
+                            routingRevision))
+                    {
+                        return false;
+                    }
+                    if (!routeHit && !wasCaptured)
+                    {
+                        state = pointerRoutingStates[pointerIndex];
+                        state.IsTracked = false;
+                        pointerRoutingStates[pointerIndex] = state;
+                    }
+                    return true;
+
+                case LottiePointerPhase.Down:
+                    if (routeHit)
+                    {
+                        state = pointerRoutingStates[pointerIndex];
+                        state.IsCaptured = true;
+                        state.PressedOverRenderer = true;
+                        state.PressedTrustedUserInteraction = trustedSource;
+                        UpdateExplicitPointerLayer(
+                            LottieAnimatorInteractionType.PointerDown,
+                            state.CurrentLayerHits,
+                            ref state);
+                        pointerRoutingStates[pointerIndex] = state;
+                        if (!ExecutePointerInteractionsAtPoint(
+                                LottieAnimatorInteractionType.PointerDown,
+                                state.CurrentLayerHits,
+                                generation,
+                                trustedSource))
+                        {
+                            return false;
+                        }
+                        if (!HasPointerRoutingStateAuthority(
+                                generation,
+                                routingRevision,
+                                pointerIndex,
+                                pointerId))
+                        {
+                            return false;
+                        }
+                        state = pointerRoutingStates[pointerIndex];
+                        if (!SnapshotPointerLayerHits(
+                                ref state,
+                                true,
+                                compositionPoint))
+                        {
+                            return false;
+                        }
+                        pointerRoutingStates[pointerIndex] = state;
+                    }
+                    state = pointerRoutingStates[pointerIndex];
+                    if (!ReconcilePointerBoundaries(
+                            pointerIndex,
+                            pointerId,
+                            wasOverRenderer,
+                            routeHit,
+                            ref state,
+                            generation,
+                            routingRevision))
+                    {
+                        return false;
+                    }
+                    if (!routeHit && !wasCaptured)
+                    {
+                        state = pointerRoutingStates[pointerIndex];
+                        state.IsTracked = false;
+                        pointerRoutingStates[pointerIndex] = state;
+                    }
+                    return true;
+
+                case LottiePointerPhase.Up:
+                    state = pointerRoutingStates[pointerIndex];
+                    bool clickedRenderer = wasCaptured && state.PressedOverRenderer && routeHit;
+                    bool trustedClick =
+                        clickedRenderer && state.PressedTrustedUserInteraction && trustedSource;
+                    state.IsCaptured = false;
+                    state.PressedOverRenderer = false;
+                    state.PressedTrustedUserInteraction = false;
+                    UpdateExplicitPointerLayer(
+                        LottieAnimatorInteractionType.PointerUp,
+                        state.CurrentLayerHits,
+                        ref state);
+                    pointerRoutingStates[pointerIndex] = state;
+                    if ((routeHit || wasCaptured) &&
+                        !ExecutePointerInteractionsAtPoint(
+                            LottieAnimatorInteractionType.PointerUp,
+                            state.CurrentLayerHits,
+                            generation,
+                            false))
+                    {
+                        return false;
+                    }
+                    if (!HasPointerRoutingStateAuthority(
+                            generation,
+                            routingRevision,
+                            pointerIndex,
+                            pointerId))
+                    {
+                        return false;
+                    }
+                    state = pointerRoutingStates[pointerIndex];
+                    if (!SnapshotPointerLayerHits(
+                            ref state,
+                            routeHit,
+                            compositionPoint))
+                    {
+                        return false;
+                    }
+                    pointerRoutingStates[pointerIndex] = state;
+                    if (!ReconcilePointerBoundaries(
+                            pointerIndex,
+                            pointerId,
+                            wasOverRenderer,
+                            routeHit,
+                            ref state,
+                            generation,
+                            routingRevision))
+                    {
+                        return false;
+                    }
+                    if (!routeHit)
+                    {
+                        state = pointerRoutingStates[pointerIndex];
+                        state.IsTracked = false;
+                        pointerRoutingStates[pointerIndex] = state;
+                    }
+                    if (!clickedRenderer)
+                        return true;
+                    state = pointerRoutingStates[pointerIndex];
+                    if (!SnapshotPointerLayerHits(
+                            ref state,
+                            true,
+                            compositionPoint))
+                    {
+                        return false;
+                    }
+                    UpdateExplicitPointerLayer(
+                        LottieAnimatorInteractionType.Click,
+                        state.CurrentLayerHits,
+                        ref state);
+                    pointerRoutingStates[pointerIndex] = state;
+                    bool clickSucceeded = ExecutePointerClickInteractions(
+                        state.CurrentLayerHits,
+                        generation,
+                        trustedClick);
+                    return clickSucceeded && HasPointerRoutingStateAuthority(
+                        generation,
+                        routingRevision,
+                        pointerIndex,
+                        pointerId);
+
+                case LottiePointerPhase.Cancel:
+                    state = pointerRoutingStates[pointerIndex];
+                    state.IsCaptured = false;
+                    state.PressedOverRenderer = false;
+                    state.PressedTrustedUserInteraction = false;
+                    pointerRoutingStates[pointerIndex] = state;
+                    if (!ReconcilePointerBoundaries(
+                            pointerIndex,
+                            pointerId,
+                            wasOverRenderer,
+                            false,
+                            ref state,
+                            generation,
+                            routingRevision))
+                    {
+                        return false;
+                    }
+                    state = pointerRoutingStates[pointerIndex];
+                    state.IsTracked = false;
+                    pointerRoutingStates[pointerIndex] = state;
+                    return true;
+
+                default:
+                    return false;
+            }
+        }
+
+        private bool ReconcilePointerBoundaries(
+            int pointerIndex,
+            int pointerId,
+            bool wasOverRenderer,
+            bool isOverRenderer,
+            ref PointerRoutingState state,
+            ulong generation,
+            ulong routingRevision)
+        {
+            if (!ExecuteReferenceLayerBoundaryScan(
+                    pointerIndex,
+                    pointerId,
+                    ref state,
+                    generation,
+                    routingRevision))
+            {
+                return false;
+            }
+            if (!HasPointerRoutingStateAuthority(
+                    generation,
+                    routingRevision,
+                    pointerIndex,
+                    pointerId))
+            {
+                return false;
+            }
+            if (wasOverRenderer && !isOverRenderer &&
+                !CommitPointerRendererHover(
+                    pointerIndex,
+                    pointerId,
+                    false,
+                    ref state,
+                    generation,
+                    routingRevision))
+            {
+                return false;
+            }
+            if (wasOverRenderer && !isOverRenderer &&
+                !ExecuteDotLottieInteractions(
+                    LottieAnimatorInteractionType.PointerExit,
+                    string.Empty,
+                    null,
+                    generation,
+                    false,
+                    true,
+                    false))
+            {
+                return false;
+            }
+            if (!HasPointerRoutingStateAuthority(
+                    generation,
+                    routingRevision,
+                    pointerIndex,
+                    pointerId))
+            {
+                return false;
+            }
+            if (!wasOverRenderer && isOverRenderer &&
+                !CommitPointerRendererHover(
+                    pointerIndex,
+                    pointerId,
+                    true,
+                    ref state,
+                    generation,
+                    routingRevision))
+            {
+                return false;
+            }
+            if (!wasOverRenderer && isOverRenderer &&
+                !ExecuteDotLottieInteractions(
+                    LottieAnimatorInteractionType.PointerEnter,
+                    string.Empty,
+                    null,
+                    generation,
+                    false,
+                    true,
+                    false))
+            {
+                return false;
+            }
+            return HasPointerRoutingStateAuthority(
+                generation,
+                routingRevision,
+                pointerIndex,
+                pointerId);
+        }
+
+        private bool CommitPointerRendererHover(
+            int pointerIndex,
+            int pointerId,
+            bool isOverRenderer,
+            ref PointerRoutingState state,
+            ulong generation,
+            ulong routingRevision)
+        {
+            if (!HasPointerRoutingStateAuthority(
+                    generation,
+                    routingRevision,
+                    pointerIndex,
+                    pointerId))
+            {
+                return false;
+            }
+            state = pointerRoutingStates[pointerIndex];
+            state.IsOverRenderer = isOverRenderer;
+            pointerRoutingStates[pointerIndex] = state;
+            return true;
+        }
+
+        private void UpdateExplicitPointerLayer(
+            LottieAnimatorInteractionType type,
+            ulong[] layerHits,
+            ref PointerRoutingState state)
+        {
+            ReadOnlySpan<LottieAnimatorInteraction> interactions =
+                animatorRuntime.Controller.Interactions;
+            for (var index = 0; index < interactions.Length; index++)
+            {
+                LottieAnimatorInteraction interaction = interactions[index];
+                if (interaction != null && interaction.Type == type &&
+                    interaction.HasLayerName && IsLayerHit(layerHits, index))
+                {
+                    state.HoveredLayerName = interaction.LayerName;
+                }
+            }
+        }
+
+        private bool ExecutePointerInteractionsAtPoint(
+            LottieAnimatorInteractionType type,
+            ulong[] layerHits,
+            ulong generation,
+            bool trustedUserInteraction)
+        {
+            ReadOnlySpan<LottieAnimatorInteraction> interactions =
+                animatorRuntime.Controller.Interactions;
+            for (var index = 0; index < interactions.Length; index++)
+            {
+                LottieAnimatorInteraction interaction = interactions[index];
+                if (interaction == null || interaction.Type != type)
+                    continue;
+                if (interaction.HasLayerName && !IsLayerHit(layerHits, index))
+                    continue;
+                if (!ExecuteDotLottieInteractionActions(
+                        interaction,
+                        generation,
+                        trustedUserInteraction) ||
+                    !HasInteractionActionAuthority(generation))
+                {
+                    return false;
+                }
+            }
+            return HasInteractionActionAuthority(generation);
+        }
+
+        private bool ExecutePointerClickInteractions(
+            ulong[] clickedLayerHits,
+            ulong generation,
+            bool trustedUserInteraction)
+        {
+            ReadOnlySpan<LottieAnimatorInteraction> interactions =
+                animatorRuntime.Controller.Interactions;
+            for (var index = 0; index < interactions.Length; index++)
+            {
+                LottieAnimatorInteraction interaction = interactions[index];
+                if (interaction == null ||
+                    interaction.Type != LottieAnimatorInteractionType.Click)
+                {
+                    continue;
+                }
+                if (interaction.HasLayerName && !IsLayerHit(clickedLayerHits, index))
+                    continue;
+                if (!ExecuteDotLottieInteractionActions(
+                        interaction,
+                        generation,
+                        trustedUserInteraction) ||
+                    !HasInteractionActionAuthority(generation))
+                {
+                    return false;
+                }
+            }
+            return HasInteractionActionAuthority(generation);
+        }
+
+        private bool ExecuteReferenceLayerBoundaryScan(
+            int pointerIndex,
+            int pointerId,
+            ref PointerRoutingState state,
+            ulong generation,
+            ulong routingRevision)
+        {
+            ReadOnlySpan<LottieAnimatorInteraction> interactions =
+                animatorRuntime.Controller.Interactions;
+            string oldLayer = state.HoveredLayerName ?? string.Empty;
+            string enteredLayer = oldLayer;
+            bool hit = false;
+            int sequenceCount = 0;
+            for (var index = 0; index < interactions.Length; index++)
+            {
+                LottieAnimatorInteraction interaction = interactions[index];
+                if (interaction == null || !interaction.HasLayerName ||
+                    (interaction.Type != LottieAnimatorInteractionType.PointerEnter &&
+                     interaction.Type != LottieAnimatorInteractionType.PointerExit) ||
+                    !IsLayerHit(state.CurrentLayerHits, index))
                 {
                     continue;
                 }
 
-                ReadOnlySpan<LottieAnimatorAction> actions = interaction.Actions;
-                for (var actionIndex = 0; actionIndex < actions.Length; actionIndex++)
+                hit = true;
+                if (string.Equals(enteredLayer, interaction.LayerName, StringComparison.Ordinal))
+                    break;
+                enteredLayer = interaction.LayerName;
+                state.BoundaryLayerSequence[sequenceCount++] = index;
+            }
+
+            if (!hit && oldLayer.Length > 0)
+                enteredLayer = string.Empty;
+            state.HoveredLayerName = enteredLayer;
+            pointerRoutingStates[pointerIndex] = state;
+
+            if (!hit && oldLayer.Length > 0)
+            {
+                for (var index = 0; index < interactions.Length; index++)
                 {
-                    if (!ExecuteDotLottieActions(
-                            actions.Slice(actionIndex, 1),
-                            generation,
-                            out bool mutated))
-                        return false;
-                    if (mutated && !RunDotLottiePipeline(generation))
+                    LottieAnimatorInteraction interaction = interactions[index];
+                    if (interaction == null ||
+                        interaction.Type != LottieAnimatorInteractionType.PointerExit ||
+                        !interaction.HasLayerName || !string.Equals(
+                            interaction.LayerName,
+                            oldLayer,
+                            StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    if (!ExecuteDotLottieInteractionActions(interaction, generation, false))
                         return false;
                 }
             }
+            else
+            {
+                for (var sequenceIndex = 0;
+                     sequenceIndex < sequenceCount;
+                     sequenceIndex++)
+                {
+                    string layerName =
+                        interactions[state.BoundaryLayerSequence[sequenceIndex]].LayerName;
+                    for (var index = 0; index < interactions.Length; index++)
+                    {
+                        LottieAnimatorInteraction interaction = interactions[index];
+                        if (interaction == null ||
+                            interaction.Type != LottieAnimatorInteractionType.PointerEnter ||
+                            !interaction.HasLayerName || !string.Equals(
+                                interaction.LayerName,
+                                layerName,
+                                StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+                        if (!ExecuteDotLottieInteractionActions(interaction, generation, false))
+                            return false;
+                    }
+                }
+            }
+
+            return HasPointerRoutingStateAuthority(
+                generation,
+                routingRevision,
+                pointerIndex,
+                pointerId);
+        }
+
+        private bool HasInteractionActionAuthority(ulong generation)
+        {
+            return generation == stateMachineGeneration && IsDotLottieV2Runtime;
+        }
+
+        private bool HasPointerRoutingStateAuthority(
+            ulong generation,
+            ulong routingRevision,
+            int pointerIndex,
+            int pointerId)
+        {
+            return HasInteractionActionAuthority(generation) &&
+                   routingRevision == pointerRoutingRevision &&
+                   pointerIndex >= 0 && pointerIndex < pointerRoutingStates.Length &&
+                   pointerRoutingStates[pointerIndex].IsTracked &&
+                   pointerRoutingStates[pointerIndex].PointerId == pointerId;
+        }
+
+        private bool SnapshotPointerLayerHits(
+            ref PointerRoutingState state,
+            bool isOverRenderer,
+            Vector2 compositionPoint)
+        {
+            ReadOnlySpan<LottieAnimatorInteraction> interactions =
+                animatorRuntime.Controller.Interactions;
+            EnsurePointerLayerHitCapacity(ref state, interactions.Length);
+            ClearLayerHits(state.CurrentLayerHits);
+            if (!isOverRenderer)
+                return true;
+            for (var index = 0; index < interactions.Length; index++)
+            {
+                LottieAnimatorInteraction interaction = interactions[index];
+                if (interaction == null || !interaction.HasLayerName)
+                    continue;
+                if (!TryHitTestPointerLayer(
+                        interaction.LayerName,
+                        compositionPoint,
+                        out bool hit))
+                {
+                    return false;
+                }
+                if (hit)
+                    SetLayerHit(state.CurrentLayerHits, index);
+            }
             return true;
+        }
+
+        private static void EnsurePointerLayerHitCapacity(
+            ref PointerRoutingState state,
+            int interactionCount)
+        {
+            int wordCount = (interactionCount + 63) >> 6;
+            if (wordCount == 0)
+            {
+                state.CurrentLayerHits ??= Array.Empty<ulong>();
+            }
+            else if (state.CurrentLayerHits == null ||
+                state.CurrentLayerHits.Length < wordCount)
+            {
+                state.CurrentLayerHits = new ulong[wordCount];
+            }
+            if (state.BoundaryLayerSequence == null ||
+                state.BoundaryLayerSequence.Length < interactionCount)
+            {
+                state.BoundaryLayerSequence = interactionCount == 0
+                    ? Array.Empty<int>()
+                    : new int[interactionCount];
+            }
+        }
+
+        private static bool IsLayerHit(ulong[] hits, int interactionIndex)
+        {
+            int wordIndex = interactionIndex >> 6;
+            return hits != null && wordIndex < hits.Length &&
+                   (hits[wordIndex] & (1UL << (interactionIndex & 63))) != 0;
+        }
+
+        private static void SetLayerHit(ulong[] hits, int interactionIndex)
+        {
+            hits[interactionIndex >> 6] |= 1UL << (interactionIndex & 63);
+        }
+
+        private static void ClearLayerHits(ulong[] hits)
+        {
+            if (hits != null && hits.Length > 0)
+                Array.Clear(hits, 0, hits.Length);
+        }
+
+        private bool TryHitTestPointerLayer(
+            string exactLayerName,
+            Vector2 compositionPoint,
+            out bool hit)
+        {
+            if (TryHitTestLayer(
+                    exactLayerName,
+                    compositionPoint,
+                    out hit,
+                    out string hitFailure))
+            {
+                return true;
+            }
+            ReportStateMachineError(
+                $"State machine '{ActiveStateMachineId}' cannot route exact layer " +
+                $"'{exactLayerName}' on {ActiveRenderPath}: {hitFailure}");
+            return false;
+        }
+
+        private int GetOrCreatePointerRoutingState(int pointerId)
+        {
+            for (var index = 0; index < pointerRoutingStates.Length; index++)
+            {
+                if (pointerRoutingStates[index].IsTracked &&
+                    pointerRoutingStates[index].PointerId == pointerId)
+                {
+                    return index;
+                }
+            }
+            for (var index = 0; index < pointerRoutingStates.Length; index++)
+            {
+                if (pointerRoutingStates[index].IsTracked)
+                    continue;
+                PointerRoutingState reused = pointerRoutingStates[index];
+                reused.PointerId = pointerId;
+                reused.IsTracked = true;
+                reused.IsOverRenderer = false;
+                reused.IsCaptured = false;
+                reused.PressedOverRenderer = false;
+                reused.PressedTrustedUserInteraction = false;
+                reused.CompositionPoint = default;
+                reused.HoveredLayerName = string.Empty;
+                ClearLayerHits(reused.CurrentLayerHits);
+                pointerRoutingStates[index] = reused;
+                return index;
+            }
+            int newIndex = pointerRoutingStates.Length;
+            Array.Resize(ref pointerRoutingStates, Math.Max(4, newIndex * 2));
+            pointerRoutingStates[newIndex] = new PointerRoutingState
+            {
+                PointerId = pointerId,
+                IsTracked = true
+            };
+            return newIndex;
+        }
+
+        private bool TryHitTestLayer(
+            string exactLayerName,
+            Vector2 compositionPoint,
+            out bool hit,
+            out string failure)
+        {
+            if (backend is ManagedMeshBackend managed)
+                return managed.TryHitTestLayer(exactLayerName, compositionPoint, out hit, out failure);
+            if (backend is ThorVGBackend native)
+                return native.TryHitTestLayer(exactLayerName, compositionPoint, out hit, out failure);
+            hit = false;
+            failure = "the active renderer has no exact-layer hit-test backend";
+            return false;
+        }
+
+        private bool ValidateLayerHitTestCapability(out string failure)
+        {
+            failure = string.Empty;
+            LottieAnimatorController runtimeController = ActiveController;
+            if (runtimeController == null ||
+                runtimeController.SemanticMode != LottieAnimatorSemanticMode.DotLottieV2)
+            {
+                return true;
+            }
+            ReadOnlySpan<LottieAnimatorInteraction> interactions =
+                runtimeController.Interactions;
+            for (var index = 0; index < interactions.Length; index++)
+            {
+                LottieAnimatorInteraction interaction = interactions[index];
+                if (interaction == null || !interaction.HasLayerName ||
+                    string.IsNullOrEmpty(interaction.LayerName))
+                {
+                    continue;
+                }
+                bool alreadyChecked = false;
+                for (var earlier = 0; earlier < index; earlier++)
+                {
+                    LottieAnimatorInteraction candidate = interactions[earlier];
+                    if (candidate != null && candidate.HasLayerName &&
+                        string.Equals(
+                            candidate.LayerName,
+                            interaction.LayerName,
+                            StringComparison.Ordinal))
+                    {
+                        alreadyChecked = true;
+                        break;
+                    }
+                }
+                if (alreadyChecked)
+                    continue;
+                if (TryHitTestLayer(
+                        interaction.LayerName,
+                        Vector2.zero,
+                        out _,
+                        out string hitFailure))
+                {
+                    continue;
+                }
+                failure =
+                    $"State machine '{runtimeController.MachineId}' is not runnable on " +
+                    $"{ActiveRenderPath}: exact layer '{interaction.LayerName}' cannot be " +
+                    $"queried ({hitFailure}).";
+                return false;
+            }
+            return true;
+        }
+
+        private void ResetPointerRouting()
+        {
+            pointerRoutingRevision++;
+            pointerRoutingStates = Array.Empty<PointerRoutingState>();
         }
 
         private bool NotifyInputChange(
@@ -2498,6 +3525,7 @@ namespace BabyCheese.Lottie
 
         private void ReportStateMachineError(string message)
         {
+            lastStateMachineError = message ?? string.Empty;
             StateMachineError?.Invoke(message);
             Debug.LogError(message, this);
         }
@@ -2518,6 +3546,7 @@ namespace BabyCheese.Lottie
             ReleasePreparedMaterial();
             CacheComponents();
             ApplyRendererSettings();
+            SetBackgroundVisualEnabled(false);
             timeSeconds = 0f;
             segmentStart = 0f;
             segmentEnd = asset != null ? asset.DurationSeconds : 0f;
@@ -2541,6 +3570,13 @@ namespace BabyCheese.Lottie
                         native.TryPrepare(this, asset, out nativeFailure))
                     {
                         backend = native;
+                        if (!ValidateLayerHitTestCapability(out string layerFailure))
+                        {
+                            ReportStateMachineError(layerFailure);
+                            ReleaseBackend();
+                            return;
+                        }
+                        UpdateBackgroundVisual();
                         return;
                     }
                 }
@@ -2571,6 +3607,13 @@ namespace BabyCheese.Lottie
                 backend = managed;
                 backend.Prepare(this, asset);
                 ApplyBindingState();
+                if (!ValidateLayerHitTestCapability(out string layerFailure))
+                {
+                    ReportStateMachineError(layerFailure);
+                    ReleaseBackend();
+                    return;
+                }
+                UpdateBackgroundVisual();
             }
             catch
             {
@@ -2890,6 +3933,19 @@ namespace BabyCheese.Lottie
                    !float.IsNaN(value.w) && !float.IsInfinity(value.w);
         }
 
+        private static bool IsFinite(Vector3 value)
+        {
+            return !float.IsNaN(value.x) && !float.IsInfinity(value.x) &&
+                   !float.IsNaN(value.y) && !float.IsInfinity(value.y) &&
+                   !float.IsNaN(value.z) && !float.IsInfinity(value.z);
+        }
+
+        private static bool IsFinite(Vector2 value)
+        {
+            return !float.IsNaN(value.x) && !float.IsInfinity(value.x) &&
+                   !float.IsNaN(value.y) && !float.IsInfinity(value.y);
+        }
+
         private bool ReprepareVariantPreservingPlayback()
         {
             playbackRevision++;
@@ -3154,12 +4210,163 @@ namespace BabyCheese.Lottie
                 meshRenderer = GetComponent<MeshRenderer>();
         }
 
+        private void ResetStateBackground()
+        {
+            hasStateBackgroundColor = false;
+            stateBackgroundColor = 0u;
+            UpdateBackgroundVisual();
+        }
+
+        private static Color DecodeRgba(uint rgba)
+        {
+            return new Color32(
+                (byte)(rgba >> 24),
+                (byte)(rgba >> 16),
+                (byte)(rgba >> 8),
+                (byte)rgba);
+        }
+
+        private void UpdateBackgroundVisual()
+        {
+            Color32 color = EffectiveBackgroundColor;
+            if (asset == null || !asset.IsValid || color.a == 0)
+            {
+                SetBackgroundVisualEnabled(false);
+                return;
+            }
+            if (!EnsureBackgroundVisual())
+                return;
+
+            if (backgroundAssetWidth != asset.Width || backgroundAssetHeight != asset.Height)
+            {
+                float halfWidth = asset.Width / 200f;
+                float halfHeight = asset.Height / 200f;
+                backgroundVertices[0] = new Vector3(-halfWidth, -halfHeight);
+                backgroundVertices[1] = new Vector3(halfWidth, -halfHeight);
+                backgroundVertices[2] = new Vector3(halfWidth, halfHeight);
+                backgroundVertices[3] = new Vector3(-halfWidth, halfHeight);
+                backgroundMesh.Clear();
+                backgroundMesh.vertices = backgroundVertices;
+                backgroundMesh.uv = BackgroundUvs;
+                backgroundMesh.triangles = BackgroundTriangles;
+                backgroundMesh.RecalculateBounds();
+                backgroundAssetWidth = asset.Width;
+                backgroundAssetHeight = asset.Height;
+                hasAppliedBackgroundColor = false;
+            }
+            if (!hasAppliedBackgroundColor ||
+                appliedBackgroundColor.r != color.r ||
+                appliedBackgroundColor.g != color.g ||
+                appliedBackgroundColor.b != color.b ||
+                appliedBackgroundColor.a != color.a)
+            {
+                for (var index = 0; index < backgroundVertexColors.Length; index++)
+                    backgroundVertexColors[index] = color;
+                backgroundMesh.colors32 = backgroundVertexColors;
+                appliedBackgroundColor = color;
+                hasAppliedBackgroundColor = true;
+            }
+            ApplyRendererSettings();
+            SetBackgroundVisualEnabled(true);
+        }
+
+        private bool EnsureBackgroundVisual()
+        {
+            if (backgroundObject != null && backgroundMesh != null && backgroundRenderer != null)
+                return true;
+
+            ReleaseBackgroundVisual();
+            Material backgroundMaterial = Resources.Load<Material>(DefaultUnlitMaterialResourcePath);
+            if (backgroundMaterial == null)
+            {
+                Debug.LogError(
+                    $"The package background material resource '{DefaultUnlitMaterialResourcePath}' is missing.",
+                    this);
+                return false;
+            }
+
+            backgroundObject = new GameObject("Lottie Background")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            Transform backgroundTransform = backgroundObject.transform;
+            backgroundTransform.SetParent(transform, false);
+            backgroundTransform.localPosition = new Vector3(0f, 0f, 0.001f);
+            var filter = backgroundObject.AddComponent<MeshFilter>();
+            backgroundRenderer = backgroundObject.AddComponent<MeshRenderer>();
+            backgroundRenderer.sharedMaterial = backgroundMaterial;
+            backgroundRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            backgroundRenderer.receiveShadows = false;
+            backgroundRenderer.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
+            backgroundRenderer.reflectionProbeUsage =
+                UnityEngine.Rendering.ReflectionProbeUsage.Off;
+
+            backgroundMesh = new Mesh
+            {
+                name = "Lottie Background Quad",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            filter.sharedMesh = backgroundMesh;
+            backgroundProperties = new MaterialPropertyBlock();
+            backgroundProperties.SetFloat(OpacityPropertyId, 1f);
+            backgroundProperties.SetFloat(UseTexturePropertyId, 0f);
+            backgroundProperties.SetFloat(LitPropertyId, 0f);
+            backgroundProperties.SetFloat(FrameSelectionPropertyId, 0f);
+            backgroundRenderer.SetPropertyBlock(backgroundProperties);
+            backgroundAssetWidth = -1;
+            backgroundAssetHeight = -1;
+            hasAppliedBackgroundColor = false;
+            return true;
+        }
+
+        private void SetBackgroundVisualEnabled(bool enabled)
+        {
+            if (backgroundRenderer != null)
+                backgroundRenderer.enabled = enabled;
+        }
+
+        private void ReleaseBackgroundVisual()
+        {
+            if (backgroundRenderer != null)
+                backgroundRenderer.enabled = false;
+            if (backgroundObject != null)
+                backgroundObject.SetActive(false);
+            if (backgroundMesh != null)
+            {
+                if (Application.isPlaying)
+                    Destroy(backgroundMesh);
+                else
+                    DestroyImmediate(backgroundMesh);
+            }
+            if (backgroundObject != null)
+            {
+                if (Application.isPlaying)
+                    Destroy(backgroundObject);
+                else
+                    DestroyImmediate(backgroundObject);
+            }
+            backgroundObject = null;
+            backgroundMesh = null;
+            backgroundRenderer = null;
+            backgroundProperties = null;
+            backgroundAssetWidth = -1;
+            backgroundAssetHeight = -1;
+            hasAppliedBackgroundColor = false;
+        }
+
         private void ApplyRendererSettings()
         {
             if (meshRenderer == null)
                 return;
             meshRenderer.sortingLayerName = sortingLayerName;
             meshRenderer.sortingOrder = sortingOrder;
+            if (backgroundRenderer != null)
+            {
+                backgroundRenderer.sortingLayerName = sortingLayerName;
+                backgroundRenderer.sortingOrder = sortingOrder == int.MinValue
+                    ? int.MinValue
+                    : sortingOrder - 1;
+            }
         }
 
         private bool EnsureMaterial()
@@ -3268,6 +4475,7 @@ namespace BabyCheese.Lottie
             playbackRevision++;
             ReleaseBackend();
             ReleasePreparedMaterial();
+            ReleaseBackgroundVisual();
         }
 
         private void ReleasePreparedMaterial()

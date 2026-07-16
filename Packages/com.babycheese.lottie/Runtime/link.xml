@@ -13,6 +13,7 @@
     <type fullname="BabyCheese.Lottie.LottieStateMachineInputChange" preserve="all" />
     <type fullname="BabyCheese.Lottie.LottieStateMachineTransitionEvent" preserve="all" />
     <type fullname="BabyCheese.Lottie.LottieOpenUrlRequest" preserve="all" />
+    <type fullname="BabyCheese.Lottie.LottieOpenUrlPolicy" preserve="fields" />
     <type fullname="BabyCheese.Lottie.LottieMarker" preserve="fields" />
     <type fullname="BabyCheese.Lottie.LottieTheme" preserve="fields" />
     <type fullname="BabyCheese.Lottie.LottieBinding" preserve="fields" />

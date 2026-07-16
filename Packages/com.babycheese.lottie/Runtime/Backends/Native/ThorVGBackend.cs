@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -36,6 +37,11 @@ namespace BabyCheese.Lottie
             new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.ThorVG.TextureApply");
 
         private readonly MaterialPropertyBlock materialProperties = new MaterialPropertyBlock();
+        private readonly Dictionary<string, uint> layerIds =
+            new Dictionary<string, uint>(StringComparer.Ordinal);
+        private readonly Dictionary<uint, string> layerNamesById =
+            new Dictionary<uint, string>();
+        private readonly HashSet<uint> ambiguousLayerIds = new HashSet<uint>();
 
         private MeshFilter meshFilter;
         private MeshRenderer meshRenderer;
@@ -45,6 +51,7 @@ namespace BabyCheese.Lottie
         private JobHandle pendingEvaluation;
         private IntPtr canvas;
         private IntPtr animation;
+        private IntPtr picture;
         private IntPtr textureDataPointer;
         private bool engineInitialized;
         private bool deferEvaluation;
@@ -52,6 +59,8 @@ namespace BabyCheese.Lottie
         private bool hasRenderedFrame;
         private int renderWidth;
         private int renderHeight;
+        private float compositionToRenderScaleX;
+        private float compositionToRenderScaleY;
         private float totalFrames;
         private float durationSeconds;
         private float displayedFrame = -1f;
@@ -61,6 +70,8 @@ namespace BabyCheese.Lottie
         private uint appliedSlotId;
         private uint retainedSlotId;
         private LottieRuntimeText runtimeText;
+        private LottieAsset preparedAsset;
+        private bool layerIdsIndexed;
 
         internal Texture2D OutputTexture
         {
@@ -69,6 +80,127 @@ namespace BabyCheese.Lottie
                 CompletePendingEvaluation();
                 return texture;
             }
+        }
+
+        internal bool TryHitTestLayer(
+            string exactLayerName,
+            Vector2 compositionPoint,
+            out bool hit,
+            out string failure)
+        {
+            hit = false;
+            if (string.IsNullOrEmpty(exactLayerName))
+            {
+                failure = "ThorVG exact layer hit testing requires a non-empty layer name.";
+                return false;
+            }
+            if (exactLayerName.IndexOf('\0') >= 0)
+            {
+                failure = "ThorVG exact layer hit testing cannot query a layer name containing a null character.";
+                return false;
+            }
+            if (float.IsNaN(compositionPoint.x) || float.IsInfinity(compositionPoint.x) ||
+                float.IsNaN(compositionPoint.y) || float.IsInfinity(compositionPoint.y))
+            {
+                failure = "ThorVG exact layer hit testing requires finite composition coordinates.";
+                return false;
+            }
+            if (animation == IntPtr.Zero || picture == IntPtr.Zero || canvas == IntPtr.Zero ||
+                compositionToRenderScaleX <= 0f || compositionToRenderScaleY <= 0f)
+            {
+                failure = "ThorVG exact layer hit testing requires a prepared native animation.";
+                return false;
+            }
+
+            try
+            {
+                CompletePendingEvaluation();
+                IndexImportedLayerIds();
+
+                if (!layerIds.TryGetValue(exactLayerName, out uint layerId))
+                {
+                    layerId = GenerateLayerId(exactLayerName);
+                    layerIds.Add(exactLayerName, layerId);
+                }
+                if (layerId == 0)
+                {
+                    failure =
+                        $"ThorVG cannot query exact layer '{exactLayerName}' because its generated " +
+                        "accessor id is the reserved value 0. Rename the layer and reimport the " +
+                        "animation.";
+                    return false;
+                }
+                if (ambiguousLayerIds.Contains(layerId))
+                {
+                    failure =
+                        $"ThorVG cannot query exact layer '{exactLayerName}' because distinct " +
+                        $"imported layer names share accessor id 0x{layerId:X8}. Rename one of " +
+                        "the colliding layers and reimport the animation.";
+                    return false;
+                }
+                if (layerNamesById.TryGetValue(layerId, out string importedLayerName) &&
+                    !string.Equals(importedLayerName, exactLayerName, StringComparison.Ordinal))
+                {
+                    failure =
+                        $"ThorVG cannot query exact layer '{exactLayerName}' because its accessor " +
+                        $"id 0x{layerId:X8} belongs to imported layer '{importedLayerName}'. " +
+                        "Rename one of the colliding layers and reimport the animation.";
+                    return false;
+                }
+
+                IntPtr paint = ThorVGNative.PictureGetPaint(picture, layerId);
+                if (paint == IntPtr.Zero)
+                {
+                    failure = string.Empty;
+                    return true;
+                }
+
+                ThorVGPoint* bounds = stackalloc ThorVGPoint[4];
+                ThorVGResult boundsResult = ThorVGNative.PaintGetObb(paint, bounds);
+                if (boundsResult == ThorVGResult.InsufficientCondition)
+                {
+                    // An empty or currently non-rendering layer has no hittable bounds.
+                    failure = string.Empty;
+                    return true;
+                }
+                if (boundsResult != ThorVGResult.Success)
+                {
+                    failure =
+                        $"ThorVG could not query the current bounds for exact layer '{exactLayerName}' " +
+                        $"({boundsResult}, {(int)boundsResult}).";
+                    return false;
+                }
+
+                var renderPoint = new Vector2(
+                    compositionPoint.x * compositionToRenderScaleX,
+                    compositionPoint.y * compositionToRenderScaleY);
+                hit = ContainsInclusive(bounds, renderPoint);
+                failure = string.Empty;
+                return true;
+            }
+            catch (EntryPointNotFoundException exception)
+            {
+                failure =
+                    "ThorVG exact layer hit testing is unavailable because the packaged native " +
+                    $"library does not expose the required accessor/paint OBB ABI ({exception.Message}). " +
+                    "Rebuild the package's ThorVG plugins from the pinned source.";
+            }
+            catch (DllNotFoundException exception)
+            {
+                failure = $"ThorVG exact layer hit testing could not load the native library ({exception.Message}).";
+            }
+            catch (BadImageFormatException exception)
+            {
+                failure =
+                    "ThorVG exact layer hit testing could not load the native library for this CPU/OS " +
+                    $"({exception.Message}).";
+            }
+            catch (InvalidOperationException exception)
+            {
+                failure = $"ThorVG exact layer hit testing could not synchronize the current frame ({exception.Message}).";
+            }
+
+            return false;
         }
 
         public bool Supports(LottieAsset candidate, RenderPath path)
@@ -128,6 +260,7 @@ namespace BabyCheese.Lottie
                 throw new InvalidOperationException("ThorVG is not available for the current platform or asset.");
 
             Dispose();
+            preparedAsset = candidate;
             LottieTextPlan textPlan = candidate.GetTextPlan(renderer.ActiveThemeId);
             if ((candidate.NativeFeatures & LottieFeature.Text) != LottieFeature.None &&
                 (textPlan == null || textPlan.NativePreparationUnavailable))
@@ -156,6 +289,8 @@ namespace BabyCheese.Lottie
             Vector2Int requestedTextureSize = candidate.RequestedNativeTextureSize;
             renderWidth = requestedTextureSize.x;
             renderHeight = requestedTextureSize.y;
+            compositionToRenderScaleX = renderWidth / (float)candidate.Width;
+            compositionToRenderScaleY = renderHeight / (float)candidate.Height;
             var maximumTextureSize = Mathf.Max(1, SystemInfo.maxTextureSize);
             if (renderWidth > maximumTextureSize || renderHeight > maximumTextureSize)
             {
@@ -193,7 +328,7 @@ namespace BabyCheese.Lottie
             if (animation == IntPtr.Zero)
                 throw new InvalidOperationException("ThorVG could not create an animation controller.");
 
-            var picture = ThorVGNative.AnimationGetPicture(animation);
+            picture = ThorVGNative.AnimationGetPicture(animation);
             if (picture == IntPtr.Zero)
                 throw new InvalidOperationException("ThorVG did not provide the animation picture.");
 
@@ -494,6 +629,7 @@ namespace BabyCheese.Lottie
                 ThorVGNative.AnimationDestroy(animation);
                 animation = IntPtr.Zero;
             }
+            picture = IntPtr.Zero;
             if (engineInitialized)
             {
                 ThorVGNative.EngineTerm();
@@ -518,8 +654,51 @@ namespace BabyCheese.Lottie
             hasRenderedFrame = false;
             renderWidth = 0;
             renderHeight = 0;
+            compositionToRenderScaleX = 0f;
+            compositionToRenderScaleY = 0f;
+            layerIds.Clear();
+            layerNamesById.Clear();
+            ambiguousLayerIds.Clear();
+            preparedAsset = null;
+            layerIdsIndexed = false;
             appliedSlotId = 0;
             retainedSlotId = 0;
+        }
+
+        private void IndexImportedLayerIds()
+        {
+            if (layerIdsIndexed)
+                return;
+
+            ReadOnlySpan<LottieLayerRouteInfo> routes = preparedAsset != null
+                ? preparedAsset.LayerRoutes
+                : ReadOnlySpan<LottieLayerRouteInfo>.Empty;
+            for (var index = 0; index < routes.Length; index++)
+            {
+                string layerName = routes[index].LayerName;
+                if (string.IsNullOrEmpty(layerName) || layerIds.ContainsKey(layerName))
+                    continue;
+
+                uint layerId = GenerateLayerId(layerName);
+                layerIds.Add(layerName, layerId);
+                if (layerNamesById.TryGetValue(layerId, out string existingName))
+                {
+                    if (!string.Equals(existingName, layerName, StringComparison.Ordinal))
+                        ambiguousLayerIds.Add(layerId);
+                }
+                else
+                {
+                    layerNamesById.Add(layerId, layerName);
+                }
+            }
+            layerIdsIndexed = true;
+        }
+
+        private static uint GenerateLayerId(string layerName)
+        {
+            byte[] layerNameUtf8 = Encoding.UTF8.GetBytes(layerName + "\0");
+            fixed (byte* layerNamePointer = layerNameUtf8)
+                return ThorVGNative.AccessorGenerateId(layerNamePointer);
         }
 
         private void UploadCompletedFrame(float frame)
@@ -598,6 +777,27 @@ namespace BabyCheese.Lottie
             };
             mesh.RecalculateBounds();
             return mesh;
+        }
+
+        private static bool ContainsInclusive(ThorVGPoint* bounds, Vector2 point)
+        {
+            double axisXx = bounds[1].X - bounds[0].X;
+            double axisXy = bounds[1].Y - bounds[0].Y;
+            double axisYx = bounds[3].X - bounds[0].X;
+            double axisYy = bounds[3].Y - bounds[0].Y;
+            double determinant = axisXx * axisYy - axisXy * axisYx;
+            if (determinant == 0d)
+                return false;
+
+            double relativeX = point.x - bounds[0].X;
+            double relativeY = point.y - bounds[0].Y;
+            double alongX = (relativeX * axisYy - relativeY * axisYx) / determinant;
+            double alongY = (axisXx * relativeY - axisXy * relativeX) / determinant;
+            const double normalizedEdgeTolerance = 0.000001d;
+            return alongX >= -normalizedEdgeTolerance &&
+                   alongX <= 1d + normalizedEdgeTolerance &&
+                   alongY >= -normalizedEdgeTolerance &&
+                   alongY <= 1d + normalizedEdgeTolerance;
         }
 
         private static void Require(ThorVGResult result, string operation)

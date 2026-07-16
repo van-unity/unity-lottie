@@ -14,6 +14,13 @@ namespace BabyCheese.Lottie
         Unknown = 255
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ThorVGPoint
+    {
+        internal float X;
+        internal float Y;
+    }
+
     internal static unsafe partial class ThorVGNative
     {
 #if (UNITY_IOS || UNITY_WEBGL) && !UNITY_EDITOR
@@ -105,5 +112,14 @@ namespace BabyCheese.Lottie
 
         [LibraryImport(LibraryName, EntryPoint = "tvg_picture_set_size")]
         internal static partial ThorVGResult PictureSetSize(IntPtr picture, float width, float height);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_accessor_generate_id")]
+        internal static partial uint AccessorGenerateId(byte* name);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_picture_get_paint")]
+        internal static partial IntPtr PictureGetPaint(IntPtr picture, uint id);
+
+        [LibraryImport(LibraryName, EntryPoint = "tvg_paint_get_obb")]
+        internal static partial ThorVGResult PaintGetObb(IntPtr paint, ThorVGPoint* points);
     }
 }

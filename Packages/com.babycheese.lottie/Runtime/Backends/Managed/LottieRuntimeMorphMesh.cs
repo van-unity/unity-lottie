@@ -58,6 +58,76 @@ namespace BabyCheese.Lottie
         private int indexCount;
 
         internal Mesh Mesh => mesh;
+        internal int LayerOwner => header.LayerOwner;
+
+        internal bool TryHitTestObb(
+            float2 compositionPoint,
+            int compositionWidth,
+            int compositionHeight,
+            out bool hit,
+            out string failure)
+        {
+            const float epsilon = 0.00001f;
+            hit = false;
+            failure = string.Empty;
+            if (mesh == null || permanentlyInvalid || !paintPoints.IsCreated)
+            {
+                failure = "the active runtime-morph geometry is unavailable.";
+                return false;
+            }
+            if (vertexCount <= 0 || indexCount <= 0)
+                return true;
+
+            var transform = new float2x2(
+                new float2(header.TransformRow0.x, header.TransformRow1.x),
+                new float2(header.TransformRow0.y, header.TransformRow1.y));
+            float determinant = math.determinant(transform);
+            if (!math.all(math.isfinite(transform.c0)) ||
+                !math.all(math.isfinite(transform.c1)) ||
+                !math.isfinite(determinant))
+            {
+                failure = "its runtime-morph transform is non-finite.";
+                return false;
+            }
+            if (math.abs(determinant) <= 0.00000001f)
+                return true;
+
+            var minimum = new float2(float.MaxValue, float.MaxValue);
+            var maximum = new float2(float.MinValue, float.MinValue);
+            for (var vertexIndex = 0; vertexIndex < vertexCount; vertexIndex++)
+            {
+                float2 point = paintPoints[vertexIndex];
+                if (!math.all(math.isfinite(point)))
+                {
+                    failure = "its runtime-morph local geometry contains non-finite points.";
+                    return false;
+                }
+                minimum = math.min(minimum, point);
+                maximum = math.max(maximum, point);
+            }
+            float2 size = maximum - minimum;
+            if (size.x <= epsilon || size.y <= epsilon)
+                return true;
+
+            float2 unityPoint = new float2(
+                (compositionPoint.x - compositionWidth * 0.5f) * 0.01f,
+                (compositionHeight * 0.5f - compositionPoint.y) * 0.01f);
+            float2 localPoint = math.mul(
+                math.inverse(transform),
+                unityPoint - new float2(
+                    header.TransformTranslateX,
+                    header.TransformTranslateY));
+            if (!math.all(math.isfinite(localPoint)))
+            {
+                failure = "its runtime-morph pointer transform produced non-finite coordinates.";
+                return false;
+            }
+            hit = localPoint.x >= minimum.x - epsilon &&
+                  localPoint.x <= maximum.x + epsilon &&
+                  localPoint.y >= minimum.y - epsilon &&
+                  localPoint.y <= maximum.y + epsilon;
+            return true;
+        }
 
         internal static bool TryCreate(
             LottieGeometryArena arena,

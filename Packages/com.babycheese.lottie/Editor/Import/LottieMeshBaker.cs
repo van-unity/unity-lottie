@@ -192,8 +192,7 @@ namespace BabyCheese.Lottie.Editor
 
                     int firstLayerVertex = vertices.Count;
                     RenderShapeLayer(layer, compositionFrame, vertices, colors, triangles);
-                    int owner = HasDefaultLayerTimingChain(layer) ? i : -1;
-                    AppendLayerOwners(layerOwners, vertices.Count - firstLayerVertex, owner);
+                    AppendLayerOwners(layerOwners, vertices.Count - firstLayerVertex, i);
                 }
 
                 return new LottieBakedMeshFrame(
@@ -233,37 +232,6 @@ namespace BabyCheese.Lottie.Editor
         {
             for (var index = 0; index < count; index++)
                 destination.Add(owner);
-        }
-
-        private bool HasDefaultLayerTimingChain(JObject layer)
-        {
-            JObject current = layer;
-            for (var depth = 0; depth <= layers.Count; depth++)
-            {
-                if (!HasDefaultNumericValue(current["st"], 0d) ||
-                    !HasDefaultNumericValue(current["sr"], 1d))
-                {
-                    return false;
-                }
-                int? parentIndex = current.Value<int?>("parent");
-                if (!parentIndex.HasValue ||
-                    !layersByIndex.TryGetValue(parentIndex.Value, out current))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private static bool HasDefaultNumericValue(JToken token, double expected)
-        {
-            if (!HasValue(token))
-                return true;
-            if (token.Type is not JTokenType.Integer and not JTokenType.Float)
-                return false;
-            double value = token.Value<double>();
-            return !double.IsNaN(value) && !double.IsInfinity(value) &&
-                   Math.Abs(value - expected) <= 0.0000001d;
         }
 
         private void RenderShapeLayer(

@@ -34,10 +34,12 @@ namespace BabyCheese.Lottie
         private Material sourceMaterial;
         private Material gradientMaterial;
         private NativeArray<float4> evaluatedProperties;
+        private NativeArray<float4> hitTestProperties;
         private NativeArray<float4> propertyOverrides;
         private NativeArray<byte> propertyOverrideFlags;
         private LayerRenderPlan[] layerPlans = Array.Empty<LayerRenderPlan>();
         private float3x3[] baseWorldTransforms = Array.Empty<float3x3>();
+        private byte[] layerGeometryOwnership = Array.Empty<byte>();
         private int displayedFrame = -1;
         private bool hasRenderDrivenLayers;
         private bool runtimeMorphFailureLogged;
@@ -67,6 +69,10 @@ namespace BabyCheese.Lottie
                         propertyCount,
                         Allocator.Persistent,
                         NativeArrayOptions.UninitializedMemory);
+                    hitTestProperties = new NativeArray<float4>(
+                        propertyCount,
+                        Allocator.Persistent,
+                        NativeArrayOptions.UninitializedMemory);
                     propertyOverrides = new NativeArray<float4>(
                         propertyCount,
                         Allocator.Persistent,
@@ -92,12 +98,14 @@ namespace BabyCheese.Lottie
                                 candidate);
                             runtimeMorphFailureLogged = true;
                         }
+                        BuildLayerRenderPlans();
                     }
                     else
                     {
                         BuildLayerRenderPlans();
                     }
                 }
+                InitializeLayerGeometryOwnership();
 
                 ushort renderDrivenEligibility = 0;
                 geometryArena.TryGetRenderDrivenEligibility(out renderDrivenEligibility);
@@ -251,6 +259,143 @@ namespace BabyCheese.Lottie
                 propertyOverrideFlags[index] = 0;
         }
 
+        internal bool TryHitTestLayer(
+            string exactLayerName,
+            Vector2 compositionPoint,
+            out bool hit,
+            out string failure)
+        {
+            hit = false;
+            failure = string.Empty;
+            if (asset == null || geometryArena == null || !geometryArena.IsCreated)
+            {
+                failure =
+                    "Managed exact layer hit testing requires a prepared Lottie asset. " +
+                    "Prepare the renderer before posting layer-scoped pointer input.";
+                return false;
+            }
+            if (exactLayerName == null)
+            {
+                failure = "Managed exact layer hit testing requires a non-null layer name.";
+                return false;
+            }
+            if (float.IsNaN(compositionPoint.x) || float.IsInfinity(compositionPoint.x) ||
+                float.IsNaN(compositionPoint.y) || float.IsInfinity(compositionPoint.y))
+            {
+                failure =
+                    $"Layer '{exactLayerName}' received a non-finite composition point. " +
+                    "Post finite animation-space coordinates.";
+                return false;
+            }
+
+            ReadOnlySpan<LottieLayerRouteInfo> routes = asset.LayerRoutes;
+            var foundNested = false;
+            var foundRoot = false;
+            LottieLayerRouteInfo selectedRoute = default;
+            for (var routeIndex = 0; routeIndex < routes.Length; routeIndex++)
+            {
+                LottieLayerRouteInfo route = routes[routeIndex];
+                if (!string.Equals(route.LayerName, exactLayerName, StringComparison.Ordinal))
+                    continue;
+                if (route.CompositionSlot != 0)
+                {
+                    foundNested = true;
+                    continue;
+                }
+                selectedRoute = route;
+                foundRoot = true;
+                break;
+            }
+
+            if (!foundRoot)
+            {
+                if (!foundNested)
+                    return true;
+                failure =
+                    $"Layer '{exactLayerName}' exists only in a nested composition. " +
+                    "Managed exact hit testing supports root-composition layers; move the " +
+                    "interaction to a root layer or post host-routed pointer input explicitly.";
+                return false;
+            }
+
+            if (selectedRoute.RenderPath != RenderPath.Mesh)
+            {
+                if ((selectedRoute.Features & LottieFeature.TrackMattes) != 0)
+                {
+                    failure =
+                        $"Layer '{exactLayerName}' uses native track-matte compositing, whose " +
+                        "managed clipped geometry has no exact per-layer owner. Use a backend with " +
+                        "native layer hit-test parity or remove the layer-scoped interaction.";
+                }
+                else
+                {
+                    failure =
+                        $"Layer '{exactLayerName}' is routed to the native renderer because of " +
+                        $"'{selectedRoute.Features}'. Managed geometry cannot hit-test that route " +
+                        "exactly; use native hit-test parity or remove the layer-scoped interaction.";
+                }
+                return false;
+            }
+
+            int owner = selectedRoute.SourceArraySlot;
+            if (owner < 0)
+            {
+                failure =
+                    $"Layer '{exactLayerName}' has an invalid source slot and cannot be hit-tested. " +
+                    "Reimport the animation to rebuild its layer routes.";
+                return false;
+            }
+
+            if (runtimeMorphMesh != null && meshFilter != null &&
+                meshFilter.sharedMesh == runtimeMorphMesh.Mesh)
+            {
+                if (runtimeMorphMesh.LayerOwner != owner)
+                {
+                    failure =
+                        $"Layer '{exactLayerName}' is not owned by the active managed runtime-morph " +
+                        "geometry. Use host-routed pointer input for this layer.";
+                    return false;
+                }
+                if (runtimeMorphMesh.TryHitTestObb(
+                        new float2(compositionPoint.x, compositionPoint.y),
+                        asset.Width,
+                        asset.Height,
+                        out hit,
+                        out string morphFailure))
+                {
+                    return true;
+                }
+                failure =
+                    $"Layer '{exactLayerName}' cannot be hit-tested exactly: {morphFailure} " +
+                    "Remove zero-area geometry or a non-invertible transform before enabling " +
+                    "layer-scoped pointer input.";
+                return false;
+            }
+
+            if (!HasAnyOwnedGeometry(owner))
+            {
+                failure =
+                    $"Layer '{exactLayerName}' has no managed per-layer geometry ownership. " +
+                    "Matte-composited, non-shape, and stale baked layers are unowned; reimport the " +
+                    "asset or use host-routed pointer input instead of an approximate global hit.";
+                return false;
+            }
+            if ((uint)owner >= (uint)layerPlans.Length ||
+                layerPlans[owner].LayerRecordIndex < 0)
+            {
+                failure =
+                    $"Layer '{exactLayerName}' has owned geometry but no managed root transform " +
+                    "record. Reimport the animation before enabling exact layer hit testing.";
+                return false;
+            }
+            return TryHitTestBakedLayer(
+                exactLayerName,
+                owner,
+                new float2(compositionPoint.x, compositionPoint.y),
+                out hit,
+                out failure);
+        }
+
         public void Render(CommandBuffer commandBuffer)
         {
             // MeshRenderer submits the shared immutable frame mesh through URP.
@@ -282,6 +427,9 @@ namespace BabyCheese.Lottie
             if (evaluatedProperties.IsCreated)
                 evaluatedProperties.Dispose();
             evaluatedProperties = default;
+            if (hitTestProperties.IsCreated)
+                hitTestProperties.Dispose();
+            hitTestProperties = default;
             runtimeMorphMesh?.Dispose();
             runtimeMorphMesh = null;
             if (asset != null && geometryArena != null)
@@ -289,6 +437,7 @@ namespace BabyCheese.Lottie
 
             layerPlans = Array.Empty<LayerRenderPlan>();
             baseWorldTransforms = Array.Empty<float3x3>();
+            layerGeometryOwnership = Array.Empty<byte>();
             hasRenderDrivenLayers = false;
             runtimeMorphFailureLogged = false;
             sharedFrameMesh = null;
@@ -299,6 +448,186 @@ namespace BabyCheese.Lottie
             meshFilter = null;
             asset = null;
             displayedFrame = -1;
+        }
+
+        private void InitializeLayerGeometryOwnership()
+        {
+            int layerCount = layerPlans.Length;
+            ReadOnlySpan<LottieLayerRouteInfo> routes = asset.LayerRoutes;
+            for (var routeIndex = 0; routeIndex < routes.Length; routeIndex++)
+            {
+                LottieLayerRouteInfo route = routes[routeIndex];
+                if (route.CompositionSlot == 0 && route.SourceArraySlot >= layerCount)
+                    layerCount = route.SourceArraySlot + 1;
+            }
+            layerGeometryOwnership = layerCount > 0
+                ? new byte[layerCount]
+                : Array.Empty<byte>();
+        }
+
+        private bool HasAnyOwnedGeometry(int owner)
+        {
+            if ((uint)owner < (uint)layerGeometryOwnership.Length)
+            {
+                if (layerGeometryOwnership[owner] == 1)
+                    return true;
+                if (layerGeometryOwnership[owner] == 2)
+                    return false;
+            }
+
+            for (var frameIndex = 0;
+                 frameIndex < geometryArena.Header.FrameCount;
+                 frameIndex++)
+            {
+                LottieBakedIrFrame frame = LottieBakedIr.ReadFrame(
+                    geometryArena.Bytes,
+                    geometryArena.Header,
+                    frameIndex);
+                for (var vertexIndex = 0; vertexIndex < frame.VertexCount; vertexIndex++)
+                {
+                    if (ReadLayerOwner(frame, vertexIndex) != owner)
+                        continue;
+                    if ((uint)owner < (uint)layerGeometryOwnership.Length)
+                        layerGeometryOwnership[owner] = 1;
+                    return true;
+                }
+            }
+
+            if ((uint)owner < (uint)layerGeometryOwnership.Length)
+                layerGeometryOwnership[owner] = 2;
+            return false;
+        }
+
+        private bool TryHitTestBakedLayer(
+            string layerName,
+            int owner,
+            float2 compositionPoint,
+            out bool hit,
+            out string failure)
+        {
+            hit = false;
+            failure = string.Empty;
+            LayerRenderPlan plan = layerPlans[owner];
+            int frameIndex = plan.RenderDriven
+                ? 0
+                : math.clamp(
+                    displayedFrame < 0 ? 0 : displayedFrame,
+                    0,
+                    geometryArena.Header.FrameCount - 1);
+
+            NativeArray<float4> pointProperties = evaluatedProperties;
+            float3x3 boundsWorld;
+            if (plan.RenderDriven)
+            {
+                boundsWorld = baseWorldTransforms[owner];
+            }
+            else
+            {
+                EvaluatePropertiesSingleThreaded(
+                    asset.InFrame + frameIndex,
+                    hitTestProperties);
+                pointProperties = hitTestProperties;
+                boundsWorld = ComposeWorldTransform(owner, pointProperties);
+            }
+            float3x3 pointWorld = plan.RenderDriven
+                ? ComposeWorldTransform(owner, pointProperties)
+                : boundsWorld;
+            if (!IsFiniteHitTestTransform(boundsWorld) ||
+                !IsFiniteHitTestTransform(pointWorld))
+            {
+                failure =
+                    $"Layer '{layerName}' has a non-finite evaluated transform. Correct the " +
+                    "animation transform before enabling layer-scoped input.";
+                return false;
+            }
+            if (math.abs(math.determinant(boundsWorld)) <= InvertibleTransformEpsilon ||
+                math.abs(math.determinant(pointWorld)) <= InvertibleTransformEpsilon)
+            {
+                return true;
+            }
+            if (!TryInvertHitTestTransform(boundsWorld, out float3x3 boundsInverse) ||
+                !TryInvertHitTestTransform(pointWorld, out float3x3 pointInverse))
+            {
+                failure =
+                    $"Layer '{layerName}' could not invert its finite evaluated transform. " +
+                    "Correct the animation transform before enabling layer-scoped input.";
+                return false;
+            }
+
+            LottieBakedIrFrame frame = LottieBakedIr.ReadFrame(
+                geometryArena.Bytes,
+                geometryArena.Header,
+                frameIndex);
+            var foundVertex = false;
+            var minimum = new float2(float.MaxValue, float.MaxValue);
+            var maximum = new float2(float.MinValue, float.MinValue);
+            for (var vertexIndex = 0; vertexIndex < frame.VertexCount; vertexIndex++)
+            {
+                if (ReadLayerOwner(frame, vertexIndex) != owner)
+                    continue;
+                float2 unityPosition = ReadBakedPosition(frame, vertexIndex);
+                float2 vertexComposition = new float2(
+                    unityPosition.x * 100f + asset.Width * 0.5f,
+                    asset.Height * 0.5f - unityPosition.y * 100f);
+                float3 local = math.mul(
+                    boundsInverse,
+                    new float3(vertexComposition.x, vertexComposition.y, 1f));
+                if (!math.all(math.isfinite(local)))
+                {
+                    failure =
+                        $"Layer '{layerName}' produced non-finite local bounds. Reimport the " +
+                        "animation after correcting its geometry or transform.";
+                    return false;
+                }
+                foundVertex = true;
+                minimum = math.min(minimum, local.xy);
+                maximum = math.max(maximum, local.xy);
+            }
+            if (!foundVertex)
+                return true;
+
+            float2 size = maximum - minimum;
+            if (size.x <= PositionComparisonEpsilon || size.y <= PositionComparisonEpsilon)
+                return true;
+
+            float3 localPoint = math.mul(
+                pointInverse,
+                new float3(compositionPoint.x, compositionPoint.y, 1f));
+            if (!math.all(math.isfinite(localPoint)))
+            {
+                failure =
+                    $"Layer '{layerName}' produced a non-finite local pointer coordinate. " +
+                    "Correct the layer transform before enabling layer-scoped input.";
+                return false;
+            }
+            hit = localPoint.x >= minimum.x - PositionComparisonEpsilon &&
+                  localPoint.x <= maximum.x + PositionComparisonEpsilon &&
+                  localPoint.y >= minimum.y - PositionComparisonEpsilon &&
+                  localPoint.y <= maximum.y + PositionComparisonEpsilon;
+            return true;
+        }
+
+        private static bool TryInvertHitTestTransform(
+            in float3x3 transform,
+            out float3x3 inverse)
+        {
+            inverse = default;
+            if (!IsFiniteHitTestTransform(transform) ||
+                math.abs(math.determinant(transform)) <= InvertibleTransformEpsilon)
+            {
+                return false;
+            }
+            inverse = math.inverse(transform);
+            return math.all(math.isfinite(inverse.c0)) &&
+                   math.all(math.isfinite(inverse.c1)) &&
+                   math.all(math.isfinite(inverse.c2));
+        }
+
+        private static bool IsFiniteHitTestTransform(in float3x3 transform)
+        {
+            return math.all(math.isfinite(transform.c0)) &&
+                   math.all(math.isfinite(transform.c1)) &&
+                   math.all(math.isfinite(transform.c2));
         }
 
         private void EvaluateProperties(float frame)
@@ -326,20 +655,27 @@ namespace BabyCheese.Lottie
 
         private void EvaluatePropertiesSingleThreaded(float frame)
         {
-            if (!evaluatedProperties.IsCreated || !geometryArena.PropertyBytes.IsCreated)
+            EvaluatePropertiesSingleThreaded(frame, evaluatedProperties);
+        }
+
+        private void EvaluatePropertiesSingleThreaded(
+            float frame,
+            NativeArray<float4> destination)
+        {
+            if (!destination.IsCreated || !geometryArena.PropertyBytes.IsCreated)
                 return;
             var job = new LottieEvaluatePropertiesJob
             {
                 Bytes = geometryArena.PropertyBytes,
                 Header = geometryArena.PropertyHeader,
-                Output = evaluatedProperties,
+                Output = destination,
                 Frame = frame
             };
             job.ExecuteSingleThreaded();
-            for (var index = 0; index < evaluatedProperties.Length; index++)
+            for (var index = 0; index < destination.Length; index++)
             {
                 if (propertyOverrideFlags[index] != 0)
-                    evaluatedProperties[index] = propertyOverrides[index];
+                    destination[index] = propertyOverrides[index];
             }
         }
 
@@ -354,8 +690,9 @@ namespace BabyCheese.Lottie
                 geometryArena.PropertyBytes,
                 propertyHeader,
                 0);
-            if (root.LayerCount <= 0 || root.LayerCount > MaximumRenderDrivenLayers)
+            if (root.LayerCount <= 0)
                 return;
+            bool canDriveLayers = root.LayerCount <= MaximumRenderDrivenLayers;
 
             layerPlans = new LayerRenderPlan[root.LayerCount];
             baseWorldTransforms = new float3x3[root.LayerCount];
@@ -378,6 +715,9 @@ namespace BabyCheese.Lottie
                 plan.LayerId = layer.LayerId;
                 plan.ParentLayerId = layer.ParentLayerId;
                 plan.IsShapeLayer = layer.LayerType == 4;
+                plan.HasNonDefaultTiming =
+                    math.abs(layer.StartFrame) > 0.0000001f ||
+                    math.abs(layer.Stretch - 1f) > 0.0000001f;
                 plan.HasUnsupportedLayerTransform = HasUnsupportedLayerTransformRoute(
                     layer.SourceArrayIndex);
                 DiscoverLayerProperties(layer, ref plan);
@@ -406,7 +746,7 @@ namespace BabyCheese.Lottie
             for (var index = 0; index < layerPlans.Length; index++)
             {
                 LayerRenderPlan plan = layerPlans[index];
-                if (!plan.IsShapeLayer || plan.HasUnsupportedAnimation ||
+                if (!canDriveLayers || !plan.IsShapeLayer || plan.HasUnsupportedAnimation ||
                     !HasEligibleTransformChain(index) ||
                     math.abs(math.determinant(baseWorldTransforms[index])) <= InvertibleTransformEpsilon)
                 {
@@ -579,6 +919,7 @@ namespace BabyCheese.Lottie
                 LayerRenderPlan plan = layerPlans[current];
                 if (plan.LayerRecordIndex < 0 ||
                     plan.HasUnsupportedAnimation ||
+                    plan.HasNonDefaultTiming ||
                     plan.HasUnsupportedLayerTransform)
                 {
                     return false;
@@ -1007,7 +1348,9 @@ namespace BabyCheese.Lottie
         private ushort GetRenderDrivenEligibility()
         {
             ushort result = 0;
-            for (var owner = 0; owner < layerPlans.Length; owner++)
+            for (var owner = 0;
+                 owner < layerPlans.Length && owner < MaximumRenderDrivenLayers;
+                 owner++)
             {
                 if (layerPlans[owner].RenderDriven)
                     result |= (ushort)(1 << owner);
@@ -1021,7 +1364,8 @@ namespace BabyCheese.Lottie
             for (var owner = 0; owner < layerPlans.Length; owner++)
             {
                 LayerRenderPlan plan = layerPlans[owner];
-                plan.RenderDriven &= (eligibility & 1 << owner) != 0;
+                plan.RenderDriven &= owner < MaximumRenderDrivenLayers &&
+                                     (eligibility & 1 << owner) != 0;
                 layerPlans[owner] = plan;
                 hasRenderDrivenLayers |= plan.RenderDriven;
             }
@@ -1106,45 +1450,74 @@ namespace BabyCheese.Lottie
 
         private float3x3 ComposeWorldTransform(int index)
         {
-            float3x3 world = ComposeLocalTransform(layerPlans[index]);
+            return ComposeWorldTransform(index, evaluatedProperties);
+        }
+
+        private float3x3 ComposeWorldTransform(
+            int index,
+            NativeArray<float4> properties)
+        {
+            float3x3 world = ComposeLocalTransform(layerPlans[index], properties);
             int parent = layerPlans[index].ParentPlanIndex;
             for (var depth = 0; parent >= 0 && depth < layerPlans.Length; depth++)
             {
-                world = math.mul(ComposeLocalTransform(layerPlans[parent]), world);
+                world = math.mul(
+                    ComposeLocalTransform(layerPlans[parent], properties),
+                    world);
                 parent = layerPlans[parent].ParentPlanIndex;
             }
             return world;
         }
 
-        private float3x3 ComposeLocalTransform(in LayerRenderPlan plan)
+        private float3x3 ComposeLocalTransform(
+            in LayerRenderPlan plan,
+            NativeArray<float4> properties)
         {
-            float2 anchor = ReadFloat2(plan.AnchorProperty, float2.zero);
+            float2 anchor = ReadFloat2(properties, plan.AnchorProperty, float2.zero);
             float2 position = plan.PositionProperty >= 0
-                ? ReadFloat2(plan.PositionProperty, float2.zero)
+                ? ReadFloat2(properties, plan.PositionProperty, float2.zero)
                 : new float2(
-                    ReadScalar(plan.PositionXProperty, 0f),
-                    ReadScalar(plan.PositionYProperty, 0f));
-            float2 scale = ReadFloat2(plan.ScaleProperty, new float2(100f, 100f));
+                    ReadScalar(properties, plan.PositionXProperty, 0f),
+                    ReadScalar(properties, plan.PositionYProperty, 0f));
+            float2 scale = ReadFloat2(
+                properties,
+                plan.ScaleProperty,
+                new float2(100f, 100f));
             float rotation = plan.RotationProperty >= 0
-                ? ReadScalar(plan.RotationProperty, 0f)
-                : ReadScalar(plan.RotationZProperty, 0f);
+                ? ReadScalar(properties, plan.RotationProperty, 0f)
+                : ReadScalar(properties, plan.RotationZProperty, 0f);
             return LottieMath.Compose2D(
                 anchor,
                 position,
                 rotation,
                 scale,
-                ReadScalar(plan.SkewProperty, 0f),
-                ReadScalar(plan.SkewAxisProperty, 0f));
+                ReadScalar(properties, plan.SkewProperty, 0f),
+                ReadScalar(properties, plan.SkewAxisProperty, 0f));
         }
 
         private float ReadScalar(int propertyIndex, float fallback)
         {
-            return propertyIndex >= 0 ? evaluatedProperties[propertyIndex].x : fallback;
+            return ReadScalar(evaluatedProperties, propertyIndex, fallback);
         }
 
-        private float2 ReadFloat2(int propertyIndex, float2 fallback)
+        private static float ReadScalar(
+            NativeArray<float4> properties,
+            int propertyIndex,
+            float fallback)
         {
-            return propertyIndex >= 0 ? evaluatedProperties[propertyIndex].xy : fallback;
+            return propertyIndex >= 0 && properties.IsCreated
+                ? properties[propertyIndex].x
+                : fallback;
+        }
+
+        private static float2 ReadFloat2(
+            NativeArray<float4> properties,
+            int propertyIndex,
+            float2 fallback)
+        {
+            return propertyIndex >= 0 && properties.IsCreated
+                ? properties[propertyIndex].xy
+                : fallback;
         }
 
         private bool IsPropertyUsedByRenderDrivenLayer(int propertyIndex)
@@ -1269,6 +1642,7 @@ namespace BabyCheese.Lottie
             internal float BaseColorAlpha;
             internal bool IsShapeLayer;
             internal bool HasUnsupportedAnimation;
+            internal bool HasNonDefaultTiming;
             internal bool HasUnsupportedLayerTransform;
             internal bool ColorAnimated;
             internal bool RenderDriven;

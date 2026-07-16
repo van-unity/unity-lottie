@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using NUnit.Framework;
@@ -21,6 +22,12 @@ namespace BabyCheese.Lottie.Tests
         private const string UnsupportedParentPath = "Assets/__BabyCheeseRenderDrivenParent.json";
         private const string TimedLayerPath = "Assets/__BabyCheeseRenderDrivenTimed.json";
         private const string PartialParentPath = "Assets/__BabyCheeseRenderDrivenPartialParent.json";
+        private const string HitTestOverlapPath = "Assets/__BabyCheeseHitTestOverlap.json";
+        private const string HitTestMovingPath = "Assets/__BabyCheeseHitTestMoving.json";
+        private const string HitTestTransformPath = "Assets/__BabyCheeseHitTestTransform.json";
+        private const string HitTestNestedPath = "Assets/__BabyCheeseHitTestNested.json";
+        private const string HitTestMattePath = "Assets/__BabyCheeseHitTestMatte.json";
+        private const string HitTestDegeneratePath = "Assets/__BabyCheeseHitTestDegenerate.json";
 
         [TearDown]
         public void DeleteProbes()
@@ -43,6 +50,18 @@ namespace BabyCheese.Lottie.Tests
                 AssetDatabase.DeleteAsset(TimedLayerPath);
             if (File.Exists(PartialParentPath))
                 AssetDatabase.DeleteAsset(PartialParentPath);
+            if (File.Exists(HitTestOverlapPath))
+                AssetDatabase.DeleteAsset(HitTestOverlapPath);
+            if (File.Exists(HitTestMovingPath))
+                AssetDatabase.DeleteAsset(HitTestMovingPath);
+            if (File.Exists(HitTestTransformPath))
+                AssetDatabase.DeleteAsset(HitTestTransformPath);
+            if (File.Exists(HitTestNestedPath))
+                AssetDatabase.DeleteAsset(HitTestNestedPath);
+            if (File.Exists(HitTestMattePath))
+                AssetDatabase.DeleteAsset(HitTestMattePath);
+            if (File.Exists(HitTestDegeneratePath))
+                AssetDatabase.DeleteAsset(HitTestDegeneratePath);
         }
 
         [Test]
@@ -392,6 +411,350 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void ManagedHitTestUsesExactCaseInclusiveEdgesAndIndependentOverlapTruth()
+        {
+            LottieAsset asset = ImportRaw(HitTestOverlapPath, HitTestOverlapJson());
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            ManagedMeshBackend backend = PrepareHitTestBackend(asset, out GameObject gameObject);
+            try
+            {
+                Assert.That(
+                    backend.TryHitTestLayer(
+                        "Front",
+                        new Vector2(50f, 50f),
+                        out bool frontHit,
+                        out string failure),
+                    Is.True,
+                    failure);
+                Assert.That(frontHit, Is.True);
+                Assert.That(
+                    backend.TryHitTestLayer(
+                        "Back",
+                        new Vector2(50f, 50f),
+                        out bool backHit,
+                        out failure),
+                    Is.True,
+                    failure);
+                Assert.That(backHit, Is.True, "Each overlapping layer must report its own hit truth.");
+                Assert.That(
+                    backend.TryHitTestLayer(
+                        "Front",
+                        new Vector2(30f, 50f),
+                        out bool inclusiveEdgeHit,
+                        out failure),
+                    Is.True,
+                    failure);
+                Assert.That(inclusiveEdgeHit, Is.True, "The transformed OBB edge must be inclusive.");
+                Assert.That(
+                    backend.TryHitTestLayer(
+                        "Front",
+                        new Vector2(20f, 50f),
+                        out bool outsideHit,
+                        out failure),
+                    Is.True,
+                    failure);
+                Assert.That(outsideHit, Is.False);
+                Assert.That(
+                    backend.TryHitTestLayer(
+                        "front",
+                        new Vector2(50f, 50f),
+                        out bool wrongCaseHit,
+                        out failure),
+                    Is.True,
+                    failure);
+                Assert.That(wrongCaseHit, Is.False, "Layer-name matching must be case-sensitive.");
+            }
+            finally
+            {
+                backend.Dispose();
+                UnityEngine.Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        [Test]
+        public void ManagedPointerRoutingSnapshotsEveryOverlappingHitInDeclarationOrder()
+        {
+            LottieAsset asset = ImportRaw(HitTestOverlapPath, HitTestOverlapJson());
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            var interactions = new[]
+            {
+                LayerInteraction(LottieAnimatorInteractionType.PointerDown, "Front", "front-down"),
+                LayerInteraction(LottieAnimatorInteractionType.PointerEnter, "Back", "back-enter"),
+                LayerInteraction(LottieAnimatorInteractionType.PointerDown, "Back", "back-down"),
+                LayerInteraction(LottieAnimatorInteractionType.PointerEnter, "Front", "front-enter"),
+                LayerInteraction(LottieAnimatorInteractionType.PointerUp, "Front", "front-up"),
+                LayerInteraction(LottieAnimatorInteractionType.PointerUp, "Back", "back-up"),
+                LayerInteraction(LottieAnimatorInteractionType.Click, "Front", "front-click"),
+                LayerInteraction(LottieAnimatorInteractionType.Click, "Back", "back-click"),
+                LayerInteraction(LottieAnimatorInteractionType.PointerExit, "Back", "back-exit"),
+                LayerInteraction(LottieAnimatorInteractionType.PointerExit, "Front", "front-exit")
+            };
+            LottieAnimatorController controller = PointerController(asset, interactions);
+            var gameObject = new GameObject("Managed overlapping pointer routing");
+            gameObject.SetActive(false);
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.PlayOnEnable = false;
+            renderer.BackendPreference = LottieBackendPreference.Managed;
+            renderer.Controller = controller;
+            var events = new List<string>();
+            renderer.StateMachineCustomEvent += events.Add;
+            try
+            {
+                gameObject.SetActive(true);
+                Assert.That(renderer.StartStateMachine(), Is.True, renderer.LastStateMachineError);
+
+                var overlap = new Vector2(50f, 50f);
+                Assert.That(renderer.PostStateMachinePointer(
+                    17,
+                    LottiePointerPhase.Down,
+                    overlap,
+                    true), Is.True, renderer.LastStateMachineError);
+                Assert.That(renderer.PostStateMachinePointer(
+                    17,
+                    LottiePointerPhase.Up,
+                    overlap,
+                    true), Is.True, renderer.LastStateMachineError);
+                Assert.That(renderer.PostStateMachinePointer(
+                    17,
+                    LottiePointerPhase.Move,
+                    new Vector2(5f, 5f),
+                    true), Is.True, renderer.LastStateMachineError);
+                Assert.That(renderer.PostStateMachinePointer(
+                    18,
+                    LottiePointerPhase.Move,
+                    overlap,
+                    true), Is.True, renderer.LastStateMachineError);
+                Assert.That(renderer.PostStateMachinePointer(
+                    18,
+                    LottiePointerPhase.Cancel,
+                    overlap,
+                    false), Is.True, renderer.LastStateMachineError);
+                Assert.That(renderer.PostStateMachinePointer(
+                    19,
+                    LottiePointerPhase.Down,
+                    new Vector2(5f, 5f),
+                    true), Is.True, renderer.LastStateMachineError);
+                Assert.That(renderer.PostStateMachinePointer(
+                    19,
+                    LottiePointerPhase.Up,
+                    overlap,
+                    true), Is.True, renderer.LastStateMachineError);
+
+                Assert.That(events, Is.EqualTo(new[]
+                {
+                    "front-down", "back-down", "front-up", "back-up",
+                    "front-click", "back-click", "back-exit",
+                    "back-enter", "front-enter", "back-enter", "front-enter",
+                    "front-exit", "front-up", "back-up", "front-click", "back-click"
+                }));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(gameObject);
+                UnityEngine.Object.DestroyImmediate(controller);
+            }
+        }
+
+        [Test]
+        public void LayerClickUsesFreshGeometryAfterPointerUpActions()
+        {
+            LottieAsset asset = ImportRaw(HitTestMovingPath, HitTestMovingJson());
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            var setFrame = new LottieAnimatorAction(
+                LottieAnimatorActionType.SetFrame,
+                string.Empty,
+                true,
+                new LottieAnimatorOperand(
+                    LottieAnimatorOperandKind.NumericLiteral,
+                    1d,
+                    string.Empty,
+                    false,
+                    string.Empty),
+                null,
+                string.Empty);
+            var interactions = new[]
+            {
+                new LottieAnimatorInteraction(
+                    LottieAnimatorInteractionType.PointerUp,
+                    false,
+                    string.Empty,
+                    string.Empty,
+                    new[] { setFrame }),
+                LayerInteraction(LottieAnimatorInteractionType.Click, "Mover", "click")
+            };
+            LottieAnimatorController controller = PointerController(asset, interactions);
+            var gameObject = new GameObject("Managed moving layer click routing");
+            gameObject.SetActive(false);
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.PlayOnEnable = false;
+            renderer.BackendPreference = LottieBackendPreference.Managed;
+            renderer.Controller = controller;
+            var events = new List<string>();
+            renderer.StateMachineCustomEvent += events.Add;
+            try
+            {
+                gameObject.SetActive(true);
+                Assert.That(renderer.StartStateMachine(), Is.True, renderer.LastStateMachineError);
+
+                Assert.That(renderer.PostStateMachinePointer(
+                    21,
+                    LottiePointerPhase.Down,
+                    new Vector2(20f, 50f),
+                    true), Is.True, renderer.LastStateMachineError);
+                Assert.That(renderer.PostStateMachinePointer(
+                    21,
+                    LottiePointerPhase.Up,
+                    new Vector2(20f, 50f),
+                    true), Is.True, renderer.LastStateMachineError);
+                Assert.That(events, Is.Empty);
+
+                renderer.SeekFrame(0f);
+                Assert.That(renderer.PostStateMachinePointer(
+                    22,
+                    LottiePointerPhase.Down,
+                    new Vector2(80f, 50f),
+                    true), Is.True, renderer.LastStateMachineError);
+                Assert.That(renderer.PostStateMachinePointer(
+                    22,
+                    LottiePointerPhase.Up,
+                    new Vector2(80f, 50f),
+                    true), Is.True, renderer.LastStateMachineError);
+                Assert.That(events, Is.EqualTo(new[] { "click" }));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(gameObject);
+                UnityEngine.Object.DestroyImmediate(controller);
+            }
+        }
+
+        [Test]
+        public void ManagedHitTestUsesTransformedObbAndRetainsNonDefaultTimingOwner()
+        {
+            LottieAsset asset = ImportRaw(HitTestTransformPath, HitTestTransformJson());
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            ManagedMeshBackend backend = PrepareHitTestBackend(asset, out GameObject gameObject);
+            try
+            {
+                Assert.That(
+                    backend.TryHitTestLayer(
+                        "TimedRotated",
+                        new Vector2(50f, 50f),
+                        out bool centerHit,
+                        out string failure),
+                    Is.True,
+                    failure);
+                Assert.That(
+                    centerHit,
+                    Is.True,
+                    "Non-default layer st/sr must not erase managed geometry ownership.");
+                Assert.That(
+                    backend.TryHitTestLayer(
+                        "TimedRotated",
+                        new Vector2(67f, 67f),
+                        out bool axisAlignedCornerHit,
+                        out failure),
+                    Is.True,
+                    failure);
+                Assert.That(
+                    axisAlignedCornerHit,
+                    Is.False,
+                    "A point inside the world AABB but outside the transformed local AABB must miss.");
+            }
+            finally
+            {
+                backend.Dispose();
+                UnityEngine.Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        [Test]
+        public void ManagedHitTestRejectsNestedAndNativeRoutesWithActionableFailures()
+        {
+            LottieAsset asset = ImportRaw(HitTestNestedPath, HitTestNestedJson());
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            ManagedMeshBackend backend = PrepareHitTestBackend(asset, out GameObject gameObject);
+            try
+            {
+                Assert.That(
+                    backend.TryHitTestLayer(
+                        "NestedOnly",
+                        Vector2.zero,
+                        out _,
+                        out string nestedFailure),
+                    Is.False);
+                Assert.That(nestedFailure, Does.Contain("nested composition"));
+                Assert.That(nestedFailure, Does.Contain("root layer"));
+
+                Assert.That(
+                    backend.TryHitTestLayer(
+                        "NativeContainer",
+                        Vector2.zero,
+                        out _,
+                        out string nativeFailure),
+                    Is.False);
+                Assert.That(nativeFailure, Does.Contain("routed to the native renderer"));
+                Assert.That(nativeFailure, Does.Contain("native hit-test parity"));
+            }
+            finally
+            {
+                backend.Dispose();
+                UnityEngine.Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        [Test]
+        public void ManagedHitTestRejectsMatteUnownedGeometryWithActionableFailure()
+        {
+            LottieAsset asset = ImportRaw(HitTestMattePath, HitTestMatteJson());
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            ManagedMeshBackend backend = PrepareHitTestBackend(asset, out GameObject gameObject);
+            try
+            {
+                Assert.That(
+                    backend.TryHitTestLayer(
+                        "Matted",
+                        new Vector2(50f, 50f),
+                        out _,
+                        out string failure),
+                    Is.False);
+                Assert.That(failure, Does.Contain("track-matte"));
+                Assert.That(failure, Does.Contain("no exact per-layer owner"));
+            }
+            finally
+            {
+                backend.Dispose();
+                UnityEngine.Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        [Test]
+        public void ManagedHitTestTreatsDegenerateTransformAsSupportedMiss()
+        {
+            LottieAsset asset = ImportRaw(HitTestDegeneratePath, HitTestDegenerateJson());
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            ManagedMeshBackend backend = PrepareHitTestBackend(asset, out GameObject gameObject);
+            try
+            {
+                Assert.That(
+                    backend.TryHitTestLayer(
+                        "Flattened",
+                        new Vector2(50f, 50f),
+                        out bool hit,
+                        out string failure),
+                    Is.True,
+                    failure);
+                Assert.That(hit, Is.False);
+                Assert.That(failure, Is.Empty);
+            }
+            finally
+            {
+                backend.Dispose();
+                UnityEngine.Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        [Test]
         public void ParentBindingRejectsPartialManagedScene()
         {
             LottieAsset asset = ImportRaw(PartialParentPath, PartialParentJson());
@@ -555,6 +918,101 @@ namespace BabyCheese.Lottie.Tests
             return asset;
         }
 
+        private static ManagedMeshBackend PrepareHitTestBackend(
+            LottieAsset asset,
+            out GameObject gameObject)
+        {
+            gameObject = new GameObject("Managed exact layer hit-test probe");
+            gameObject.SetActive(false);
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.MeshRenderer.sharedMaterial =
+                Resources.Load<Material>("BabyCheese/LottieDefault");
+            var backend = new ManagedMeshBackend();
+            try
+            {
+                backend.Prepare(renderer, asset);
+                return backend;
+            }
+            catch
+            {
+                backend.Dispose();
+                UnityEngine.Object.DestroyImmediate(gameObject);
+                gameObject = null;
+                throw;
+            }
+        }
+
+        private static LottieAnimatorController PointerController(
+            LottieAsset motion,
+            LottieAnimatorInteraction[] interactions)
+        {
+            var state = new LottieAnimatorState("idle", "idle", motion, Vector2.zero);
+            state.SetDotLottieV2Data(
+                LottieAnimatorStateKind.Playback,
+                motion.AnimationId,
+                motion,
+                true,
+                false,
+                false,
+                0,
+                true,
+                false,
+                false,
+                false,
+                true,
+                LottieAnimatorPlaybackMode.Forward,
+                true,
+                1d,
+                false,
+                string.Empty,
+                false,
+                0u,
+                Array.Empty<LottieAnimatorAction>(),
+                Array.Empty<LottieAnimatorAction>());
+            var controller = ScriptableObject.CreateInstance<LottieAnimatorController>();
+            controller.SetDotLottieV2ImportedData(
+                "overlap-machine",
+                "Overlap Machine",
+                true,
+                "s/overlap-machine.json",
+                "overlap-test",
+                new byte[] { 1 },
+                string.Empty,
+                new[] { state },
+                Array.Empty<LottieAnimatorParameter>(),
+                Array.Empty<LottieAnimatorTransition>(),
+                interactions,
+                "idle");
+            Assert.That(controller.TryValidate(out string failure), Is.True, failure);
+            return controller;
+        }
+
+        private static LottieAnimatorInteraction LayerInteraction(
+            LottieAnimatorInteractionType type,
+            string layerName,
+            string eventName)
+        {
+            var eventOperand = new LottieAnimatorOperand(
+                LottieAnimatorOperandKind.StringLiteral,
+                0d,
+                eventName,
+                false,
+                string.Empty);
+            var action = new LottieAnimatorAction(
+                LottieAnimatorActionType.FireCustomEvent,
+                string.Empty,
+                true,
+                eventOperand,
+                null,
+                string.Empty);
+            return new LottieAnimatorInteraction(
+                type,
+                true,
+                layerName,
+                string.Empty,
+                new[] { action });
+        }
+
         private static string PathMorphJson()
         {
             const string first =
@@ -610,6 +1068,91 @@ namespace BabyCheese.Lottie.Tests
                    "0.5,0.50196,0.37647,0.25098," +
                    "1,0.87843,0.75294,0.62745," +
                    "0,0.25,1,0.875]}}}]}]}";
+        }
+
+        private static string HitTestOverlapJson()
+        {
+            return "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":2,\"w\":100,\"h\":100," +
+                   "\"layers\":[" +
+                   RectangleLayer("Front", 1, 50, 50, 40, 40) + "," +
+                   RectangleLayer("Back", 2, 55, 50, 60, 40) + "]}";
+        }
+
+        private static string HitTestMovingJson()
+        {
+            return "{\"v\":\"5.12.1\",\"fr\":1,\"ip\":0,\"op\":2,\"w\":100,\"h\":100," +
+                   "\"layers\":[{\"ty\":4,\"ind\":1,\"nm\":\"Mover\",\"ip\":0,\"op\":2," +
+                   "\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]}," +
+                   "\"p\":{\"a\":1,\"k\":[{\"t\":0,\"s\":[20,50],\"e\":[80,50]}," +
+                   "{\"t\":1,\"s\":[80,50]}]}," +
+                   "\"s\":{\"a\":0,\"k\":[100,100]},\"r\":{\"a\":0,\"k\":0}," +
+                   "\"o\":{\"a\":0,\"k\":100}}," +
+                   "\"shapes\":[{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[0,0]}," +
+                   "\"s\":{\"a\":0,\"k\":[20,20]},\"r\":{\"a\":0,\"k\":0}}," +
+                   SolidRedFill() + "]}]}";
+        }
+
+        private static string HitTestTransformJson()
+        {
+            return "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":2,\"w\":100,\"h\":100," +
+                   "\"layers\":[{\"ty\":4,\"ind\":1,\"nm\":\"TimedRotated\"," +
+                   "\"ip\":0,\"op\":2,\"st\":2,\"sr\":2," +
+                   "\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]}," +
+                   "\"p\":{\"a\":0,\"k\":[50,50]}," +
+                   "\"s\":{\"a\":0,\"k\":[200,100]}," +
+                   "\"r\":{\"a\":0,\"k\":45},\"o\":{\"a\":0,\"k\":100}}," +
+                   "\"shapes\":[{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[0,0]}," +
+                   "\"s\":{\"a\":0,\"k\":[20,10]},\"r\":{\"a\":0,\"k\":0}}," +
+                   SolidRedFill() + "]}]}";
+        }
+
+        private static string HitTestNestedJson()
+        {
+            return "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":2,\"w\":100,\"h\":100," +
+                   "\"layers\":[" +
+                   RectangleLayer("RootMesh", 1, 20, 20, 10, 10) + "," +
+                   "{\"ty\":0,\"ind\":2,\"nm\":\"NativeContainer\",\"refId\":\"pre\"," +
+                   "\"ip\":0,\"op\":2," + StaticTransform() + "\"w\":100,\"h\":100}]," +
+                   "\"assets\":[{\"id\":\"pre\",\"w\":100,\"h\":100,\"layers\":[" +
+                   RectangleLayer("NestedOnly", 3, 50, 50, 20, 20) + "]}]}";
+        }
+
+        private static string HitTestMatteJson()
+        {
+            return "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":2,\"w\":100,\"h\":100," +
+                   "\"layers\":[" +
+                   RectangleLayer("Matte", 1, 50, 50, 40, 40, "\"td\":1,") + "," +
+                   RectangleLayer("Matted", 2, 50, 50, 40, 40, "\"tt\":1,") + "]}";
+        }
+
+        private static string HitTestDegenerateJson()
+        {
+            return "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":2,\"w\":100,\"h\":100," +
+                   "\"layers\":[{\"ty\":4,\"ind\":1,\"nm\":\"Flattened\",\"ip\":0,\"op\":2," +
+                   "\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]}," +
+                   "\"p\":{\"a\":0,\"k\":[50,50]}," +
+                   "\"s\":{\"a\":0,\"k\":[0,100]}," +
+                   "\"r\":{\"a\":0,\"k\":0},\"o\":{\"a\":0,\"k\":100}}," +
+                   "\"shapes\":[{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[0,0]}," +
+                   "\"s\":{\"a\":0,\"k\":[20,20]},\"r\":{\"a\":0,\"k\":0}}," +
+                   SolidRedFill() + "]}]}";
+        }
+
+        private static string RectangleLayer(
+            string name,
+            int layerId,
+            int centerX,
+            int centerY,
+            int width,
+            int height,
+            string extraLayerFields = "")
+        {
+            return "{\"ty\":4,\"ind\":" + layerId + ",\"nm\":\"" + name +
+                   "\",\"ip\":0,\"op\":2," + extraLayerFields + StaticTransform() +
+                   "\"shapes\":[{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[" +
+                   centerX + "," + centerY + "]},\"s\":{\"a\":0,\"k\":[" +
+                   width + "," + height + "]},\"r\":{\"a\":0,\"k\":0}}," +
+                   SolidRedFill() + "]}";
         }
 
         private static string UnsupportedParentJson()
