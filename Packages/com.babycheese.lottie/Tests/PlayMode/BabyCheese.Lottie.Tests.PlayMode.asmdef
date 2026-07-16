@@ -2,7 +2,8 @@
   "name": "BabyCheese.Lottie.Tests.PlayMode",
   "rootNamespace": "BabyCheese.Lottie.Tests",
   "references": [
-    "BabyCheese.Lottie.Runtime"
+    "BabyCheese.Lottie.Runtime",
+    "Unity.ugui"
   ],
   "optionalUnityReferences": [
     "TestAssemblies"
