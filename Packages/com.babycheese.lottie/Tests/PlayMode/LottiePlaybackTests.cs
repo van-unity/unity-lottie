@@ -1620,6 +1620,44 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [UnityTest]
+        public IEnumerator FacadeEventSubscriptionSurvivesRuntimeDisableAndReenable()
+        {
+            var asset = CreateOneSecondManagedAsset(new[]
+            {
+                new LottieMarker("middle", 0.5f, 0f)
+            });
+            var gameObject = new GameObject("Playback Owner Lifecycle Test");
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.PlayOnEnable = false;
+            renderer.Asset = asset;
+            var markerCount = 0;
+            renderer.MarkerReached += OnMarker;
+
+            for (var cycle = 0; cycle < 2; cycle++)
+            {
+                gameObject.SetActive(false);
+                gameObject.SetActive(true);
+
+                Assert.That(renderer.TimeSeconds, Is.Zero);
+                Assert.That(renderer.IsPlaying, Is.False);
+                renderer.Play();
+                renderer.Advance(0.6f);
+                Assert.That(renderer.TimeSeconds, Is.EqualTo(0.6f).Within(0.00001f));
+                Assert.That(markerCount, Is.EqualTo(cycle + 1));
+            }
+
+            renderer.MarkerReached -= OnMarker;
+            Object.Destroy(gameObject);
+            DestroyOneSecondManagedAsset(asset);
+            yield return null;
+
+            void OnMarker(LottieMarker marker)
+            {
+                markerCount++;
+            }
+        }
+
+        [UnityTest]
         public IEnumerator ReverseLoopAtTheExactStartDoesNotCrossTheEndSeamEarly()
         {
             var asset = CreateOneSecondManagedAsset(new[]
