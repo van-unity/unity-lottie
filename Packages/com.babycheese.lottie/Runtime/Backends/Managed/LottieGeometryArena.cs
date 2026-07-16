@@ -14,6 +14,8 @@ namespace BabyCheese.Lottie
         private Mesh sharedFrameMesh;
         private Texture2D sharedGradientAtlas;
         private Dictionary<Material, Material> gradientMaterials;
+        private LottieCanvasFrameMeshCache canvasFrameMeshes;
+        private ushort canvasFrameMeshEligibility;
         private ushort renderDrivenEligibility;
         private bool hasRenderDrivenEligibility;
         private ushort sharedFrameMeshEligibility;
@@ -74,6 +76,24 @@ namespace BabyCheese.Lottie
             if (sharedGradientAtlas == null)
                 sharedGradientAtlas = CreateGradientAtlas(name);
             return sharedGradientAtlas;
+        }
+
+        internal Mesh[] GetOrCreateCanvasFrameMeshes(
+            int frameIndex,
+            ushort eligibility,
+            string name)
+        {
+            if (canvasFrameMeshes == null)
+            {
+                canvasFrameMeshes = new LottieCanvasFrameMeshCache(this, eligibility);
+                canvasFrameMeshEligibility = eligibility;
+            }
+            else if (canvasFrameMeshEligibility != eligibility)
+            {
+                throw new InvalidOperationException(
+                    "Canvas managed geometry requested an inconsistent render-driven eligibility mask.");
+            }
+            return canvasFrameMeshes.GetOrCreateFrame(frameIndex, name);
         }
 
         internal Material GetOrCreateGradientMaterial(Material source, string name)
@@ -185,6 +205,9 @@ namespace BabyCheese.Lottie
 
         public void Dispose()
         {
+            canvasFrameMeshes?.Dispose();
+            canvasFrameMeshes = null;
+            canvasFrameMeshEligibility = 0;
             if (gradientMaterials != null)
             {
                 foreach (Material material in gradientMaterials.Values)

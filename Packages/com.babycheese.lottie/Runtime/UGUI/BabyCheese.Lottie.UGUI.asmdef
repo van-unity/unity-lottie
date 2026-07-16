@@ -1,0 +1,14 @@
+{
+  "name": "BabyCheese.Lottie.UGUI",
+  "rootNamespace": "BabyCheese.Lottie.UGUI",
+  "references": [
+    "BabyCheese.Lottie.Runtime",
+    "Unity.Collections",
+    "Unity.Mathematics",
+    "Unity.ugui"
+  ],
+  "allowUnsafeCode": false,
+  "autoReferenced": true,
+  "overrideReferences": false,
+  "noEngineReferences": false
+}

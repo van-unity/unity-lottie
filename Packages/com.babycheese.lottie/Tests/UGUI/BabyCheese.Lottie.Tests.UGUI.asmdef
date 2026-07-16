@@ -1,0 +1,15 @@
+{
+  "name": "BabyCheese.Lottie.Tests.UGUI",
+  "rootNamespace": "BabyCheese.Lottie.Tests",
+  "references": [
+    "BabyCheese.Lottie.Runtime",
+    "BabyCheese.Lottie.UGUI",
+    "Unity.ugui"
+  ],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "autoReferenced": false,
+  "overrideReferences": false,
+  "noEngineReferences": false
+}

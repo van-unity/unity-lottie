@@ -10,7 +10,7 @@ namespace BabyCheese.Lottie
         private const int MaxMarkerTraversalsPerAdvance = 1024;
         private const int RejectedControllerRetryFrames = 60;
 
-        private readonly LottieRenderer renderer;
+        private readonly ILottiePlaybackHost host;
         private ILottieRenderBackend backend;
         private float timeSeconds;
         private float segmentStart;
@@ -59,77 +59,75 @@ namespace BabyCheese.Lottie
 
         private LottieAsset asset
         {
-            get => renderer.SerializedAsset;
-            set => renderer.SerializedAsset = value;
+            get => host.SerializedAsset;
+            set => host.SerializedAsset = value;
         }
 
         private LottieAnimatorController controller
         {
-            get => renderer.SerializedController;
-            set => renderer.SerializedController = value;
+            get => host.SerializedController;
+            set => host.SerializedController = value;
         }
 
         private bool playOnEnable
         {
-            get => renderer.SerializedPlayOnEnable;
-            set => renderer.SerializedPlayOnEnable = value;
+            get => host.SerializedPlayOnEnable;
+            set => host.SerializedPlayOnEnable = value;
         }
 
         private LottieLoopMode loopMode
         {
-            get => renderer.SerializedLoopMode;
-            set => renderer.SerializedLoopMode = value;
+            get => host.SerializedLoopMode;
+            set => host.SerializedLoopMode = value;
         }
 
         private LottieBackendPreference backendPreference
         {
-            get => renderer.SerializedBackendPreference;
-            set => renderer.SerializedBackendPreference = value;
+            get => host.SerializedBackendPreference;
+            set => host.SerializedBackendPreference = value;
         }
 
         private float speed
         {
-            get => renderer.SerializedSpeed;
-            set => renderer.SerializedSpeed = value;
+            get => host.SerializedSpeed;
+            set => host.SerializedSpeed = value;
         }
 
         private Material materialOverride
         {
-            get => renderer.SerializedMaterialOverride;
-            set => renderer.SerializedMaterialOverride = value;
+            get => host.SerializedMaterialOverride;
+            set => host.SerializedMaterialOverride = value;
         }
 
         private LottieLightingMode lightingMode
         {
-            get => renderer.SerializedLightingMode;
-            set => renderer.SerializedLightingMode = value;
+            get => host.SerializedLightingMode;
+            set => host.SerializedLightingMode = value;
         }
 
         private Color backgroundColor
         {
-            get => renderer.SerializedBackgroundColor;
-            set => renderer.SerializedBackgroundColor = value;
+            get => host.SerializedBackgroundColor;
+            set => host.SerializedBackgroundColor = value;
         }
 
         private string embeddedStateMachineId
         {
-            get => renderer.SerializedEmbeddedStateMachineId;
-            set => renderer.SerializedEmbeddedStateMachineId = value;
+            get => host.SerializedEmbeddedStateMachineId;
+            set => host.SerializedEmbeddedStateMachineId = value;
         }
 
         private LottieOpenUrlPolicy openUrlPolicy
         {
-            get => renderer.SerializedOpenUrlPolicy;
-            set => renderer.SerializedOpenUrlPolicy = value;
+            get => host.SerializedOpenUrlPolicy;
+            set => host.SerializedOpenUrlPolicy = value;
         }
 
-        private bool isActiveAndEnabled => renderer.isActiveAndEnabled;
+        private bool isActiveAndEnabled => host.IsActiveAndEnabled;
 
-        internal LottiePlaybackRuntime(LottieRenderer renderer)
+        internal LottiePlaybackRuntime(ILottiePlaybackHost host)
         {
-            this.renderer = renderer != null
-                ? renderer
-                : throw new ArgumentNullException(nameof(renderer));
+            this.host = host ?? throw new ArgumentNullException(nameof(host));
         }
 
         private struct PointerRoutingState
@@ -266,7 +264,7 @@ namespace BabyCheese.Lottie
                 if (backgroundColor == value)
                     return;
                 backgroundColor = value;
-                renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
+                host.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
             }
         }
         public Color EffectiveBackgroundColor => hasStateBackgroundColor
@@ -665,7 +663,7 @@ namespace BabyCheese.Lottie
                 if (Application.isPlaying && playOnEnable)
                     Play();
             }
-            renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
+            host.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
         }
 
         internal void OnDisable()
@@ -1193,7 +1191,7 @@ namespace BabyCheese.Lottie
             bindingTextValues[index] = previousValue;
             assignedBindings[index] = previousAssigned;
             RestoreRuntimeTextAfterFailedReload(attemptedReprepare);
-            Debug.LogWarning($"Lottie text update failed: {failure}", renderer);
+            Debug.LogWarning($"Lottie text update failed: {failure}", host.Context);
             return false;
         }
 
@@ -1213,7 +1211,7 @@ namespace BabyCheese.Lottie
                     return true;
                 assignedBindings[index] = previousAssigned;
                 RestoreRuntimeTextAfterFailedReload(attemptedReprepare);
-                Debug.LogWarning($"Lottie text reset failed: {failure}", renderer);
+                Debug.LogWarning($"Lottie text reset failed: {failure}", host.Context);
                 return false;
             }
             byte previousNonTextAssigned = assignedBindings[index];
@@ -1246,7 +1244,7 @@ namespace BabyCheese.Lottie
                 return;
             Array.Copy(previous, assignedBindings, assignedBindings.Length);
             RestoreRuntimeTextAfterFailedReload(attemptedReprepare);
-            Debug.LogWarning($"Lottie text reset failed: {failure}", renderer);
+            Debug.LogWarning($"Lottie text reset failed: {failure}", host.Context);
         }
 
         /// <summary>Advances playback without reading Unity time; useful for deterministic callers and tests.</summary>
@@ -1555,7 +1553,7 @@ namespace BabyCheese.Lottie
             animatorRunning = true;
             hasStateBackgroundColor = target.HasBackgroundColor;
             stateBackgroundColor = target.BackgroundColor;
-            renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
+            host.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
             ulong generation = stateMachineGeneration;
             if (!NotifyStateEnter(target, generation))
                 return;
@@ -1716,7 +1714,7 @@ namespace BabyCheese.Lottie
                 {
                     lastStateMachineError =
                         $"Lottie Animator Controller '{runtimeController.name}' could not start: {failure}";
-                    Debug.LogError(lastStateMachineError, renderer);
+                    Debug.LogError(lastStateMachineError, host.Context);
                 }
                 return false;
             }
@@ -1924,7 +1922,7 @@ namespace BabyCheese.Lottie
                     else
                     {
                         ReleaseBackend();
-                        renderer.RenderSurface.Prepare(null);
+                        host.RenderSurface.Prepare(null);
                     }
 
                     segmentStart = previousSegmentStart;
@@ -1948,11 +1946,11 @@ namespace BabyCheese.Lottie
                     }
                     try
                     {
-                        renderer.RenderSurface.Prepare(null);
+                        host.RenderSurface.Prepare(null);
                     }
                     catch
                     {
-                        renderer.ForgetPreparedMaterial();
+                        host.ForgetPreparedMaterial();
                     }
                 }
 
@@ -1976,7 +1974,7 @@ namespace BabyCheese.Lottie
                     lastStateMachineError =
                         $"Lottie state '{state.Name}' could not enter motion " +
                         $"'{stateMotion.name}': {preparationFailure}. {recovery}{rollbackFailure}";
-                    Debug.LogError(lastStateMachineError, renderer);
+                    Debug.LogError(lastStateMachineError, host.Context);
                 }
                 return false;
             }
@@ -2085,7 +2083,7 @@ namespace BabyCheese.Lottie
             }
             hasStateBackgroundColor = initial.HasBackgroundColor;
             stateBackgroundColor = initial.BackgroundColor;
-            renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
+            host.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
 
             ulong generation = stateMachineGeneration;
             if (!NotifyTransition(string.Empty, initial.Name, false, generation))
@@ -2300,7 +2298,7 @@ namespace BabyCheese.Lottie
             animatorRuntime.ResetPlaybackForState(destination);
             hasStateBackgroundColor = destination.HasBackgroundColor;
             stateBackgroundColor = destination.BackgroundColor;
-            renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
+            host.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
             if (!NotifyStateEnter(destination, generation))
                 return true;
             if (!ExecuteDotLottieActions(
@@ -3432,7 +3430,7 @@ namespace BabyCheese.Lottie
         {
             lastStateMachineError = message ?? string.Empty;
             StateMachineError?.Invoke(message);
-            Debug.LogError(message, renderer);
+            Debug.LogError(message, host.Context);
         }
 
         private void Prepare()
@@ -3448,7 +3446,7 @@ namespace BabyCheese.Lottie
             }
             EnsureBindingState();
             ReleaseBackend();
-            bool surfaceReady = renderer.RenderSurface.Prepare(asset);
+            bool surfaceReady = host.RenderSurface.Prepare(asset);
             timeSeconds = 0f;
             segmentStart = 0f;
             segmentEnd = asset != null ? asset.DurationSeconds : 0f;
@@ -3462,14 +3460,14 @@ namespace BabyCheese.Lottie
             bool tryNative = backendPreference != LottieBackendPreference.Managed &&
                              (backendPreference == LottieBackendPreference.Native ||
                               asset.PreferredRenderPath == RenderPath.Native);
-            if (tryNative)
+            if (tryNative && host is LottieRenderer worldRenderer)
             {
                 var native = new ThorVGBackend();
                 var nativeFailure = string.Empty;
                 try
                 {
                     if (native.Supports(asset, RenderPath.Native) &&
-                        native.TryPrepare(renderer, asset, out nativeFailure))
+                        native.TryPrepare(worldRenderer, asset, out nativeFailure))
                     {
                         backend = native;
                         if (!ValidateLayerHitTestCapability(out string layerFailure))
@@ -3478,7 +3476,7 @@ namespace BabyCheese.Lottie
                             ReleaseBackend();
                             return;
                         }
-                        renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
+                        host.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
                         return;
                     }
                 }
@@ -3493,6 +3491,10 @@ namespace BabyCheese.Lottie
                     nativeFailure = "no ThorVG binary is available for this platform";
                 WarnAboutFallback(nativeFailure);
             }
+            else if (tryNative)
+            {
+                WarnAboutFallback("native Canvas texture presentation is unavailable");
+            }
 
             var managed = new ManagedMeshBackend();
             if (!managed.Supports(asset, RenderPath.Mesh))
@@ -3500,14 +3502,14 @@ namespace BabyCheese.Lottie
                 managed.Dispose();
                 Debug.LogError(
                     $"Lottie asset '{asset.name}' could not start its preferred backend and has no mesh-able baked frames.",
-                    renderer);
+                    host.Context);
                 return;
             }
 
             try
             {
                 backend = managed;
-                backend.Prepare(renderer, asset);
+                managed.Prepare(host.RenderSurface, activeThemeId, asset);
                 ApplyBindingState();
                 if (!ValidateLayerHitTestCapability(out string layerFailure))
                 {
@@ -3515,7 +3517,7 @@ namespace BabyCheese.Lottie
                     ReleaseBackend();
                     return;
                 }
-                renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
+                host.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
             }
             catch
             {
@@ -3594,9 +3596,16 @@ namespace BabyCheese.Lottie
                 return true;
             if (backend is ThorVGBackend native)
             {
-                if (!native.TryApplyBindings(renderer, out string failure))
+                if (host is not LottieRenderer worldRenderer)
                 {
-                    Debug.LogWarning($"Lottie binding update failed: {failure}", renderer);
+                    Debug.LogWarning(
+                        "Lottie binding update failed: native Canvas binding updates are unavailable.",
+                        host.Context);
+                    return false;
+                }
+                if (!native.TryApplyBindings(worldRenderer, out string failure))
+                {
+                    Debug.LogWarning($"Lottie binding update failed: {failure}", host.Context);
                     return false;
                 }
                 native.Evaluate(timeSeconds);
@@ -3636,7 +3645,7 @@ namespace BabyCheese.Lottie
                     $"Lottie asset '{asset.name}' has a binding outside its encoded managed static or " +
                     "topology-stable morph channels. Select the native backend for arbitrary property or text " +
                     "bindings; unencoded managed channels remain at their deterministic fallback.",
-                    renderer);
+                    host.Context);
             }
             return false;
         }
@@ -3688,7 +3697,12 @@ namespace BabyCheese.Lottie
                 failure = "dynamic text requires the Native backend on an active renderer";
                 return false;
             }
-            if (!native.TryValidateRuntimeTextState(renderer, out failure))
+            if (host is not LottieRenderer worldRenderer)
+            {
+                failure = "dynamic native text is unavailable on the Canvas render surface";
+                return false;
+            }
+            if (!native.TryValidateRuntimeTextState(worldRenderer, out failure))
                 return false;
 
             attemptedReprepare = true;
@@ -3885,7 +3899,7 @@ namespace BabyCheese.Lottie
             Debug.LogWarning(
                 $"Lottie asset '{asset.name}' requires the native path for {requirement}, but {reason}. " +
                 "Rendering the baked mesh-able subset; parity features are skipped.",
-                renderer);
+                host.Context);
         }
 
         private float Repeat(float previous, float deltaSeconds, float start, float end)
@@ -4020,7 +4034,7 @@ namespace BabyCheese.Lottie
                 $"Marker events for Lottie asset '{asset.name}' exceeded {MaxMarkerTraversalsPerAdvance} " +
                 "timeline traversals in one Advance call. Remaining marker callbacks were skipped; " +
                 "playback time was still advanced.",
-                renderer);
+                host.Context);
         }
 
         private bool HasMarkersInRange(float start, float end)
@@ -4108,7 +4122,7 @@ namespace BabyCheese.Lottie
         {
             hasStateBackgroundColor = false;
             stateBackgroundColor = 0u;
-            renderer.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
+            host.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
         }
 
         private static Color DecodeRgba(uint rgba)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using BabyCheese.Lottie.UGUI;
 using BabyCheese.Lottie.Editor;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -9,6 +10,7 @@ using Unity.Collections.LowLevel.Unsafe;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.UI;
 
 namespace BabyCheese.Lottie.Tests
 {
@@ -147,6 +149,44 @@ namespace BabyCheese.Lottie.Tests
             finally
             {
                 UnityEngine.Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        [Test]
+        public void CanvasMorphUsesReusableUInt16ChunksWithZeroSteadyStateGc()
+        {
+            LottieAsset asset = Import(RuntimePath, PathMorphJson(false));
+            var canvasObject = new GameObject("Runtime morph Canvas", typeof(Canvas));
+            var graphicObject = new GameObject(
+                "Runtime morph Graphic",
+                typeof(RectTransform),
+                typeof(CanvasRenderer));
+            try
+            {
+                graphicObject.transform.SetParent(canvasObject.transform, false);
+                var graphic = graphicObject.AddComponent<LottieGraphic>();
+                graphic.BackendPreference = LottieBackendPreference.Managed;
+                graphic.Asset = asset;
+                graphic.SeekFrame(10.25f);
+
+                var chunk = graphic.GetComponentInChildren<LottieCanvasChunkGraphic>(true);
+                Assert.That(chunk, Is.Not.Null);
+                Assert.That(chunk.DirectMesh.indexFormat, Is.EqualTo(IndexFormat.UInt16));
+                Assert.That(chunk.DirectMesh.GetSubMesh(0).vertexCount, Is.GreaterThan(0));
+                for (var index = 0; index < 4; index++)
+                    graphic.SeekFrame(10.25f + (index & 1) * 0.5f);
+
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (var index = 0; index < 64; index++)
+                    graphic.SeekFrame(10.25f + (index & 1) * 0.5f);
+                Assert.That(
+                    GC.GetAllocatedBytesForCurrentThread() - before,
+                    Is.Zero,
+                    "Canvas morph evaluation, conversion, and SetMesh allocated managed memory.");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(canvasObject);
             }
         }
 

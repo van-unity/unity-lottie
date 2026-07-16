@@ -32,6 +32,7 @@ namespace BabyCheese.Lottie
         private bool hasRenderDrivenLayers;
         private bool runtimeMorphFailureLogged;
         private bool displayingRuntimeMorph;
+        private uint presentedRuntimeMorphRevision;
 
         public bool Supports(LottieAsset candidate, RenderPath path)
         {
@@ -41,15 +42,25 @@ namespace BabyCheese.Lottie
 
         public void Prepare(LottieRenderer renderer, LottieAsset candidate)
         {
+            if (renderer == null)
+                throw new ArgumentNullException(nameof(renderer));
+            Prepare(renderer.RenderSurface, renderer.ActiveThemeId, candidate);
+        }
+
+        internal void Prepare(
+            ILottieRenderSurface renderSurface,
+            string activeThemeId,
+            LottieAsset candidate)
+        {
             Dispose();
             if (!Supports(candidate, RenderPath.Mesh))
                 throw new InvalidOperationException("The asset has no renderable managed baked IR.");
 
             asset = candidate;
-            surface = renderer.RenderSurface;
+            surface = renderSurface ?? throw new ArgumentNullException(nameof(renderSurface));
             try
             {
-                geometryArena = asset.AcquireGeometryArena(renderer.ActiveThemeId);
+                geometryArena = asset.AcquireGeometryArena(activeThemeId);
                 if (geometryArena.PropertyHeader.PropertyCount > 0)
                 {
                     int propertyCount = geometryArena.PropertyHeader.PropertyCount;
@@ -107,6 +118,7 @@ namespace BabyCheese.Lottie
                 InitializeLayerProperties();
                 displayedFrame = -1;
                 displayingRuntimeMorph = false;
+                presentedRuntimeMorphRevision = 0;
                 Evaluate(0f);
             }
             catch
@@ -132,10 +144,13 @@ namespace BabyCheese.Lottie
                     evaluatedProperties);
                 if (runtimeSucceeded)
                 {
-                    if (!displayingRuntimeMorph)
+                    uint revision = runtimeMorphMesh.PresentationRevision;
+                    if (!displayingRuntimeMorph ||
+                        presentedRuntimeMorphRevision != revision)
                     {
                         surface.PresentManaged(runtimeMorphMesh.Mesh, 0, false);
                         displayingRuntimeMorph = true;
+                        presentedRuntimeMorphRevision = revision;
                     }
                     displayedFrame = -1;
                     return;
@@ -152,6 +167,7 @@ namespace BabyCheese.Lottie
                 {
                     surface.PresentManaged(sharedFrameMesh, 0, true);
                     displayingRuntimeMorph = false;
+                    presentedRuntimeMorphRevision = 0;
                     displayedFrame = -1;
                 }
             }
@@ -406,6 +422,7 @@ namespace BabyCheese.Lottie
             hasRenderDrivenLayers = false;
             runtimeMorphFailureLogged = false;
             displayingRuntimeMorph = false;
+            presentedRuntimeMorphRevision = 0;
             sharedFrameMesh = null;
             geometryArena = null;
             surface = null;

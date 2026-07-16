@@ -56,9 +56,11 @@ namespace BabyCheese.Lottie
         private bool permanentlyInvalid;
         private int vertexCount;
         private int indexCount;
+        private uint presentationRevision;
 
         internal Mesh Mesh => mesh;
         internal int LayerOwner => header.LayerOwner;
+        internal uint PresentationRevision => presentationRevision;
 
         internal bool TryHitTestObb(
             float2 compositionPoint,
@@ -354,6 +356,7 @@ namespace BabyCheese.Lottie
                 paintHash = nextPaintHash;
                 hasGeometryHash = true;
                 hasPaintHash = true;
+                presentationRevision++;
                 return true;
             }
             catch (Exception exception) when (

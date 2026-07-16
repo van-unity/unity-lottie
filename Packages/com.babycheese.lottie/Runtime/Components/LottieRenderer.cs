@@ -35,7 +35,7 @@ namespace BabyCheese.Lottie
     [ExecuteAlways]
     [DisallowMultipleComponent]
     [RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
-    public sealed class LottieRenderer : MonoBehaviour
+    public sealed class LottieRenderer : MonoBehaviour, ILottiePlaybackHost
     {
         [SerializeField] private LottieAsset asset;
         [SerializeField] private LottieAnimatorController controller;
@@ -543,6 +543,78 @@ namespace BabyCheese.Lottie
         {
             WorldSurface.ForgetPreparedMaterial();
         }
+
+        LottieAsset ILottiePlaybackHost.SerializedAsset
+        {
+            get => asset;
+            set => asset = value;
+        }
+
+        LottieAnimatorController ILottiePlaybackHost.SerializedController
+        {
+            get => controller;
+            set => controller = value;
+        }
+
+        bool ILottiePlaybackHost.SerializedPlayOnEnable
+        {
+            get => playOnEnable;
+            set => playOnEnable = value;
+        }
+
+        LottieLoopMode ILottiePlaybackHost.SerializedLoopMode
+        {
+            get => loopMode;
+            set => loopMode = value;
+        }
+
+        LottieBackendPreference ILottiePlaybackHost.SerializedBackendPreference
+        {
+            get => backendPreference;
+            set => backendPreference = value;
+        }
+
+        float ILottiePlaybackHost.SerializedSpeed
+        {
+            get => speed;
+            set => speed = value;
+        }
+
+        Material ILottiePlaybackHost.SerializedMaterialOverride
+        {
+            get => materialOverride;
+            set => materialOverride = value;
+        }
+
+        LottieLightingMode ILottiePlaybackHost.SerializedLightingMode
+        {
+            get => lightingMode;
+            set => lightingMode = value;
+        }
+
+        Color ILottiePlaybackHost.SerializedBackgroundColor
+        {
+            get => backgroundColor;
+            set => backgroundColor = value;
+        }
+
+        string ILottiePlaybackHost.SerializedEmbeddedStateMachineId
+        {
+            get => embeddedStateMachineId;
+            set => embeddedStateMachineId = value;
+        }
+
+        LottieOpenUrlPolicy ILottiePlaybackHost.SerializedOpenUrlPolicy
+        {
+            get => openUrlPolicy;
+            set => openUrlPolicy = value;
+        }
+
+        bool ILottiePlaybackHost.IsActiveAndEnabled => isActiveAndEnabled;
+        UnityEngine.Object ILottiePlaybackHost.Context => this;
+        ILottieRenderSurface ILottiePlaybackHost.RenderSurface => WorldSurface;
+        void ILottiePlaybackHost.ForgetPreparedMaterial() =>
+            WorldSurface.ForgetPreparedMaterial();
 
         internal void ReleaseResourcesForAssemblyReload()
         {
