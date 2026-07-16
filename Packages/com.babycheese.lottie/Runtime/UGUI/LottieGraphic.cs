@@ -1,4 +1,5 @@
 using System;
+using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -20,6 +21,18 @@ namespace BabyCheese.Lottie.UGUI
         IEndDragHandler,
         ICancelHandler
     {
+#if ENABLE_PROFILER
+        private static readonly ProfilerMarker PlaybackEvaluationMarker =
+            new ProfilerMarker(
+                ProfilerCategory.Scripts,
+                "Lottie.UGUI.PlaybackEvaluation");
+        private static readonly ProfilerMarker LatePresentationMarker =
+            new ProfilerMarker(
+                ProfilerCategory.Scripts,
+                "Lottie.UGUI.LatePresentation");
+        private static int profiledEvaluationCount;
+#endif
+
         [SerializeField] private LottieAsset asset;
         [SerializeField] private LottieAnimatorController controller;
         [SerializeField] private bool playOnEnable = true;
@@ -35,6 +48,9 @@ namespace BabyCheese.Lottie.UGUI
         [NonSerialized] private LottieCanvasRenderSurface renderSurface;
         [NonSerialized] private Material warnedMaterialOverride;
         [NonSerialized] private EventPointer[] eventPointers = Array.Empty<EventPointer>();
+        [NonSerialized] private int ownerVertexDirtyCount;
+        [NonSerialized] private int ownerMaterialDirtyCount;
+        [NonSerialized] private int ownerLayoutDirtyCount;
 
         private struct EventPointer
         {
@@ -286,10 +302,41 @@ namespace BabyCheese.Lottie.UGUI
         public void Play() => Runtime.Play();
         public void Pause() => Runtime.Pause();
         public void Stop() => Runtime.Stop();
-        public void Advance(float deltaSeconds) => Runtime.Advance(deltaSeconds);
-        public void SeekSeconds(float seconds) => Runtime.SeekSeconds(seconds);
-        public void SeekFrame(float frame) => Runtime.SeekFrame(frame);
-        public void SeekNormalized(float normalized) => Runtime.SeekNormalized(normalized);
+        public void Advance(float deltaSeconds)
+        {
+#if ENABLE_PROFILER
+            using (PlaybackEvaluationMarker.Auto())
+#endif
+                Runtime.Advance(deltaSeconds);
+            RecordEvaluation();
+        }
+
+        public void SeekSeconds(float seconds)
+        {
+#if ENABLE_PROFILER
+            using (PlaybackEvaluationMarker.Auto())
+#endif
+                Runtime.SeekSeconds(seconds);
+            RecordEvaluation();
+        }
+
+        public void SeekFrame(float frame)
+        {
+#if ENABLE_PROFILER
+            using (PlaybackEvaluationMarker.Auto())
+#endif
+                Runtime.SeekFrame(frame);
+            RecordEvaluation();
+        }
+
+        public void SeekNormalized(float normalized)
+        {
+#if ENABLE_PROFILER
+            using (PlaybackEvaluationMarker.Auto())
+#endif
+                Runtime.SeekNormalized(normalized);
+            RecordEvaluation();
+        }
         public void PlaySegment(float startSeconds, float endSeconds) =>
             Runtime.PlaySegment(startSeconds, endSeconds);
         public bool PlayMarker(string markerName) => Runtime.PlayMarker(markerName);
@@ -407,6 +454,15 @@ namespace BabyCheese.Lottie.UGUI
 
         internal Material MaterialOverride => m_Material;
         internal int MeshSubmissionCount => RenderSurface.MeshSubmissionCount;
+        internal int VertexUploadCount => RenderSurface.VertexUploadCount;
+        internal long VertexUploadBytes => RenderSurface.VertexUploadBytes;
+        internal int IndexUploadCount => RenderSurface.IndexUploadCount;
+        internal long IndexUploadBytes => RenderSurface.IndexUploadBytes;
+        internal int MaterialSubmissionCount => RenderSurface.MaterialSubmissionCount;
+        internal int TextureSubmissionCount => RenderSurface.TextureSubmissionCount;
+        internal int VertexDirtyCount => ownerVertexDirtyCount + RenderSurface.VertexDirtyCount;
+        internal int MaterialDirtyCount => ownerMaterialDirtyCount + RenderSurface.MaterialDirtyCount;
+        internal int LayoutDirtyCount => ownerLayoutDirtyCount + RenderSurface.LayoutDirtyCount;
         internal int NativeTextureUploadCount => Runtime.NativeTextureUploadCount;
         internal long NativeTextureUploadBytes => Runtime.NativeTextureUploadBytes;
         internal bool NativeEvaluationPending => Runtime.NativeEvaluationPending;
@@ -455,12 +511,41 @@ namespace BabyCheese.Lottie.UGUI
 
         private void Update()
         {
-            runtime?.Update();
+            if (runtime == null)
+                return;
+#if ENABLE_PROFILER
+            using (PlaybackEvaluationMarker.Auto())
+#endif
+                runtime.Update();
+            RecordEvaluation();
         }
 
         private void LateUpdate()
         {
-            runtime?.LateUpdate();
+            if (runtime == null)
+                return;
+#if ENABLE_PROFILER
+            using (LatePresentationMarker.Auto())
+#endif
+                runtime.LateUpdate();
+        }
+
+        public override void SetVerticesDirty()
+        {
+            ownerVertexDirtyCount++;
+            base.SetVerticesDirty();
+        }
+
+        public override void SetMaterialDirty()
+        {
+            ownerMaterialDirtyCount++;
+            base.SetMaterialDirty();
+        }
+
+        public override void SetLayoutDirty()
+        {
+            ownerLayoutDirtyCount++;
+            base.SetLayoutDirty();
         }
 
         protected override void OnRectTransformDimensionsChange()
@@ -701,6 +786,14 @@ namespace BabyCheese.Lottie.UGUI
 
         private static bool IsFinite(float value) =>
             !float.IsNaN(value) && !float.IsInfinity(value);
+
+        [System.Diagnostics.Conditional("ENABLE_PROFILER")]
+        private static void RecordEvaluation()
+        {
+#if ENABLE_PROFILER
+            profiledEvaluationCount++;
+#endif
+        }
 
         LottieAsset ILottiePlaybackHost.SerializedAsset
         {

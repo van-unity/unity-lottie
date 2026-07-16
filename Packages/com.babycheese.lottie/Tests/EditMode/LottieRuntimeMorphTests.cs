@@ -176,13 +176,38 @@ namespace BabyCheese.Lottie.Tests
                 for (var index = 0; index < 4; index++)
                     graphic.SeekFrame(10.25f + (index & 1) * 0.5f);
 
+                int vertexUploadsBefore = graphic.VertexUploadCount;
+                long vertexBytesBefore = graphic.VertexUploadBytes;
+                int indexUploadsBefore = graphic.IndexUploadCount;
+                int submissionsBefore = graphic.MeshSubmissionCount;
                 long before = GC.GetAllocatedBytesForCurrentThread();
                 for (var index = 0; index < 64; index++)
                     graphic.SeekFrame(10.25f + (index & 1) * 0.5f);
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                int vertexUploadDelta = graphic.VertexUploadCount - vertexUploadsBefore;
+                long vertexByteDelta = graphic.VertexUploadBytes - vertexBytesBefore;
+                int indexUploadDelta = graphic.IndexUploadCount - indexUploadsBefore;
+                int submissionDelta = graphic.MeshSubmissionCount - submissionsBefore;
                 Assert.That(
-                    GC.GetAllocatedBytesForCurrentThread() - before,
+                    allocated,
                     Is.Zero,
                     "Canvas morph evaluation, conversion, and SetMesh allocated managed memory.");
+                Assert.That(vertexUploadDelta, Is.EqualTo(64));
+                Assert.That(
+                    vertexByteDelta,
+                    Is.EqualTo((long)chunk.DirectMesh.GetSubMesh(0).vertexCount * 36L * 64L));
+                Assert.That(
+                    indexUploadDelta,
+                    Is.Zero,
+                    "An unchanged morph topology re-uploaded its Canvas index buffer.");
+                Assert.That(
+                    submissionDelta,
+                    Is.EqualTo(64),
+                    "Each changed dynamic buffer must be submitted to CanvasRenderer exactly once.");
+                Debug.Log(
+                    $"UGUI_TASK7_MORPH changes=64;vertex_uploads={vertexUploadDelta};" +
+                    $"vertex_bytes={vertexByteDelta};index_uploads={indexUploadDelta};" +
+                    $"setmesh={submissionDelta};gc={allocated}");
             }
             finally
             {

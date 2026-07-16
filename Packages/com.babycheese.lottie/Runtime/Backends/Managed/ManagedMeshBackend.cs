@@ -2,6 +2,7 @@ using System;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
+using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -9,6 +10,14 @@ namespace BabyCheese.Lottie
 {
     internal sealed class ManagedMeshBackend : ILottieRenderBackend
     {
+#if ENABLE_PROFILER
+        private static readonly ProfilerMarker PropertyEvaluationMarker =
+            new ProfilerMarker(
+                ProfilerCategory.Scripts,
+                "Lottie.Managed.PropertyEvaluation");
+        private static int profiledPropertyEvaluationCount;
+#endif
+
         private const int MaximumRenderDrivenLayers = 16;
         private const int QuantizedPositionMaximum = 32767;
         private const int ColorComparisonTolerance = 1;
@@ -614,6 +623,10 @@ namespace BabyCheese.Lottie
         {
             if (!evaluatedProperties.IsCreated || !geometryArena.PropertyBytes.IsCreated)
                 return;
+#if ENABLE_PROFILER
+            using var marker = PropertyEvaluationMarker.Auto();
+#endif
+            RecordPropertyEvaluation();
             var job = new LottieEvaluatePropertiesJob
             {
                 Bytes = geometryArena.PropertyBytes,
@@ -644,6 +657,10 @@ namespace BabyCheese.Lottie
         {
             if (!destination.IsCreated || !geometryArena.PropertyBytes.IsCreated)
                 return;
+#if ENABLE_PROFILER
+            using var marker = PropertyEvaluationMarker.Auto();
+#endif
+            RecordPropertyEvaluation();
             var job = new LottieEvaluatePropertiesJob
             {
                 Bytes = geometryArena.PropertyBytes,
@@ -657,6 +674,14 @@ namespace BabyCheese.Lottie
                 if (propertyOverrideFlags[index] != 0)
                     destination[index] = propertyOverrides[index];
             }
+        }
+
+        [System.Diagnostics.Conditional("ENABLE_PROFILER")]
+        private static void RecordPropertyEvaluation()
+        {
+#if ENABLE_PROFILER
+            profiledPropertyEvaluationCount++;
+#endif
         }
 
         private void BuildLayerRenderPlans()

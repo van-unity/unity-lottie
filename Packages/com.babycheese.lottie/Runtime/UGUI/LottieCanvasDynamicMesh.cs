@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using Unity.Collections;
 using Unity.Mathematics;
+using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
@@ -10,6 +12,19 @@ namespace BabyCheese.Lottie.UGUI
 {
     internal sealed class LottieCanvasDynamicMesh : IDisposable
     {
+#if ENABLE_PROFILER
+        private static readonly ProfilerMarker MeshUpdateMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.UGUI.MeshDecodeUpdate");
+        private static readonly ProfilerMarker VertexUploadMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.UGUI.VertexUpload");
+        private static readonly ProfilerMarker IndexUploadMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.UGUI.IndexUpload");
+        private static int profiledVertexUploadCount;
+        private static long profiledVertexUploadBytes;
+        private static int profiledIndexUploadCount;
+        private static long profiledIndexUploadBytes;
+#endif
+
         private const MeshUpdateFlags UploadFlags =
             MeshUpdateFlags.DontRecalculateBounds |
             MeshUpdateFlags.DontValidateIndices |
@@ -31,9 +46,14 @@ namespace BabyCheese.Lottie.UGUI
         private Bounds bounds;
         private int sourceVertexCount;
         private int sourceIndexCount;
+        private bool hasUploadedTopology;
 
         internal int ActiveChunkCount { get; private set; }
         internal int ActiveVertexCount { get; private set; }
+        internal int VertexUploadCount { get; private set; }
+        internal long VertexUploadBytes { get; private set; }
+        internal int IndexUploadCount { get; private set; }
+        internal long IndexUploadBytes { get; private set; }
         internal Mesh GetChunk(int index) => chunks[index];
 
         internal LottieCanvasDynamicMesh(int maximumVertexCount, int maximumIndexCount)
@@ -94,6 +114,9 @@ namespace BabyCheese.Lottie.UGUI
             Vector4[] rows1,
             Vector4[] styles)
         {
+#if ENABLE_PROFILER
+            using var marker = MeshUpdateMarker.Auto();
+#endif
             if (!baseVertices.IsCreated)
                 return false;
             NativeArray<LottieCanvasVertex>.Copy(
@@ -128,12 +151,15 @@ namespace BabyCheese.Lottie.UGUI
                 vertex.Alpha = ToByte(vertex.Alpha / 255f * style.w);
                 sourceVertices[index] = vertex;
             }
-            Upload();
+            Upload(!hasUploadedTopology);
             return true;
         }
 
         internal void UpdateFromMesh(Mesh source)
         {
+#if ENABLE_PROFILER
+            using var marker = MeshUpdateMarker.Auto();
+#endif
             if (source == null)
                 throw new ArgumentNullException(nameof(source));
             if (!source.isReadable)
@@ -147,8 +173,11 @@ namespace BabyCheese.Lottie.UGUI
             if (source.vertexCount > sourceVertices.Length || subMesh.indexCount > sourceIndices.Length)
                 throw new InvalidOperationException("Canvas dynamic geometry exceeded its imported capacity.");
 
-            sourceVertexCount = source.vertexCount;
-            sourceIndexCount = subMesh.indexCount;
+            int nextVertexCount = source.vertexCount;
+            int nextIndexCount = subMesh.indexCount;
+            int previousIndexCount = sourceIndexCount;
+            bool topologyChanged = !hasUploadedTopology || nextIndexCount != previousIndexCount;
+            sourceVertexCount = nextVertexCount;
             bounds = source.bounds;
             using Mesh.MeshDataArray meshDataArray = Mesh.AcquireReadOnlyMeshData(source);
             Mesh.MeshData meshData = meshDataArray[0];
@@ -163,37 +192,36 @@ namespace BabyCheese.Lottie.UGUI
                     0,
                     sourceVertexCount);
             }
-            if (sourceIndexCount > 0)
+            if (nextIndexCount > 0)
             {
                 if (source.indexFormat == IndexFormat.UInt32)
                 {
                     NativeArray<uint> indexData = meshData.GetIndexData<uint>();
-                    NativeArray<uint>.Copy(
-                        indexData,
-                        subMesh.indexStart,
-                        sourceIndices,
-                        0,
-                        sourceIndexCount);
+                    for (var index = 0; index < nextIndexCount; index++)
+                    {
+                        uint value = indexData[subMesh.indexStart + index] +
+                                     (uint)subMesh.baseVertex;
+                        if (!topologyChanged && sourceIndices[index] != value)
+                            topologyChanged = true;
+                        sourceIndices[index] = value;
+                    }
                 }
                 else
                 {
                     NativeArray<ushort> indexData = meshData.GetIndexData<ushort>();
-                    NativeArray<ushort>.Copy(
-                        indexData,
-                        subMesh.indexStart,
-                        sourceIndices16,
-                        0,
-                        sourceIndexCount);
-                    for (var index = 0; index < sourceIndexCount; index++)
-                        sourceIndices[index] = sourceIndices16[index];
-                }
-                if (subMesh.baseVertex != 0)
-                {
-                    for (var index = 0; index < sourceIndexCount; index++)
-                        sourceIndices[index] += (uint)subMesh.baseVertex;
+                    for (var index = 0; index < nextIndexCount; index++)
+                    {
+                        ushort sourceValue = indexData[subMesh.indexStart + index];
+                        sourceIndices16[index] = sourceValue;
+                        uint value = sourceValue + (uint)subMesh.baseVertex;
+                        if (!topologyChanged && sourceIndices[index] != value)
+                            topologyChanged = true;
+                        sourceIndices[index] = value;
+                    }
                 }
             }
-            Upload();
+            sourceIndexCount = nextIndexCount;
+            Upload(topologyChanged);
         }
 
         public void Dispose()
@@ -213,6 +241,11 @@ namespace BabyCheese.Lottie.UGUI
             stamps = Array.Empty<int>();
             ActiveChunkCount = 0;
             ActiveVertexCount = 0;
+            VertexUploadCount = 0;
+            VertexUploadBytes = 0;
+            IndexUploadCount = 0;
+            IndexUploadBytes = 0;
+            hasUploadedTopology = false;
         }
 
         private void LoadRenderDrivenBase(LottieGeometryArena arena, ushort eligibility)
@@ -281,7 +314,7 @@ namespace BabyCheese.Lottie.UGUI
             }
         }
 
-        private void Upload()
+        private void Upload(bool topologyChanged)
         {
             ActiveChunkCount = 0;
             ActiveVertexCount = 0;
@@ -313,10 +346,15 @@ namespace BabyCheese.Lottie.UGUI
                     chunkIndices[chunkIndexCount++] = MapVertex(third, ref chunkVertexCount);
                     sourceIndex += 3;
                 }
-                UploadChunk(ActiveChunkCount, chunkVertexCount, chunkIndexCount);
+                UploadChunk(
+                    ActiveChunkCount,
+                    chunkVertexCount,
+                    chunkIndexCount,
+                    topologyChanged);
                 ActiveChunkCount++;
                 ActiveVertexCount += chunkVertexCount;
             }
+            hasUploadedTopology = true;
         }
 
         private void BeginChunk()
@@ -347,33 +385,74 @@ namespace BabyCheese.Lottie.UGUI
             return (ushort)destination;
         }
 
-        private void UploadChunk(int chunkIndex, int vertexCount, int indexCount)
+        private void UploadChunk(
+            int chunkIndex,
+            int vertexCount,
+            int indexCount,
+            bool topologyChanged)
         {
             Mesh mesh = EnsureChunk(chunkIndex);
             if (vertexCapacities[chunkIndex] < vertexCount)
             {
                 mesh.SetVertexBufferParams(vertexCount, LottieCanvasFrameMeshCache.VertexLayout);
                 vertexCapacities[chunkIndex] = vertexCount;
+                topologyChanged = true;
             }
             if (indexCapacities[chunkIndex] < indexCount)
             {
                 mesh.SetIndexBufferParams(indexCount, IndexFormat.UInt16);
                 indexCapacities[chunkIndex] = indexCount;
+                topologyChanged = true;
             }
-            mesh.SetVertexBufferData(chunkVertices, 0, 0, vertexCount, 0, UploadFlags);
-            mesh.SetIndexBufferData(chunkIndices, 0, 0, indexCount, UploadFlags);
-            mesh.subMeshCount = 1;
-            mesh.SetSubMesh(
-                0,
-                new SubMeshDescriptor(0, indexCount, MeshTopology.Triangles)
-                {
-                    baseVertex = 0,
-                    firstVertex = 0,
-                    vertexCount = vertexCount,
-                    bounds = bounds
-                },
-                UploadFlags);
+#if ENABLE_PROFILER
+            using (VertexUploadMarker.Auto())
+#endif
+                mesh.SetVertexBufferData(chunkVertices, 0, 0, vertexCount, 0, UploadFlags);
+            long vertexBytes = (long)vertexCount * LottieCanvasFrameMeshCache.VertexStride;
+            VertexUploadCount++;
+            VertexUploadBytes += vertexBytes;
+            RecordVertexUpload(vertexBytes);
+            if (topologyChanged)
+            {
+#if ENABLE_PROFILER
+                using (IndexUploadMarker.Auto())
+#endif
+                    mesh.SetIndexBufferData(chunkIndices, 0, 0, indexCount, UploadFlags);
+                long indexBytes = (long)indexCount * sizeof(ushort);
+                IndexUploadCount++;
+                IndexUploadBytes += indexBytes;
+                RecordIndexUpload(indexBytes);
+                mesh.subMeshCount = 1;
+                mesh.SetSubMesh(
+                    0,
+                    new SubMeshDescriptor(0, indexCount, MeshTopology.Triangles)
+                    {
+                        baseVertex = 0,
+                        firstVertex = 0,
+                        vertexCount = vertexCount,
+                        bounds = bounds
+                    },
+                    UploadFlags);
+            }
             mesh.bounds = bounds;
+        }
+
+        [Conditional("ENABLE_PROFILER")]
+        private static void RecordVertexUpload(long bytes)
+        {
+#if ENABLE_PROFILER
+            profiledVertexUploadCount++;
+            profiledVertexUploadBytes += bytes;
+#endif
+        }
+
+        [Conditional("ENABLE_PROFILER")]
+        private static void RecordIndexUpload(long bytes)
+        {
+#if ENABLE_PROFILER
+            profiledIndexUploadCount++;
+            profiledIndexUploadBytes += bytes;
+#endif
         }
 
         private Mesh EnsureChunk(int chunkIndex)

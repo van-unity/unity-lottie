@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.UI;
@@ -9,6 +10,14 @@ namespace BabyCheese.Lottie.UGUI
 {
     internal sealed class LottieCanvasRenderSurface : ILottieRenderSurface, IDisposable
     {
+#if ENABLE_PROFILER
+        private static readonly ProfilerMarker SubmissionMarker =
+            new ProfilerMarker(
+                ProfilerCategory.Scripts,
+                "Lottie.UGUI.MaterialTextureSubmission");
+        private static int profiledMaterialSubmissionCount;
+#endif
+
         private const string MaterialResourcePath = "BabyCheese/LottieUI";
         private const string NativeMaterialResourcePath = "BabyCheese/LottieUINative";
         private const string CompatibleShaderName = "BabyCheese/Lottie/UI";
@@ -76,6 +85,60 @@ namespace BabyCheese.Lottie.UGUI
                 var count = backgroundGraphic != null ? backgroundGraphic.MeshSubmissionCount : 0;
                 for (var index = 0; index < contentGraphics.Count; index++)
                     count += contentGraphics[index].MeshSubmissionCount;
+                return count;
+            }
+        }
+
+        internal int VertexUploadCount =>
+            (renderDrivenMesh?.VertexUploadCount ?? 0) + (morphMesh?.VertexUploadCount ?? 0);
+        internal long VertexUploadBytes =>
+            (renderDrivenMesh?.VertexUploadBytes ?? 0L) + (morphMesh?.VertexUploadBytes ?? 0L);
+        internal int IndexUploadCount =>
+            (renderDrivenMesh?.IndexUploadCount ?? 0) + (morphMesh?.IndexUploadCount ?? 0);
+        internal long IndexUploadBytes =>
+            (renderDrivenMesh?.IndexUploadBytes ?? 0L) + (morphMesh?.IndexUploadBytes ?? 0L);
+        internal int MaterialSubmissionCount { get; private set; }
+
+        internal int TextureSubmissionCount
+        {
+            get
+            {
+                var count = 0;
+                for (var index = 0; index < contentGraphics.Count; index++)
+                    count += contentGraphics[index].TextureSubmissionCount;
+                return count;
+            }
+        }
+
+        internal int VertexDirtyCount
+        {
+            get
+            {
+                var count = backgroundGraphic != null ? backgroundGraphic.VertexDirtyCount : 0;
+                for (var index = 0; index < contentGraphics.Count; index++)
+                    count += contentGraphics[index].VertexDirtyCount;
+                return count;
+            }
+        }
+
+        internal int MaterialDirtyCount
+        {
+            get
+            {
+                var count = backgroundGraphic != null ? backgroundGraphic.MaterialDirtyCount : 0;
+                for (var index = 0; index < contentGraphics.Count; index++)
+                    count += contentGraphics[index].MaterialDirtyCount;
+                return count;
+            }
+        }
+
+        internal int LayoutDirtyCount
+        {
+            get
+            {
+                var count = backgroundGraphic != null ? backgroundGraphic.LayoutDirtyCount : 0;
+                for (var index = 0; index < contentGraphics.Count; index++)
+                    count += contentGraphics[index].LayoutDirtyCount;
                 return count;
             }
         }
@@ -209,12 +272,16 @@ namespace BabyCheese.Lottie.UGUI
                     $"{asset.name} Canvas");
                 displayedFrame = frameIndex;
             }
+            var renderDrivenUpdated = false;
             if (renderDrivenMesh != null && renderDrivenDirty)
             {
-                renderDrivenMesh.UpdateRenderDriven(layerRows0, layerRows1, layerStyles);
+                renderDrivenUpdated = renderDrivenMesh.UpdateRenderDriven(
+                    layerRows0,
+                    layerRows1,
+                    layerStyles);
                 renderDrivenDirty = false;
             }
-            PresentBakedMeshes();
+            PresentBakedMeshes(renderDrivenUpdated);
         }
 
         public void PrepareNative(LottieAsset candidate, Texture texture)
@@ -375,14 +442,19 @@ namespace BabyCheese.Lottie.UGUI
             usesMaterialOverride = false;
         }
 
-        private void PresentBakedMeshes()
+        private void PresentBakedMeshes(bool renderDrivenUpdated)
         {
             int dynamicCount = renderDrivenMesh?.ActiveChunkCount ?? 0;
             int required = staticMeshes.Length + dynamicCount;
             for (var index = 0; index < staticMeshes.Length; index++)
-                SetContentMesh(index, staticMeshes[index]);
+                SetContentMesh(index, staticMeshes[index], false);
             for (var index = 0; index < dynamicCount; index++)
-                SetContentMesh(staticMeshes.Length + index, renderDrivenMesh.GetChunk(index));
+            {
+                SetContentMesh(
+                    staticMeshes.Length + index,
+                    renderDrivenMesh.GetChunk(index),
+                    renderDrivenUpdated);
+            }
             DisableContentAfter(required);
         }
 
@@ -390,16 +462,19 @@ namespace BabyCheese.Lottie.UGUI
         {
             int required = morphMesh.ActiveChunkCount;
             for (var index = 0; index < required; index++)
-                SetContentMesh(index, morphMesh.GetChunk(index));
+                SetContentMesh(index, morphMesh.GetChunk(index), true);
             DisableContentAfter(required);
         }
 
-        private void SetContentMesh(int index, Mesh mesh)
+        private void SetContentMesh(int index, Mesh mesh, bool resubmitChangedBuffer)
         {
             LottieCanvasChunkGraphic graphic = EnsureContentGraphic(index);
             if (!graphic.gameObject.activeSelf)
                 graphic.gameObject.SetActive(true);
+            bool alreadyPresented = graphic.DirectMesh == mesh;
             graphic.SetDirectMesh(mesh);
+            if (alreadyPresented && resubmitChangedBuffer)
+                graphic.ResubmitMesh();
             ApplyGraphicState(graphic);
         }
 
@@ -459,7 +534,14 @@ namespace BabyCheese.Lottie.UGUI
                         ? managedMaterial
                         : preparedMaterial;
             if (next != null && graphic.material != next)
-                graphic.material = next;
+            {
+#if ENABLE_PROFILER
+                using (SubmissionMarker.Auto())
+#endif
+                    graphic.material = next;
+                MaterialSubmissionCount++;
+                RecordMaterialSubmission();
+            }
         }
 
         private void ApplyLayout(RectTransform child)
@@ -608,6 +690,14 @@ namespace BabyCheese.Lottie.UGUI
                 Object.Destroy(value);
             else
                 Object.DestroyImmediate(value);
+        }
+
+        [System.Diagnostics.Conditional("ENABLE_PROFILER")]
+        private static void RecordMaterialSubmission()
+        {
+#if ENABLE_PROFILER
+            profiledMaterialSubmissionCount++;
+#endif
         }
     }
 }

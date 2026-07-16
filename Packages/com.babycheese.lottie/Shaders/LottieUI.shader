@@ -252,9 +252,9 @@ Shader "BabyCheese/Lottie/UI"
                 }
 
                 #ifdef UNITY_UI_CLIP_RECT
-                float2 clip = saturate(
+                float2 clipFactor = saturate(
                     (_ClipRect.zw - _ClipRect.xy - abs(input.mask.xy)) * input.mask.zw);
-                outputColor *= clip.x * clip.y;
+                outputColor *= clipFactor.x * clipFactor.y;
                 #endif
 
                 #ifdef UNITY_UI_ALPHACLIP

@@ -12,6 +12,7 @@ using UnityEngine.Rendering;
 using UnityEngine.TestTools;
 using UnityEngine.UI;
 using Object = UnityEngine.Object;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace BabyCheese.Lottie.Tests
 {
@@ -83,11 +84,32 @@ namespace BabyCheese.Lottie.Tests
                 graphic.SeekSeconds(frame / asset.FrameRate);
             graphic.SeekSeconds(0f);
             int beforeUnchanged = graphic.MeshSubmissionCount;
+            int vertexUploadsBeforeUnchanged = graphic.VertexUploadCount;
+            int indexUploadsBeforeUnchanged = graphic.IndexUploadCount;
+            int materialSubmissionsBeforeUnchanged = graphic.MaterialSubmissionCount;
+            int textureSubmissionsBeforeUnchanged = graphic.TextureSubmissionCount;
+            int vertexDirtiesBeforeUnchanged = graphic.VertexDirtyCount;
+            int materialDirtiesBeforeUnchanged = graphic.MaterialDirtyCount;
+            int layoutDirtiesBeforeUnchanged = graphic.LayoutDirtyCount;
             for (var index = 0; index < 16; index++)
                 graphic.SeekSeconds(0f);
             Assert.That(graphic.MeshSubmissionCount, Is.EqualTo(beforeUnchanged));
+            Assert.That(graphic.VertexUploadCount, Is.EqualTo(vertexUploadsBeforeUnchanged));
+            Assert.That(graphic.IndexUploadCount, Is.EqualTo(indexUploadsBeforeUnchanged));
+            Assert.That(
+                graphic.MaterialSubmissionCount,
+                Is.EqualTo(materialSubmissionsBeforeUnchanged));
+            Assert.That(
+                graphic.TextureSubmissionCount,
+                Is.EqualTo(textureSubmissionsBeforeUnchanged));
+            Assert.That(graphic.VertexDirtyCount, Is.EqualTo(vertexDirtiesBeforeUnchanged));
+            Assert.That(graphic.MaterialDirtyCount, Is.EqualTo(materialDirtiesBeforeUnchanged));
+            Assert.That(graphic.LayoutDirtyCount, Is.EqualTo(layoutDirtiesBeforeUnchanged));
             int unchangedSubmissions = graphic.MeshSubmissionCount - beforeUnchanged;
 
+            int vertexUploadsBeforeLoop = graphic.VertexUploadCount;
+            int indexUploadsBeforeLoop = graphic.IndexUploadCount;
+            int materialSubmissionsBeforeLoop = graphic.MaterialSubmissionCount;
             long before = GC.GetAllocatedBytesForCurrentThread();
             for (var loop = 0; loop < 2; loop++)
             {
@@ -97,6 +119,17 @@ namespace BabyCheese.Lottie.Tests
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
             Assert.That(allocated, Is.Zero, "Warmed two-loop Canvas playback allocated managed memory.");
+            Assert.That(
+                graphic.VertexUploadCount,
+                Is.EqualTo(vertexUploadsBeforeLoop),
+                "Cached source frames performed a per-instance vertex upload.");
+            Assert.That(
+                graphic.IndexUploadCount,
+                Is.EqualTo(indexUploadsBeforeLoop),
+                "Cached source frames performed a per-instance index upload.");
+            Assert.That(
+                graphic.MaterialSubmissionCount,
+                Is.EqualTo(materialSubmissionsBeforeLoop));
             Debug.Log(
                 $"UGUI_TASK4_ALLOC warmed_two_loop_gc={allocated};" +
                 $"frames_per_loop={asset.BakedFrameCount};" +
@@ -130,17 +163,81 @@ namespace BabyCheese.Lottie.Tests
                 Assert.That(firstChunks[index].material, Is.SameAs(sharedMaterial));
             }
 
+            for (var frame = 0; frame < asset.BakedFrameCount; frame++)
+            {
+                float time = frame / asset.FrameRate;
+                for (var index = 0; index < instanceCount; index++)
+                    graphics[index].SeekSeconds(time);
+            }
+            var stopwatch = Stopwatch.StartNew();
+            long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (var loop = 0; loop < 2; loop++)
+            {
+                for (var frame = 0; frame < asset.BakedFrameCount; frame++)
+                {
+                    float time = frame / asset.FrameRate;
+                    for (var index = 0; index < instanceCount; index++)
+                        graphics[index].SeekSeconds(time);
+                }
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+            stopwatch.Stop();
+            Assert.That(allocated, Is.Zero, "The 25-instance Canvas loop allocated after warm-up.");
+            for (var index = 1; index < instanceCount; index++)
+            {
+                Assert.That(firstChunks[index].DirectMesh, Is.SameAs(firstChunks[0].DirectMesh));
+                Assert.That(firstChunks[index].material, Is.SameAs(sharedMaterial));
+            }
+
             Canvas.ForceUpdateCanvases();
             yield return null;
             int siblingSubmissions = graphics[1].MeshSubmissionCount;
+            int siblingVertexDirties = graphics[1].VertexDirtyCount;
+            int siblingMaterialDirties = graphics[1].MaterialDirtyCount;
+            int siblingLayoutDirties = graphics[1].LayoutDirtyCount;
             graphics[0].SeekSeconds(1f / asset.FrameRate);
             Canvas.ForceUpdateCanvases();
             yield return null;
             Assert.That(graphics[1].MeshSubmissionCount, Is.EqualTo(siblingSubmissions));
+            Assert.That(graphics[1].VertexDirtyCount, Is.EqualTo(siblingVertexDirties));
+            Assert.That(graphics[1].MaterialDirtyCount, Is.EqualTo(siblingMaterialDirties));
+            Assert.That(graphics[1].LayoutDirtyCount, Is.EqualTo(siblingLayoutDirties));
+            int siblingDirtyDelta = graphics[1].MeshSubmissionCount - siblingSubmissions;
+            Assert.That(
+                UnityStats.batches,
+                Is.LessThanOrEqualTo(7),
+                "Synchronized unmasked instances exceeded the Task 1 Canvas batch baseline.");
+            Assert.That(
+                UnityStats.setPassCalls,
+                Is.LessThanOrEqualTo(7),
+                "Synchronized unmasked instances exceeded the Task 1 SetPass baseline.");
+            int synchronizedBatches = UnityStats.batches;
+            int synchronizedSetPasses = UnityStats.setPassCalls;
+
+            for (var index = 0; index < instanceCount; index++)
+            {
+                graphics[index].SeekSeconds(
+                    index % asset.BakedFrameCount / asset.FrameRate);
+            }
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+            for (var index = 1; index < instanceCount; index++)
+                Assert.That(firstChunks[index].material, Is.SameAs(sharedMaterial));
+            Assert.That(
+                UnityStats.batches,
+                Is.LessThanOrEqualTo(7),
+                "Independent timing introduced a Canvas batch break without distinct GPU state.");
+            Assert.That(
+                UnityStats.setPassCalls,
+                Is.LessThanOrEqualTo(7),
+                "Independent timing introduced a SetPass without distinct GPU state.");
             Debug.Log(
-                $"UGUI_TASK4_BATCHES instances={instanceCount};batches={UnityStats.batches};" +
-                $"setpasses={UnityStats.setPassCalls};shared_mesh=1;shared_material=1;" +
-                $"sibling_dirty_delta={graphics[1].MeshSubmissionCount - siblingSubmissions}");
+                $"UGUI_TASK7_MANAGED25 instances={instanceCount};gc={allocated};" +
+                $"loop_ms={stopwatch.Elapsed.TotalMilliseconds:F3};" +
+                $"sync_batches={synchronizedBatches};sync_setpasses={synchronizedSetPasses};" +
+                $"independent_batches={UnityStats.batches};" +
+                $"independent_setpasses={UnityStats.setPassCalls};shared_arena_mesh_material=1;" +
+                $"sibling_dirty_delta={siblingDirtyDelta}");
         }
 
         [UnityTest]
@@ -171,11 +268,29 @@ namespace BabyCheese.Lottie.Tests
             Material first = chunk.materialForRendering;
             Assert.That(first, Is.Not.Null);
             Assert.That(first, Is.Not.SameAs(chunk.material));
+            int materialCountBefore = Resources.FindObjectsOfTypeAll<Material>().Length;
             for (var index = 0; index < 20; index++)
             {
                 Canvas.ForceUpdateCanvases();
                 Assert.That(chunk.materialForRendering, Is.SameAs(first));
             }
+            for (var frame = 0; frame < asset.BakedFrameCount; frame++)
+                graphic.SeekSeconds(frame / asset.FrameRate);
+            long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (var loop = 0; loop < 2; loop++)
+            {
+                for (var frame = 0; frame < asset.BakedFrameCount; frame++)
+                    graphic.SeekSeconds(frame / asset.FrameRate);
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+            Canvas.ForceUpdateCanvases();
+            int materialCountAfter = Resources.FindObjectsOfTypeAll<Material>().Length;
+            Assert.That(allocated, Is.Zero, "Repeated masked playback allocated after warm-up.");
+            Assert.That(chunk.materialForRendering, Is.SameAs(first));
+            Assert.That(materialCountAfter, Is.EqualTo(materialCountBefore));
+            Debug.Log(
+                $"UGUI_TASK7_MASK gc={allocated};material_growth=" +
+                $"{materialCountAfter - materialCountBefore}");
         }
 
         [UnityTest]
@@ -249,6 +364,11 @@ namespace BabyCheese.Lottie.Tests
             int uploadsBefore = graphic.NativeTextureUploadCount;
             long bytesBefore = graphic.NativeTextureUploadBytes;
             int submissionsBefore = graphic.MeshSubmissionCount;
+            int vertexDirtiesBefore = graphic.VertexDirtyCount;
+            int materialDirtiesBefore = graphic.MaterialDirtyCount;
+            int layoutDirtiesBefore = graphic.LayoutDirtyCount;
+            int materialSubmissionsBefore = graphic.MaterialSubmissionCount;
+            int textureSubmissionsBefore = graphic.TextureSubmissionCount;
             long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
             for (var loop = 0; loop < 2; loop++)
             {
@@ -263,10 +383,77 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(changedFrames, Is.EqualTo(asset.BakedFrameCount * 2));
             Assert.That(uploadedBytes, Is.EqualTo(expectedBytes));
             Assert.That(graphic.MeshSubmissionCount, Is.EqualTo(submissionsBefore));
+            Assert.That(graphic.VertexDirtyCount, Is.EqualTo(vertexDirtiesBefore));
+            Assert.That(graphic.MaterialDirtyCount, Is.EqualTo(materialDirtiesBefore));
+            Assert.That(graphic.LayoutDirtyCount, Is.EqualTo(layoutDirtiesBefore));
+            Assert.That(graphic.MaterialSubmissionCount, Is.EqualTo(materialSubmissionsBefore));
+            Assert.That(graphic.TextureSubmissionCount, Is.EqualTo(textureSubmissionsBefore));
             Assert.That(allocated, Is.Zero, "Warmed native Canvas playback allocated managed memory.");
             Debug.Log(
                 $"UGUI_TASK5_NATIVE uploads={changedFrames};bytes={uploadedBytes};" +
                 $"mesh_dirty_delta={graphic.MeshSubmissionCount - submissionsBefore};gc={allocated}");
+        }
+
+        [UnityTest]
+        public IEnumerator PausedGraphicsStayCleanAndResizeDoesNotDirtySibling()
+        {
+            RequireGraphics();
+            LottieAsset asset = LoadFixture();
+            Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
+            LottieGraphic first = CreateGraphic(canvas.transform, asset, "Resize Target");
+            LottieGraphic sibling = CreateGraphic(canvas.transform, asset, "Resize Sibling");
+            first.Pause();
+            sibling.Pause();
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+
+            int firstMesh = first.MeshSubmissionCount;
+            int firstVertexDirty = first.VertexDirtyCount;
+            int firstMaterialDirty = first.MaterialDirtyCount;
+            int firstLayoutDirty = first.LayoutDirtyCount;
+            for (var index = 0; index < 64; index++)
+            {
+                first.SendMessage("Update", SendMessageOptions.RequireReceiver);
+                first.SendMessage("LateUpdate", SendMessageOptions.RequireReceiver);
+                Canvas.ForceUpdateCanvases();
+            }
+            Assert.That(first.MeshSubmissionCount, Is.EqualTo(firstMesh));
+            Assert.That(first.VertexDirtyCount, Is.EqualTo(firstVertexDirty));
+            Assert.That(first.MaterialDirtyCount, Is.EqualTo(firstMaterialDirty));
+            Assert.That(first.LayoutDirtyCount, Is.EqualTo(firstLayoutDirty));
+
+            int siblingMesh = sibling.MeshSubmissionCount;
+            int siblingVertexDirty = sibling.VertexDirtyCount;
+            int siblingMaterialDirty = sibling.MaterialDirtyCount;
+            int siblingLayoutDirty = sibling.LayoutDirtyCount;
+            first.rectTransform.sizeDelta = new Vector2(360f, 220f);
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+            Assert.That(sibling.MeshSubmissionCount, Is.EqualTo(siblingMesh));
+            Assert.That(sibling.VertexDirtyCount, Is.EqualTo(siblingVertexDirty));
+            Assert.That(sibling.MaterialDirtyCount, Is.EqualTo(siblingMaterialDirty));
+            Assert.That(sibling.LayoutDirtyCount, Is.EqualTo(siblingLayoutDirty));
+
+            first.gameObject.SetActive(false);
+            first.gameObject.SetActive(true);
+            first.Pause();
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+            firstMesh = first.MeshSubmissionCount;
+            firstVertexDirty = first.VertexDirtyCount;
+            firstMaterialDirty = first.MaterialDirtyCount;
+            firstLayoutDirty = first.LayoutDirtyCount;
+            for (var index = 0; index < 16; index++)
+            {
+                first.SendMessage("Update", SendMessageOptions.RequireReceiver);
+                first.SendMessage("LateUpdate", SendMessageOptions.RequireReceiver);
+                Canvas.ForceUpdateCanvases();
+            }
+            Assert.That(first.MeshSubmissionCount, Is.EqualTo(firstMesh));
+            Assert.That(first.VertexDirtyCount, Is.EqualTo(firstVertexDirty));
+            Assert.That(first.MaterialDirtyCount, Is.EqualTo(firstMaterialDirty));
+            Assert.That(first.LayoutDirtyCount, Is.EqualTo(firstLayoutDirty));
+            Debug.Log("UGUI_TASK7_STATIC paused=clean;resize_sibling_dirty=0;reactivated=clean");
         }
 
         [UnityTest]

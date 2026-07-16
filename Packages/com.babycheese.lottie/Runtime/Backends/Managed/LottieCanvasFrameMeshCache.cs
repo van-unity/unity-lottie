@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Unity.Mathematics;
+using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
@@ -24,7 +26,20 @@ namespace BabyCheese.Lottie
 
     internal sealed class LottieCanvasFrameMeshCache : IDisposable
     {
+#if ENABLE_PROFILER
+        private static readonly ProfilerMarker DecodeMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.UGUI.MeshDecodeUpdate");
+        private static readonly ProfilerMarker VertexUploadMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.UGUI.VertexUpload");
+        private static readonly ProfilerMarker IndexUploadMarker =
+            new ProfilerMarker(ProfilerCategory.Scripts, "Lottie.UGUI.IndexUpload");
+        private static int profiledDecodeCount;
+        private static long profiledVertexUploadBytes;
+        private static long profiledIndexUploadBytes;
+#endif
+
         internal const int MaximumVerticesPerChunk = ushort.MaxValue;
+        internal const int VertexStride = 36;
 
         internal static readonly VertexAttributeDescriptor[] VertexLayout =
         {
@@ -74,6 +89,10 @@ namespace BabyCheese.Lottie
 
         private Mesh[] BuildFrame(int frameIndex, string name)
         {
+#if ENABLE_PROFILER
+            using var marker = DecodeMarker.Auto();
+#endif
+            RecordDecode();
             LottieBakedIrHeader header = arena.Header;
             LottieBakedIrFrame frame = LottieBakedIr.ReadFrame(
                 arena.Bytes,
@@ -228,8 +247,16 @@ namespace BabyCheese.Lottie
                     MeshUpdateFlags.DontValidateIndices |
                     MeshUpdateFlags.DontNotifyMeshUsers |
                     MeshUpdateFlags.DontResetBoneBounds;
-                mesh.SetVertexBufferData(vertices, 0, 0, vertices.Count, 0, flags);
-                mesh.SetIndexBufferData(indices, 0, 0, indices.Count, flags);
+#if ENABLE_PROFILER
+                using (VertexUploadMarker.Auto())
+#endif
+                    mesh.SetVertexBufferData(vertices, 0, 0, vertices.Count, 0, flags);
+#if ENABLE_PROFILER
+                using (IndexUploadMarker.Auto())
+#endif
+                    mesh.SetIndexBufferData(indices, 0, 0, indices.Count, flags);
+                RecordVertexUpload((long)vertices.Count * VertexStride);
+                RecordIndexUpload((long)indices.Count * sizeof(ushort));
                 var bounds = new Bounds(
                     new Vector3(header.PositionCenter.x, header.PositionCenter.y, 0f),
                     new Vector3(header.PositionExtent.x * 2f, header.PositionExtent.y * 2f, 0f));
@@ -256,6 +283,30 @@ namespace BabyCheese.Lottie
 
         private static int Missing(Dictionary<int, ushort> remap, int sourceIndex) =>
             remap.ContainsKey(sourceIndex) ? 0 : 1;
+
+        [Conditional("ENABLE_PROFILER")]
+        private static void RecordDecode()
+        {
+#if ENABLE_PROFILER
+            profiledDecodeCount++;
+#endif
+        }
+
+        [Conditional("ENABLE_PROFILER")]
+        private static void RecordVertexUpload(long bytes)
+        {
+#if ENABLE_PROFILER
+            profiledVertexUploadBytes += bytes;
+#endif
+        }
+
+        [Conditional("ENABLE_PROFILER")]
+        private static void RecordIndexUpload(long bytes)
+        {
+#if ENABLE_PROFILER
+            profiledIndexUploadBytes += bytes;
+#endif
+        }
 
         private static void ValidateSourceIndex(
             int vertexIndex,

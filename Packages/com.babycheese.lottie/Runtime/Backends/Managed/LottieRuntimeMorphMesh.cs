@@ -5,6 +5,7 @@ using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
+using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
@@ -13,6 +14,24 @@ namespace BabyCheese.Lottie
 {
     internal sealed class LottieRuntimeMorphMesh : IDisposable
     {
+#if ENABLE_PROFILER
+        private static readonly ProfilerMarker TessellationMarker =
+            new ProfilerMarker(
+                ProfilerCategory.Scripts,
+                "Lottie.Managed.MorphTessellation");
+        private static readonly ProfilerMarker VertexUploadMarker =
+            new ProfilerMarker(
+                ProfilerCategory.Scripts,
+                "Lottie.Managed.MorphVertexUpload");
+        private static readonly ProfilerMarker IndexUploadMarker =
+            new ProfilerMarker(
+                ProfilerCategory.Scripts,
+                "Lottie.Managed.MorphIndexUpload");
+        private static int profiledTessellationCount;
+        private static int profiledVertexUploadCount;
+        private static int profiledIndexUploadCount;
+#endif
+
         private const int DynamicVertexStride = 36;
         private const byte FillPaint = 1;
         private const byte StrokePaint = 2;
@@ -260,6 +279,10 @@ namespace BabyCheese.Lottie
 
                 if (geometryDirty)
                 {
+#if ENABLE_PROFILER
+                    using var tessellationMarker = TessellationMarker.Auto();
+#endif
+                    RecordTessellation();
                     var tessellate = new TessellateJob
                     {
                         Bytes = bytes,
@@ -320,22 +343,34 @@ namespace BabyCheese.Lottie
 
                 if (vertexCount > 0)
                 {
-                    mesh.SetVertexBufferData(
-                        vertices,
-                        0,
-                        0,
-                        vertexCount,
-                        0,
-                        UploadFlags);
+#if ENABLE_PROFILER
+                    using (VertexUploadMarker.Auto())
+#endif
+                    {
+                        mesh.SetVertexBufferData(
+                            vertices,
+                            0,
+                            0,
+                            vertexCount,
+                            0,
+                            UploadFlags);
+                    }
+                    RecordVertexUpload();
                 }
                 if (geometryDirty && indexCount > 0)
                 {
-                    mesh.SetIndexBufferData(
-                        indices,
-                        0,
-                        0,
-                        indexCount,
-                        UploadFlags);
+#if ENABLE_PROFILER
+                    using (IndexUploadMarker.Auto())
+#endif
+                    {
+                        mesh.SetIndexBufferData(
+                            indices,
+                            0,
+                            0,
+                            indexCount,
+                            UploadFlags);
+                    }
+                    RecordIndexUpload();
                 }
                 if (geometryDirty)
                 {
@@ -368,6 +403,30 @@ namespace BabyCheese.Lottie
                 permanentlyInvalid = true;
                 return false;
             }
+        }
+
+        [System.Diagnostics.Conditional("ENABLE_PROFILER")]
+        private static void RecordTessellation()
+        {
+#if ENABLE_PROFILER
+            profiledTessellationCount++;
+#endif
+        }
+
+        [System.Diagnostics.Conditional("ENABLE_PROFILER")]
+        private static void RecordVertexUpload()
+        {
+#if ENABLE_PROFILER
+            profiledVertexUploadCount++;
+#endif
+        }
+
+        [System.Diagnostics.Conditional("ENABLE_PROFILER")]
+        private static void RecordIndexUpload()
+        {
+#if ENABLE_PROFILER
+            profiledIndexUploadCount++;
+#endif
         }
 
         internal bool UsesPropertyIndex(int propertyIndex)
