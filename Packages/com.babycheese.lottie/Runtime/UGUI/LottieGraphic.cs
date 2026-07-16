@@ -1,12 +1,24 @@
 using System;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace BabyCheese.Lottie.UGUI
 {
     [ExecuteAlways]
     [DisallowMultipleComponent]
-    public sealed class LottieGraphic : MaskableGraphic, ILottiePlaybackHost
+    public sealed class LottieGraphic : MaskableGraphic,
+        ILottiePlaybackHost,
+        IPointerMoveHandler,
+        IPointerDownHandler,
+        IPointerUpHandler,
+        IPointerEnterHandler,
+        IPointerExitHandler,
+        IPointerClickHandler,
+        IBeginDragHandler,
+        IDragHandler,
+        IEndDragHandler,
+        ICancelHandler
     {
         [SerializeField] private LottieAsset asset;
         [SerializeField] private LottieAnimatorController controller;
@@ -22,6 +34,18 @@ namespace BabyCheese.Lottie.UGUI
         [NonSerialized] private LottiePlaybackRuntime runtime;
         [NonSerialized] private LottieCanvasRenderSurface renderSurface;
         [NonSerialized] private Material warnedMaterialOverride;
+        [NonSerialized] private EventPointer[] eventPointers = Array.Empty<EventPointer>();
+
+        private struct EventPointer
+        {
+            internal int PointerId;
+            internal bool Active;
+            internal bool Pressed;
+            internal bool IsOverContent;
+            internal Vector2 LastCompositionPoint;
+            internal Vector2 LastScreenPosition;
+            internal int LastMoveFrame;
+        }
 
         private LottiePlaybackRuntime Runtime =>
             runtime ??= new LottiePlaybackRuntime(this);
@@ -326,6 +350,52 @@ namespace BabyCheese.Lottie.UGUI
         public bool ResetBinding(string bindingId) => Runtime.ResetBinding(bindingId);
         public void ResetBindings() => Runtime.ResetBindings();
 
+        public override bool Raycast(Vector2 screenPoint, Camera eventCamera)
+        {
+            return base.Raycast(screenPoint, eventCamera) &&
+                   TryMapScreenPoint(
+                       screenPoint,
+                       eventCamera,
+                       out _,
+                       out bool isOverContent) &&
+                   isOverContent;
+        }
+
+        public void OnPointerMove(PointerEventData eventData) =>
+            RouteEventPointer(eventData, LottiePointerPhase.Move, false);
+
+        public void OnPointerDown(PointerEventData eventData) =>
+            RouteEventPointer(eventData, LottiePointerPhase.Down, false);
+
+        public void OnPointerUp(PointerEventData eventData) =>
+            RouteEventPointer(eventData, LottiePointerPhase.Up, false);
+
+        public void OnPointerEnter(PointerEventData eventData) =>
+            RouteEventPointer(eventData, LottiePointerPhase.Move, false);
+
+        public void OnPointerExit(PointerEventData eventData) =>
+            RouteEventPointer(eventData, LottiePointerPhase.Move, true);
+
+        public void OnPointerClick(PointerEventData eventData)
+        {
+            // The playback owner emits exactly one Click while processing the matching trusted Up.
+        }
+
+        public void OnBeginDrag(PointerEventData eventData) { }
+
+        public void OnDrag(PointerEventData eventData) =>
+            RouteEventPointer(eventData, LottiePointerPhase.Move, false);
+
+        public void OnEndDrag(PointerEventData eventData) { }
+
+        public void OnCancel(BaseEventData eventData)
+        {
+            if (eventData is PointerEventData pointerEvent)
+                CancelEventPointer(pointerEvent.pointerId);
+            else
+                CancelEventPointers();
+        }
+
         public override void SetNativeSize()
         {
             if (asset == null || !asset.IsValid || asset.Width <= 0 || asset.Height <= 0)
@@ -340,6 +410,7 @@ namespace BabyCheese.Lottie.UGUI
         internal int NativeTextureUploadCount => Runtime.NativeTextureUploadCount;
         internal long NativeTextureUploadBytes => Runtime.NativeTextureUploadBytes;
         internal bool NativeEvaluationPending => Runtime.NativeEvaluationPending;
+        internal LottieAnimatorController DebugController => Runtime.DebugController;
 
         internal void WarnIncompatibleMaterial(Material candidate, string failure)
         {
@@ -366,6 +437,7 @@ namespace BabyCheese.Lottie.UGUI
 
         protected override void OnDisable()
         {
+            CancelEventPointers();
             runtime?.OnDisable();
             renderSurface?.Dispose();
             renderSurface = null;
@@ -374,6 +446,7 @@ namespace BabyCheese.Lottie.UGUI
 
         protected override void OnDestroy()
         {
+            CancelEventPointers();
             runtime?.OnDestroy();
             renderSurface?.Dispose();
             renderSurface = null;
@@ -417,6 +490,217 @@ namespace BabyCheese.Lottie.UGUI
         {
             vertexHelper.Clear();
         }
+
+        internal bool TryMapScreenPoint(
+            Vector2 screenPoint,
+            Camera eventCamera,
+            out Vector2 compositionPoint,
+            out bool isOverContent)
+        {
+            compositionPoint = default;
+            isOverContent = false;
+            LottieAsset presentedAsset = renderSurface?.PresentedAsset ?? asset;
+            if (presentedAsset == null || presentedAsset.Width <= 0 || presentedAsset.Height <= 0 ||
+                !IsFinite(screenPoint) ||
+                !RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                    rectTransform,
+                    screenPoint,
+                    eventCamera,
+                    out Vector2 localPoint))
+            {
+                return false;
+            }
+
+            Rect rect = rectTransform.rect;
+            float scaleX = rect.width / presentedAsset.Width;
+            float scaleY = rect.height / presentedAsset.Height;
+            if (preserveAspect)
+            {
+                float scale = Mathf.Min(scaleX, scaleY);
+                scaleX = scale;
+                scaleY = scale;
+            }
+            if (!IsFinite(scaleX) || !IsFinite(scaleY) ||
+                Mathf.Abs(scaleX) <= 0.000001f || Mathf.Abs(scaleY) <= 0.000001f)
+            {
+                return false;
+            }
+
+            Vector2 centered = localPoint - rect.center;
+            compositionPoint = new Vector2(
+                centered.x / scaleX + presentedAsset.Width * 0.5f,
+                presentedAsset.Height * 0.5f - centered.y / scaleY);
+            if (!IsFinite(compositionPoint))
+                return false;
+
+            isOverContent = compositionPoint.x >= 0f &&
+                            compositionPoint.x <= presentedAsset.Width &&
+                            compositionPoint.y >= 0f &&
+                            compositionPoint.y <= presentedAsset.Height;
+            return true;
+        }
+
+        private void RouteEventPointer(
+            PointerEventData eventData,
+            LottiePointerPhase phase,
+            bool forceOutside)
+        {
+            if (eventData == null || !isActiveAndEnabled || !IsCurrentEventSystem(eventData))
+                return;
+
+            int existingIndex = FindEventPointer(eventData.pointerId);
+            Camera eventCamera = eventData.pressEventCamera != null
+                ? eventData.pressEventCamera
+                : eventData.enterEventCamera;
+            if (!TryMapScreenPoint(
+                    eventData.position,
+                    eventCamera,
+                    out Vector2 compositionPoint,
+                    out bool isOverContent))
+            {
+                if (existingIndex >= 0)
+                    CancelEventPointerAt(existingIndex);
+                return;
+            }
+
+            isOverContent = !forceOutside && isOverContent && IsRaycastOnThisGraphic(eventData);
+            if (phase == LottiePointerPhase.Up &&
+                (existingIndex < 0 || !eventPointers[existingIndex].Pressed))
+            {
+                return;
+            }
+
+            int pointerIndex = existingIndex >= 0
+                ? existingIndex
+                : GetOrCreateEventPointer(eventData.pointerId);
+            EventPointer pointer = eventPointers[pointerIndex];
+            if (phase == LottiePointerPhase.Move &&
+                pointer.LastMoveFrame == Time.frameCount &&
+                pointer.LastScreenPosition == eventData.position &&
+                pointer.IsOverContent == isOverContent)
+            {
+                return;
+            }
+
+            pointer.LastCompositionPoint = compositionPoint;
+            pointer.LastScreenPosition = eventData.position;
+            pointer.IsOverContent = isOverContent;
+            if (phase == LottiePointerPhase.Move)
+                pointer.LastMoveFrame = Time.frameCount;
+            if (phase == LottiePointerPhase.Down)
+                pointer.Pressed = isOverContent;
+            eventPointers[pointerIndex] = pointer;
+
+            bool routed = Runtime.PostTrustedStateMachinePointer(
+                eventData.pointerId,
+                phase,
+                compositionPoint,
+                isOverContent);
+            if (!routed || this == null || !isActiveAndEnabled)
+            {
+                int activeIndex = FindEventPointer(eventData.pointerId);
+                if (activeIndex >= 0)
+                    ReleaseEventPointer(activeIndex);
+                return;
+            }
+
+            pointerIndex = FindEventPointer(eventData.pointerId);
+            if (pointerIndex < 0)
+                return;
+            pointer = eventPointers[pointerIndex];
+            if (phase == LottiePointerPhase.Up)
+                pointer.Pressed = false;
+            eventPointers[pointerIndex] = pointer;
+            if (!pointer.Pressed && !pointer.IsOverContent)
+                ReleaseEventPointer(pointerIndex);
+        }
+
+        private static bool IsCurrentEventSystem(PointerEventData eventData)
+        {
+            EventSystem current = EventSystem.current;
+            return current != null && current.currentInputModule != null &&
+                   eventData.currentInputModule == current.currentInputModule;
+        }
+
+        private bool IsRaycastOnThisGraphic(PointerEventData eventData)
+        {
+            GameObject hit = eventData.pointerCurrentRaycast.gameObject;
+            return hit == gameObject || (hit != null && hit.transform.IsChildOf(transform));
+        }
+
+        private int FindEventPointer(int pointerId)
+        {
+            for (var index = 0; index < eventPointers.Length; index++)
+            {
+                if (eventPointers[index].Active && eventPointers[index].PointerId == pointerId)
+                    return index;
+            }
+            return -1;
+        }
+
+        private int GetOrCreateEventPointer(int pointerId)
+        {
+            for (var index = 0; index < eventPointers.Length; index++)
+            {
+                if (eventPointers[index].Active)
+                    continue;
+                eventPointers[index] = new EventPointer
+                {
+                    PointerId = pointerId,
+                    Active = true,
+                    LastMoveFrame = int.MinValue
+                };
+                return index;
+            }
+
+            int newIndex = eventPointers.Length;
+            Array.Resize(ref eventPointers, Math.Max(4, newIndex * 2));
+            eventPointers[newIndex] = new EventPointer
+            {
+                PointerId = pointerId,
+                Active = true,
+                LastMoveFrame = int.MinValue
+            };
+            return newIndex;
+        }
+
+        private void CancelEventPointers()
+        {
+            for (var index = 0; index < eventPointers.Length; index++)
+            {
+                if (eventPointers[index].Active)
+                    CancelEventPointerAt(index);
+            }
+        }
+
+        private void CancelEventPointer(int pointerId)
+        {
+            int pointerIndex = FindEventPointer(pointerId);
+            if (pointerIndex >= 0)
+                CancelEventPointerAt(pointerIndex);
+        }
+
+        private void CancelEventPointerAt(int pointerIndex)
+        {
+            EventPointer pointer = eventPointers[pointerIndex];
+            ReleaseEventPointer(pointerIndex);
+            runtime?.PostTrustedStateMachinePointer(
+                pointer.PointerId,
+                LottiePointerPhase.Cancel,
+                pointer.LastCompositionPoint,
+                false);
+        }
+
+        private void ReleaseEventPointer(int pointerIndex)
+        {
+            eventPointers[pointerIndex] = default;
+        }
+
+        private static bool IsFinite(Vector2 value) =>
+            IsFinite(value.x) && IsFinite(value.y);
+
+        private static bool IsFinite(float value) =>
+            !float.IsNaN(value) && !float.IsInfinity(value);
 
         LottieAsset ILottiePlaybackHost.SerializedAsset
         {

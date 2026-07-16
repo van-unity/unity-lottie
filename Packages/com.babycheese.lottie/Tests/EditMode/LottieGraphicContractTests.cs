@@ -1,8 +1,13 @@
 #if UNITY_EDITOR
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
 using BabyCheese.Lottie.UGUI;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using Object = UnityEngine.Object;
 
@@ -33,6 +38,121 @@ namespace BabyCheese.Lottie.Tests
             finally
             {
                 Object.DestroyImmediate(gameObject);
+            }
+        }
+
+        [Test]
+        public void PublicRuntimeSurfaceMatchesRendererExceptWorldOnlyBehavior()
+        {
+            Type graphicType = typeof(LottieGraphic);
+            Assert.That(typeof(IPointerMoveHandler).IsAssignableFrom(graphicType), Is.True);
+            Assert.That(typeof(IPointerDownHandler).IsAssignableFrom(graphicType), Is.True);
+            Assert.That(typeof(IPointerUpHandler).IsAssignableFrom(graphicType), Is.True);
+            Assert.That(typeof(IPointerEnterHandler).IsAssignableFrom(graphicType), Is.True);
+            Assert.That(typeof(IPointerExitHandler).IsAssignableFrom(graphicType), Is.True);
+            Assert.That(typeof(IPointerClickHandler).IsAssignableFrom(graphicType), Is.True);
+            Assert.That(typeof(IDragHandler).IsAssignableFrom(graphicType), Is.True);
+            Assert.That(typeof(ICancelHandler).IsAssignableFrom(graphicType), Is.True);
+
+            var worldOnlyProperties = new HashSet<string>
+            {
+                nameof(LottieRenderer.Billboard),
+                nameof(LottieRenderer.MaterialOverride),
+                nameof(LottieRenderer.LightingMode),
+                nameof(LottieRenderer.SortingLayerName),
+                nameof(LottieRenderer.SortingOrder)
+            };
+            const BindingFlags declared = BindingFlags.Public | BindingFlags.Instance |
+                                          BindingFlags.Static | BindingFlags.DeclaredOnly;
+            foreach (PropertyInfo property in typeof(LottieRenderer).GetProperties(declared))
+            {
+                if (worldOnlyProperties.Contains(property.Name))
+                    continue;
+                PropertyInfo candidate = graphicType.GetProperty(
+                    property.Name,
+                    BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static);
+                Assert.That(candidate, Is.Not.Null, $"Missing property {property.Name}");
+                Assert.That(candidate.PropertyType, Is.EqualTo(property.PropertyType));
+                Assert.That(candidate.CanRead, Is.EqualTo(property.CanRead));
+                Assert.That(candidate.CanWrite, Is.EqualTo(property.CanWrite));
+            }
+
+            foreach (EventInfo sourceEvent in typeof(LottieRenderer).GetEvents(declared))
+            {
+                EventInfo candidate = graphicType.GetEvent(sourceEvent.Name, declared);
+                Assert.That(candidate, Is.Not.Null, $"Missing event {sourceEvent.Name}");
+                Assert.That(candidate.EventHandlerType, Is.EqualTo(sourceEvent.EventHandlerType));
+            }
+
+            MethodInfo[] graphicMethods = graphicType.GetMethods(declared);
+            foreach (MethodInfo method in typeof(LottieRenderer).GetMethods(declared))
+            {
+                if (method.IsSpecialName || method.Name == nameof(LottieRenderer.TryProjectPointerRay))
+                    continue;
+                Type[] parameterTypes = method.GetParameters()
+                    .Select(parameter => parameter.ParameterType)
+                    .ToArray();
+                MethodInfo candidate = graphicMethods.FirstOrDefault(value =>
+                    value.Name == method.Name &&
+                    value.ReturnType == method.ReturnType &&
+                    value.IsStatic == method.IsStatic &&
+                    value.GetParameters().Select(parameter => parameter.ParameterType)
+                        .SequenceEqual(parameterTypes));
+                Assert.That(candidate, Is.Not.Null, $"Missing method {method}");
+            }
+        }
+
+        [Test]
+        public void CustomInspectorSerializesUndoAndOwnsNoPreviewResources()
+        {
+            Undo.ClearAll();
+            var canvasObject = new GameObject("Inspector Canvas", typeof(Canvas));
+            var gameObject = new GameObject(
+                "Graphic Inspector",
+                typeof(RectTransform),
+                typeof(CanvasRenderer));
+            UnityEditor.Editor inspector = null;
+            try
+            {
+                gameObject.transform.SetParent(canvasObject.transform, false);
+                var graphic = gameObject.AddComponent<LottieGraphic>();
+                int chunksBefore = Resources.FindObjectsOfTypeAll<LottieCanvasChunkGraphic>().Length;
+                inspector = UnityEditor.Editor.CreateEditor(
+                    graphic,
+                    typeof(BabyCheese.Lottie.Editor.LottieGraphicEditor));
+                Assert.That(
+                    inspector,
+                    Is.TypeOf<BabyCheese.Lottie.Editor.LottieGraphicEditor>());
+
+                var serialized = new SerializedObject(graphic);
+                Assert.That(serialized.FindProperty("asset"), Is.Not.Null);
+                Assert.That(serialized.FindProperty("controller"), Is.Not.Null);
+                Assert.That(serialized.FindProperty("preserveAspect"), Is.Not.Null);
+                Assert.That(serialized.FindProperty("backgroundColor"), Is.Not.Null);
+                Assert.That(serialized.FindProperty("embeddedStateMachineId"), Is.Not.Null);
+                Assert.That(serialized.FindProperty("openUrlPolicy"), Is.Not.Null);
+                Assert.That(serialized.FindProperty("m_Color"), Is.Not.Null);
+                Assert.That(serialized.FindProperty("m_RaycastTarget"), Is.Not.Null);
+
+                serialized.FindProperty("preserveAspect").boolValue = false;
+                Assert.That(serialized.ApplyModifiedProperties(), Is.True);
+                Assert.That(graphic.PreserveAspect, Is.False);
+                Undo.PerformUndo();
+                serialized.Update();
+                Assert.That(graphic.PreserveAspect, Is.True);
+
+                Object.DestroyImmediate(inspector);
+                inspector = null;
+                Assert.That(
+                    Resources.FindObjectsOfTypeAll<LottieCanvasChunkGraphic>().Length,
+                    Is.EqualTo(chunksBefore));
+            }
+            finally
+            {
+                if (inspector != null)
+                    Object.DestroyImmediate(inspector);
+                Object.DestroyImmediate(canvasObject);
+                Undo.ClearAll();
             }
         }
 

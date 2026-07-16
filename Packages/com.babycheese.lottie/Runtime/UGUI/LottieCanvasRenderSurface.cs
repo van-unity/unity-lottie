@@ -80,6 +80,8 @@ namespace BabyCheese.Lottie.UGUI
             }
         }
 
+        internal LottieAsset PresentedAsset => asset;
+
         public bool Prepare(LottieAsset candidate)
         {
             ClearOutput();
