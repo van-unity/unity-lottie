@@ -148,7 +148,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 79899022b5da42e1b2e094235e4bef9d, type: 3}
   m_Name:
   m_EditorClassIdentifier: Assembly-CSharp::BabyCheese.Lottie.Samples.UGUIPlaybackSample
-  animation: {fileID: 88256358064348315, guid: 28d3b409a1c4412fb3a5c89c3a1b89ef, type: 3}
+  lottieAsset: {fileID: 88256358064348315, guid: 28d3b409a1c4412fb3a5c89c3a1b89ef, type: 3}
 --- !u!4 &233786394
 Transform:
   m_ObjectHideFlags: 0

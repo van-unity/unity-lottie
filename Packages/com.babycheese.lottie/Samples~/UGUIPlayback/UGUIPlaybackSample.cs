@@ -12,7 +12,7 @@ namespace BabyCheese.Lottie.Samples
     /// <summary>Builds the UGUI sample hierarchy from one imported animation asset.</summary>
     public sealed class UGUIPlaybackSample : MonoBehaviour
     {
-        [SerializeField] private LottieAsset animation;
+        [SerializeField] private LottieAsset lottieAsset;
 
         private LottieGraphic[] graphics;
 
@@ -82,13 +82,16 @@ namespace BabyCheese.Lottie.Samples
             Transform parent,
             LottieBackendPreference preference)
         {
-            var gameObject = new GameObject(name, typeof(RectTransform));
+            var gameObject = new GameObject(
+                name,
+                typeof(RectTransform),
+                typeof(CanvasRenderer));
             gameObject.transform.SetParent(parent, false);
             RectTransform rect = gameObject.GetComponent<RectTransform>();
             rect.sizeDelta = new Vector2(360f, 180f);
             var graphic = gameObject.AddComponent<LottieGraphic>();
             graphic.PlayOnEnable = true;
-            graphic.Asset = animation;
+            graphic.Asset = lottieAsset;
             graphic.BackendPreference = preference;
             return graphic;
         }

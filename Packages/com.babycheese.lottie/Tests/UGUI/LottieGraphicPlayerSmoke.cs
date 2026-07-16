@@ -56,6 +56,7 @@ namespace BabyCheese.Lottie.Tests
             lottieGraphic.ClearTheme();
             lottieGraphic.ResetBindings();
             lottieGraphic.Stop();
+            Debug.Log("LottieGraphicPlayerSmoke.ExercisePublicApi completed.");
         }
     }
 }
