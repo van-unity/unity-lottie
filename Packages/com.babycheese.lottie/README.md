@@ -1,9 +1,9 @@
 # Baby Cheese Lottie
 
 Baby Cheese Lottie is a Unity 6 package for importing Lottie animations and
-playing them on world-space `MeshRenderer` objects in URP. It combines a
-managed mesh fast lane with a native ThorVG parity lane and records the route,
-features, and fallback limits on every imported `LottieAsset`.
+playing them on world-space `MeshRenderer` objects and UGUI Canvas graphics in
+URP. It combines a managed mesh fast lane with a native ThorVG parity lane and
+records the route, features, and fallback limits on every imported `LottieAsset`.
 
 The package is pre-1.0. It implements the workflow described below, but it does
 not claim pixel identity with After Effects or universal coverage of every
@@ -12,12 +12,13 @@ vendor extension. Inspect `LottieAsset.FeatureReport` and
 
 ## Requirements
 
-- Unity 6000.0 or newer; development uses Unity `6000.3.10f1`.
+- Unity 6000.3 or newer; development and verification use Unity `6000.3.10f1`.
 - Universal Render Pipeline 17.x.
-- A world-space `MeshRenderer`. UGUI, UI Toolkit, the Built-in Render Pipeline,
-  and HDRP are outside this package's scope.
+- World-space playback requires a `MeshRenderer`; UGUI playback requires Unity
+  UGUI 2.0.0 and a Canvas. UI Toolkit, the Built-in Render Pipeline, and HDRP
+  are outside this package's scope.
 - The dependencies declared by `package.json`: Burst 1.8.28, Collections
-  2.6.2, Mathematics 1.3.3, Newtonsoft JSON 3.2.1, and URP 17.3.0.
+  2.6.2, Mathematics 1.3.3, Newtonsoft JSON 3.2.1, URP 17.3.0, and UGUI 2.0.0.
 - Optional: Unity Input System 1.0 or newer for automatic mouse, pen, and touch
   routing through `LottieInputSystemPointerAdapter`. The host-routed pointer API
   has no Input System dependency.
@@ -79,6 +80,65 @@ correct final clock position.
 lighting, theme, typed binding, and dynamic-text controls. Runtime bindings are
 transactional: an unsupported update returns `false` and restores the prior
 render state.
+
+## UGUI playback
+
+Add `BabyCheese.Lottie.UGUI.LottieGraphic` to a Canvas child and assign a
+`LottieAsset`. It is a `MaskableGraphic`, so Canvas hierarchy and sibling order
+control presentation. The Graphic's inherited `color` and parent `CanvasGroup`
+alpha tint the result; standard `Mask` and soft `RectMask2D` work in Screen
+Space Overlay, Screen Space Camera, and World Space Canvas modes.
+
+```csharp
+using BabyCheese.Lottie;
+using BabyCheese.Lottie.UGUI;
+using UnityEngine;
+
+public sealed class LottieGraphicExample : MonoBehaviour
+{
+    [SerializeField] private LottieGraphic animationGraphic;
+
+    private void OnEnable()
+    {
+        animationGraphic.BackendPreference = LottieBackendPreference.Auto;
+        animationGraphic.PreserveAspect = true;
+        animationGraphic.MarkerReached += OnMarker;
+        animationGraphic.Play();
+    }
+
+    private void OnDisable() => animationGraphic.MarkerReached -= OnMarker;
+
+    private static void OnMarker(LottieMarker marker) => Debug.Log(marker.Name);
+}
+```
+
+`RectTransform` controls the render box. Preserve-aspect fitting is enabled by
+default; disable `PreserveAspect` for independent X/Y stretch, or call
+`SetNativeSize()` to set the rect to the asset's pixel dimensions in UI units.
+`LottieGraphic` keeps the same playback, state-machine, binding, theme, and
+backend/fallback semantics as `LottieRenderer`, while intentionally omitting
+world-only sorting, billboard, lighting, material, and ray-projection APIs.
+Native startup failure warns once and falls back to the mesh-able managed subset;
+if neither route can prepare, the Graphic clears its presentation and reports an
+actionable error. EventSystem pointer input is routed through the Graphic's
+trusted interaction path; host-posted pointer events remain untrusted for URL
+authorization. Culling does not pause playback or state-machine execution.
+
+Import **UGUI Playback** from Package Manager for a Canvas, CanvasScaler,
+EventSystem, masking, alpha, resize, managed/native-preferred, and multi-instance
+example.
+
+### UGUI performance
+
+Keep graphics sharing the same asset/theme contiguous in the Canvas hierarchy:
+managed baked frames reuse one lazy arena mesh/material set and batch when GPU
+state matches. Independent timing, bindings, or morphs require per-instance
+state and can introduce legitimate submissions. Native playback owns one
+persistent texture per Graphic; choose the imported Native Render Scale for the
+required UI size and avoid unnecessarily large textures or many independent
+native animations. Task 7 measured zero warmed managed allocation for 25 shared
+UGUI instances and zero warmed mask-material growth; see `RUN_REPORT.md` for the
+tested workload rather than treating those measurements as a universal budget.
 
 ## Lottie Animator controllers
 
@@ -672,7 +732,7 @@ The `World-Space Playback` sample can be imported through Package Manager.
   are rejected rather than risking a different layer's paint.
 - `LottieInputSystemPointerAdapter` is compiled only when Unity's Input System
   package is present and requires an application-sized 3D Collider. It does not
-  add UGUI/EventSystem support, arbitrate overlapping/occluded automatic-input
+  arbitrate overlapping/occluded world-space automatic-input
   Colliders, or resize the Collider when the asset changes.
 - iOS and WebGL use `__Internal`; a missing/stripped archive or entry point is a
   player link failure and cannot be recovered by managed runtime fallback.

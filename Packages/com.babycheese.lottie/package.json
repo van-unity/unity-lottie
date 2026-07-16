@@ -1,8 +1,8 @@
 {
   "name": "com.babycheese.lottie",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "displayName": "Baby Cheese Lottie",
-  "description": "World-space Lottie import and playback for Unity 6 URP.",
+  "description": "World-space and UGUI Lottie import and playback for Unity 6 URP.",
   "unity": "6000.3",
   "author": {
     "name": "Baby Cheese"
@@ -21,6 +21,8 @@
     "animator",
     "state-machine",
     "world-space",
+    "ugui",
+    "canvas",
     "urp"
   ],
   "license": "MIT",
@@ -29,6 +31,11 @@
       "displayName": "World-Space Playback",
       "description": "A world-space LottieRenderer setup.",
       "path": "Samples~/WorldSpacePlayback"
+    },
+    {
+      "displayName": "UGUI Playback",
+      "description": "Canvas LottieGraphic playback, masking, scaling, and controls.",
+      "path": "Samples~/UGUIPlayback"
     }
   ]
 }

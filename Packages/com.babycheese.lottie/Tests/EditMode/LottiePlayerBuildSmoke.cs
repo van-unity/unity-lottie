@@ -22,6 +22,9 @@ namespace BabyCheese.Lottie.Tests
         private const string InputAdapterTypeName =
             "BabyCheese.Lottie.LottieInputSystemPointerAdapter, " +
             "BabyCheese.Lottie.InputSystem";
+        private const string UguiSmokeTypeName =
+            "BabyCheese.Lottie.Tests.LottieGraphicPlayerSmoke, " +
+            "BabyCheese.Lottie.Tests.UGUI";
 
         public static void BuildAndroidArm64Il2CppHigh()
         {
@@ -190,6 +193,30 @@ namespace BabyCheese.Lottie.Tests
                     "The optional Input System pointer adapter was not compiled for the build smoke.");
             }
             gameObject.AddComponent(inputAdapterType);
+
+            var canvasObject = new GameObject(
+                "Lottie Task 8 Canvas",
+                typeof(Canvas),
+                typeof(UnityEngine.UI.CanvasScaler));
+            var graphicObject = new GameObject(
+                "Lottie Task 8 Graphic",
+                typeof(RectTransform));
+            graphicObject.transform.SetParent(canvasObject.transform, false);
+            var graphic = graphicObject.AddComponent<BabyCheese.Lottie.UGUI.LottieGraphic>();
+            graphic.PlayOnEnable = false;
+            graphic.Asset = motion;
+            graphic.SelectInitialEmbeddedStateMachine();
+
+            Type uguiSmokeType = Type.GetType(UguiSmokeTypeName, false);
+            if (uguiSmokeType == null || !typeof(MonoBehaviour).IsAssignableFrom(uguiSmokeType))
+            {
+                throw new InvalidOperationException(
+                    "The UGUI player API smoke component was not compiled into the UGUI test assembly.");
+            }
+            Component uguiSmoke = graphicObject.AddComponent(uguiSmokeType);
+            var serializedUguiSmoke = new SerializedObject(uguiSmoke);
+            serializedUguiSmoke.FindProperty("lottieGraphic").objectReferenceValue = graphic;
+            serializedUguiSmoke.ApplyModifiedPropertiesWithoutUndo();
             if (!EditorSceneManager.SaveScene(scene, TemporaryScenePath))
                 throw new InvalidOperationException("The temporary player smoke scene could not be saved.");
         }

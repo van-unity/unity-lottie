@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.4.0] - 2026-07-16
+
+### Added
+
+- Added `BabyCheese.Lottie.UGUI.LottieGraphic` Canvas playback with managed and
+  native paths, `Mask`/`RectMask2D`, Graphic/CanvasGroup alpha, preserve-aspect
+  scaling, EventSystem routing, and the existing playback/state-machine API.
+- Added the importable **UGUI Playback** sample and rooted the real
+  `LottieGraphic` public API in Android ARM64 and WebGL IL2CPP High-stripping
+  player smokes.
+
+### Changed
+
+- Declared direct UGUI 2.0.0 package support and raised the documented minimum
+  Unity version to 6000.3 (verified with 6000.3.10f1).
+- Added AOT linker preservation for the public UGUI component and documented its
+  Canvas, fallback, masking, EventSystem, and scaling behavior.
+
+This pre-1.0 release records build and test evidence but does not claim
+production readiness; independent Task 9 QA remains required.
+
 All notable changes to Baby Cheese Lottie are documented here. The package is
 pre-1.0; entries describe delivered behavior and do not imply universal Lottie
 or After Effects parity.

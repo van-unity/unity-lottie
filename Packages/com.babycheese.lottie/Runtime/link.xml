@@ -29,4 +29,7 @@
     <type fullname="BabyCheese.Lottie.LottieTextSelectorPlan" preserve="fields" />
     <type fullname="BabyCheese.Lottie.LottieTextAnimatorPlan" preserve="fields" />
   </assembly>
+  <assembly fullname="BabyCheese.Lottie.UGUI">
+    <type fullname="BabyCheese.Lottie.UGUI.LottieGraphic" preserve="all" />
+  </assembly>
 </linker>
