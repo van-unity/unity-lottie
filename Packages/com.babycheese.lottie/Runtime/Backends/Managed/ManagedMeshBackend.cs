@@ -407,36 +407,42 @@ namespace BabyCheese.Lottie
 
         public void Dispose()
         {
-            surface?.ClearOutput();
-            if (propertyOverrideFlags.IsCreated)
-                propertyOverrideFlags.Dispose();
-            propertyOverrideFlags = default;
-            if (propertyOverrides.IsCreated)
-                propertyOverrides.Dispose();
-            propertyOverrides = default;
-            if (evaluatedProperties.IsCreated)
-                evaluatedProperties.Dispose();
-            evaluatedProperties = default;
-            if (hitTestProperties.IsCreated)
-                hitTestProperties.Dispose();
-            hitTestProperties = default;
-            runtimeMorphMesh?.Dispose();
-            runtimeMorphMesh = null;
-            if (asset != null && geometryArena != null)
-                asset.ReleaseGeometryArena(geometryArena);
+            try
+            {
+                surface?.ClearOutput();
+            }
+            finally
+            {
+                if (propertyOverrideFlags.IsCreated)
+                    propertyOverrideFlags.Dispose();
+                propertyOverrideFlags = default;
+                if (propertyOverrides.IsCreated)
+                    propertyOverrides.Dispose();
+                propertyOverrides = default;
+                if (evaluatedProperties.IsCreated)
+                    evaluatedProperties.Dispose();
+                evaluatedProperties = default;
+                if (hitTestProperties.IsCreated)
+                    hitTestProperties.Dispose();
+                hitTestProperties = default;
+                runtimeMorphMesh?.Dispose();
+                runtimeMorphMesh = null;
+                if (asset != null && geometryArena != null)
+                    asset.ReleaseGeometryArena(geometryArena);
 
-            layerPlans = Array.Empty<LayerRenderPlan>();
-            baseWorldTransforms = Array.Empty<float3x3>();
-            layerGeometryOwnership = Array.Empty<byte>();
-            hasRenderDrivenLayers = false;
-            runtimeMorphFailureLogged = false;
-            displayingRuntimeMorph = false;
-            presentedRuntimeMorphRevision = 0;
-            sharedFrameMesh = null;
-            geometryArena = null;
-            surface = null;
-            asset = null;
-            displayedFrame = -1;
+                layerPlans = Array.Empty<LayerRenderPlan>();
+                baseWorldTransforms = Array.Empty<float3x3>();
+                layerGeometryOwnership = Array.Empty<byte>();
+                hasRenderDrivenLayers = false;
+                runtimeMorphFailureLogged = false;
+                displayingRuntimeMorph = false;
+                presentedRuntimeMorphRevision = 0;
+                sharedFrameMesh = null;
+                geometryArena = null;
+                surface = null;
+                asset = null;
+                displayedFrame = -1;
+            }
         }
 
         private void InitializeLayerGeometryOwnership()

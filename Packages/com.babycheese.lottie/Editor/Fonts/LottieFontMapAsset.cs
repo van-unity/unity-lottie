@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using UnityEditor;
 using UnityEngine;
 
@@ -21,6 +23,37 @@ namespace BabyCheese.Lottie.Editor
         [SerializeField] private LottieDynamicTextBinding[] dynamicTextLayers =
             Array.Empty<LottieDynamicTextBinding>();
         [SerializeField] private bool markAllTextDynamic;
+
+        internal string GetSystemFontDependencyFingerprint()
+        {
+            LottieFontMapping[] available = mappings ?? Array.Empty<LottieFontMapping>();
+            var fingerprint = new StringBuilder();
+            using (SHA256 sha256 = SHA256.Create())
+            {
+                for (var index = 0; index < available.Length; index++)
+                {
+                    LottieFontMapping mapping = available[index];
+                    if (mapping == null || !mapping.UsesSystemFont)
+                        continue;
+
+                    string configuredPath = mapping.SystemFontPath;
+                    fingerprint.Append(index).Append(':').Append(configuredPath).Append(':');
+                    try
+                    {
+                        string fullPath = Path.GetFullPath(configuredPath);
+                        fingerprint.Append(fullPath).Append(':');
+                        fingerprint.Append(Convert.ToBase64String(
+                            sha256.ComputeHash(File.ReadAllBytes(fullPath))));
+                    }
+                    catch (Exception exception)
+                    {
+                        fingerprint.Append("unavailable:").Append(exception.GetType().FullName);
+                    }
+                    fingerprint.Append('\n');
+                }
+            }
+            return fingerprint.ToString();
+        }
 
         internal bool TryResolve(
             string fontName,
@@ -150,6 +183,7 @@ namespace BabyCheese.Lottie.Editor
 
         internal int FaceIndex => faceIndex;
         internal bool UsesSystemFont => fontAsset == null && allowSystemFont;
+        internal string SystemFontPath => systemFontPath ?? string.Empty;
         internal UnityEngine.Object FontAsset => fontAsset;
 
         public LottieFontMapping()

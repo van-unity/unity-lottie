@@ -3603,7 +3603,7 @@ namespace BabyCheese.Lottie
                     return false;
                 }
                 native.Evaluate(timeSeconds);
-                return true;
+                return !native.EvaluationFailed;
             }
 
             if (backend is ManagedMeshBackend managed)

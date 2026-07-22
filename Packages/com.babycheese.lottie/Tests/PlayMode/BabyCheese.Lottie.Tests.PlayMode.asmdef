@@ -3,7 +3,7 @@
   "rootNamespace": "BabyCheese.Lottie.Tests",
   "references": [
     "BabyCheese.Lottie.Runtime",
-    "Unity.ugui"
+    "UnityEngine.UI"
   ],
   "optionalUnityReferences": [
     "TestAssemblies"

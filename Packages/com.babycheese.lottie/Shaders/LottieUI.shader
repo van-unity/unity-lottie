@@ -72,8 +72,7 @@ Shader "BabyCheese/Lottie/UI"
                 float2 uv : TEXCOORD0;
                 float frame : TEXCOORD1;
                 float layerOwner : TEXCOORD2;
-                float2 gradientCoordinate : TEXCOORD3;
-                float gradientSelector : TEXCOORD4;
+                float3 gradient : TEXCOORD3;
             };
 
             struct Varyings
@@ -92,8 +91,8 @@ Shader "BabyCheese/Lottie/UI"
                 output.positionCS = UnityObjectToClipPos(input.positionOS);
                 output.color = input.color;
                 output.uv = input.uv;
-                output.gradientCoordinate = input.gradientCoordinate;
-                output.gradientSelector = input.gradientSelector;
+                output.gradientCoordinate = input.gradient.xy;
+                output.gradientSelector = input.gradient.z;
 
                 float2 pixelSize = output.positionCS.w;
                 pixelSize /= abs(mul((float2x2)UNITY_MATRIX_P, _ScreenParams.xy));

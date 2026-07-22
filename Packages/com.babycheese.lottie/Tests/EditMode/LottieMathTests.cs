@@ -1,6 +1,4 @@
-using System;
 using NUnit.Framework;
-using Unity.Collections;
 using Unity.Mathematics;
 
 namespace BabyCheese.Lottie.Tests
@@ -36,18 +34,6 @@ namespace BabyCheese.Lottie.Tests
 
             Assert.That(flatHandleValue, Is.EqualTo(0.5f).Within(2e-5f));
             Assert.That(overshootValue, Is.EqualTo(1.25f).Within(2e-5f));
-        }
-
-        [Test]
-        public void Interpolate_UsesEasingAndHonorsHoldUntilTheNextKeyframe()
-        {
-            float eased = LottieMath.Interpolate(10f, 30f, 0.5f, false, 0.42f, 0f, 1f, 1f);
-            float held = LottieMath.Interpolate(10f, 30f, 0.999f, true, 0f, 0f, 1f, 1f);
-            float next = LottieMath.Interpolate(10f, 30f, 1f, true, 0f, 0f, 1f, 1f);
-
-            Assert.That(eased, Is.GreaterThan(10f).And.LessThan(20f));
-            Assert.That(held, Is.EqualTo(10f));
-            Assert.That(next, Is.EqualTo(30f));
         }
 
         [Test]
@@ -104,105 +90,24 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
-        public void FlattenCubic_LeavesStraightCurvesAsOneSegmentAndAvoidsDuplicateJoints()
-        {
-            var points = new NativeList<float2>(8, Allocator.Temp);
-            try
-            {
-                LottieMath.FlattenCubic(
-                    new float2(0f, 0f),
-                    new float2(0.25f, 0f),
-                    new float2(0.75f, 0f),
-                    new float2(1f, 0f),
-                    0.001f,
-                    ref points);
-                LottieMath.FlattenCubic(
-                    new float2(1f, 0f),
-                    new float2(1.25f, 0f),
-                    new float2(1.75f, 0f),
-                    new float2(2f, 0f),
-                    0.001f,
-                    ref points);
-
-                Assert.That(points.Length, Is.EqualTo(3));
-                AssertFloat2(points[0], new float2(0f, 0f));
-                AssertFloat2(points[1], new float2(1f, 0f));
-                AssertFloat2(points[2], new float2(2f, 0f));
-            }
-            finally
-            {
-                points.Dispose();
-            }
-        }
-
-        [Test]
-        public void FlattenCubic_StaysWithinRequestedGeometricError()
-        {
-            float2 p0 = new float2(0f, 0f);
-            float2 p1 = new float2(0f, 1f);
-            float2 p2 = new float2(1f, 1f);
-            float2 p3 = new float2(1f, 0f);
-            const float tolerance = 0.01f;
-            var points = new NativeList<float2>(256, Allocator.Temp);
-            try
-            {
-                LottieMath.FlattenCubic(p0, p1, p2, p3, tolerance, ref points);
-
-                Assert.That(points.Length, Is.GreaterThan(2));
-                float maximumError = 0f;
-                for (int sample = 0; sample <= 512; sample++)
-                {
-                    float2 curvePoint = LottieMath.SpatialBezier(p0, p1, p2, p3, sample / 512f);
-                    float nearestSquared = float.MaxValue;
-                    for (int segment = 1; segment < points.Length; segment++)
-                    {
-                        float distanceSquared = DistanceToSegmentSquared(
-                            curvePoint,
-                            points[segment - 1],
-                            points[segment]);
-                        nearestSquared = math.min(nearestSquared, distanceSquared);
-                    }
-
-                    maximumError = math.max(maximumError, math.sqrt(nearestSquared));
-                }
-
-                Assert.That(maximumError, Is.LessThanOrEqualTo(tolerance));
-            }
-            finally
-            {
-                points.Dispose();
-            }
-        }
-
-        [Test]
         public void MathCore_DoesNotAllocateManagedMemoryAfterWarmup()
         {
-            var points = new NativeList<float2>(256, Allocator.Temp);
-            try
-            {
-                ExerciseMath(ref points, 1);
-                points.Clear();
-                long before = GC.GetAllocatedBytesForCurrentThread();
+            ExerciseMath(1);
+            long before = System.GC.GetAllocatedBytesForCurrentThread();
 
-                float result = ExerciseMath(ref points, 128);
+            float result = ExerciseMath(128);
 
-                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-                Assert.That(allocated, Is.Zero);
-                Assert.That(float.IsNaN(result), Is.False);
-            }
-            finally
-            {
-                points.Dispose();
-            }
+            long allocated = System.GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.That(allocated, Is.Zero);
+            Assert.That(float.IsNaN(result), Is.False);
         }
 
-        private static float ExerciseMath(ref NativeList<float2> points, int iterations)
+        private static float ExerciseMath(int iterations)
         {
             float result = 0f;
             for (int i = 0; i < iterations; i++)
             {
                 result += LottieMath.CubicBezierEasing(0.37f, 0.42f, 0f, 0.58f, 1f);
-                result += LottieMath.Interpolate(1f, 3f, 0.37f, false, 0.42f, 0f, 0.58f, 1f);
                 result += LottieMath.SpatialBezier(
                     float2.zero,
                     new float2(0f, 1f),
@@ -216,16 +121,6 @@ namespace BabyCheese.Lottie.Tests
                     new float2(100f, 100f),
                     5f,
                     20f).c0.x;
-
-                points.Clear();
-                LottieMath.FlattenCubic(
-                    float2.zero,
-                    new float2(0f, 1f),
-                    new float2(1f, 1f),
-                    new float2(1f, 0f),
-                    0.02f,
-                    ref points);
-                result += points.Length;
             }
 
             return result;
@@ -241,17 +136,6 @@ namespace BabyCheese.Lottie.Tests
         {
             Assert.That(actual.x, Is.EqualTo(expected.x).Within(tolerance));
             Assert.That(actual.y, Is.EqualTo(expected.y).Within(tolerance));
-        }
-
-        private static float DistanceToSegmentSquared(float2 point, float2 start, float2 end)
-        {
-            float2 line = end - start;
-            float lengthSquared = math.lengthsq(line);
-            if (lengthSquared <= 1e-12f)
-                return math.lengthsq(point - start);
-
-            float projection = math.saturate(math.dot(point - start, line) / lengthSquared);
-            return math.lengthsq(point - (start + line * projection));
         }
     }
 }

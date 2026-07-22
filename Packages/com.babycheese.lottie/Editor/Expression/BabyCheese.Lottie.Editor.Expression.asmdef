@@ -1,9 +1,7 @@
 {
   "name": "BabyCheese.Lottie.Editor.Expression",
   "rootNamespace": "BabyCheese.Lottie.Editor",
-  "references": [
-    "Unity.Newtonsoft.Json"
-  ],
+  "references": [],
   "includePlatforms": [
     "Editor"
   ],

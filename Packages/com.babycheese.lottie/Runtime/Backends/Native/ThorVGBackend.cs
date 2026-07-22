@@ -50,6 +50,7 @@ namespace BabyCheese.Lottie
         private bool engineInitialized;
         private bool deferEvaluation;
         private bool evaluationPending;
+        private bool evaluationFailed;
         private bool hasRenderedFrame;
         private int renderWidth;
         private int renderHeight;
@@ -79,6 +80,7 @@ namespace BabyCheese.Lottie
         internal int TextureUploadCount { get; private set; }
         internal long TextureUploadBytes { get; private set; }
         internal bool EvaluationPending => evaluationPending;
+        internal bool EvaluationFailed => evaluationFailed;
 
         internal bool TryHitTestLayer(
             string exactLayerName,
@@ -532,52 +534,68 @@ namespace BabyCheese.Lottie
 
         public void Evaluate(float timeSeconds)
         {
-            if (animation == IntPtr.Zero || canvas == IntPtr.Zero || texture == null)
+            if (animation == IntPtr.Zero || canvas == IntPtr.Zero || texture == null ||
+                evaluationFailed)
+            {
                 return;
+            }
 
             CompletePendingEvaluation();
+            if (evaluationFailed)
+                return;
 
             var normalized = durationSeconds > 0f ? Mathf.Clamp01(timeSeconds / durationSeconds) : 0f;
             var frame = Mathf.Min(normalized * totalFrames, Mathf.Max(0f, totalFrames - 0.001f));
             if (Mathf.Abs(frame - displayedFrame) < 0.001f)
                 return;
 
-            bool targetChanged;
-            NativeArray<uint> targetPixels;
-            using (TargetMarker.Auto())
-                targetChanged = BindTextureTarget(out targetPixels);
-            byte clear = hasRenderedFrame && !targetChanged ? (byte)0 : (byte)1;
-
-            if (deferEvaluation && evaluationResults.IsCreated)
+            try
             {
-                pendingFrame = frame;
-                pendingEvaluation = new NativeEvaluationJob
+                bool targetChanged;
+                NativeArray<uint> targetPixels;
+                using (TargetMarker.Auto())
+                    targetChanged = BindTextureTarget(out targetPixels);
+                byte clear = hasRenderedFrame && !targetChanged ? (byte)0 : (byte)1;
+
+                if (deferEvaluation && evaluationResults.IsCreated)
                 {
-                    Animation = animation,
-                    Canvas = canvas,
-                    Frame = frame,
-                    Clear = clear,
-                    Results = evaluationResults,
-                    TargetPixels = targetPixels
-                }.Schedule();
-                evaluationPending = true;
-                return;
-            }
+                    pendingFrame = frame;
+                    pendingEvaluation = new NativeEvaluationJob
+                    {
+                        Animation = animation,
+                        Canvas = canvas,
+                        Frame = frame,
+                        Clear = clear,
+                        Results = evaluationResults,
+                        TargetPixels = targetPixels
+                    }.Schedule();
+                    evaluationPending = true;
+                    JobHandle.ScheduleBatchedJobs();
+                    return;
+                }
 
-            using (EvaluateMarker.Auto())
-            {
-                ThorVGResult frameResult;
-                using (SetFrameMarker.Auto())
-                    frameResult = ThorVGNative.AnimationSetFrame(animation, frame);
-                RequireFrameSelection(frameResult);
-                using (UpdateMarker.Auto())
-                    Require(ThorVGNative.CanvasUpdate(canvas), "canvas update");
-                using (DrawMarker.Auto())
-                    Require(ThorVGNative.CanvasDraw(canvas, clear), "canvas draw");
-                using (SyncMarker.Auto())
-                    Require(ThorVGNative.CanvasSync(canvas), "canvas synchronization");
+                using (EvaluateMarker.Auto())
+                {
+                    ThorVGResult frameResult;
+                    using (SetFrameMarker.Auto())
+                        frameResult = ThorVGNative.AnimationSetFrame(animation, frame);
+                    RequireFrameSelection(frameResult);
+                    using (UpdateMarker.Auto())
+                        Require(ThorVGNative.CanvasUpdate(canvas), "canvas update");
+                    using (DrawMarker.Auto())
+                        Require(ThorVGNative.CanvasDraw(canvas, clear), "canvas draw");
+                    using (SyncMarker.Auto())
+                        Require(ThorVGNative.CanvasSync(canvas), "canvas synchronization");
+                }
+                UploadCompletedFrame(frame);
             }
-            UploadCompletedFrame(frame);
+            catch (Exception exception) when (
+                exception is InvalidOperationException || exception is UnityException)
+            {
+                if (!hasRenderedFrame)
+                    throw;
+                ReportEvaluationFailure(exception.Message);
+            }
         }
 
         internal void BeginDeferredEvaluation()
@@ -597,15 +615,27 @@ namespace BabyCheese.Lottie
             if (!evaluationPending)
                 return;
 
-            using (WaitMarker.Auto())
-                pendingEvaluation.Complete();
-            evaluationPending = false;
-
-            RequireFrameSelection((ThorVGResult)evaluationResults[0]);
-            Require((ThorVGResult)evaluationResults[1], "canvas update");
-            Require((ThorVGResult)evaluationResults[2], "canvas draw");
-            Require((ThorVGResult)evaluationResults[3], "canvas synchronization");
-            UploadCompletedFrame(pendingFrame);
+            try
+            {
+                using (WaitMarker.Auto())
+                    pendingEvaluation.Complete();
+                RequireFrameSelection((ThorVGResult)evaluationResults[0]);
+                Require((ThorVGResult)evaluationResults[1], "canvas update");
+                Require((ThorVGResult)evaluationResults[2], "canvas draw");
+                Require((ThorVGResult)evaluationResults[3], "canvas synchronization");
+                UploadCompletedFrame(pendingFrame);
+            }
+            catch (Exception exception) when (
+                exception is InvalidOperationException || exception is UnityException)
+            {
+                if (!hasRenderedFrame)
+                    throw;
+                ReportEvaluationFailure(exception.Message);
+            }
+            finally
+            {
+                evaluationPending = false;
+            }
         }
 
         public void Render(CommandBuffer commandBuffer)
@@ -615,72 +645,79 @@ namespace BabyCheese.Lottie
 
         public void Dispose()
         {
-            if (evaluationPending)
+            try
             {
-                // Release waits for memory safety but intentionally discards this renderer's
-                // unpublished frame and result codes; cleanup must not surface a stale failure.
-                pendingEvaluation.Complete();
-                evaluationPending = false;
-            }
-            surface?.ClearOutput();
-
-            if (canvas != IntPtr.Zero)
-            {
-                ThorVGNative.CanvasSync(canvas);
-                ThorVGNative.CanvasDestroy(canvas);
-                canvas = IntPtr.Zero;
-            }
-            if (animation != IntPtr.Zero)
-            {
-                if (appliedSlotId != 0 || retainedSlotId != 0)
+                if (evaluationPending)
                 {
-                    ThorVGResult reset = ThorVGNative.AnimationApplySlot(animation, 0);
-                    if (reset == ThorVGResult.Success)
-                    {
-                        if (retainedSlotId != 0)
-                            ThorVGNative.AnimationDeleteSlot(animation, retainedSlotId);
-                        if (appliedSlotId != 0)
-                            ThorVGNative.AnimationDeleteSlot(animation, appliedSlotId);
-                    }
-                    appliedSlotId = 0;
-                    retainedSlotId = 0;
+                    // Release waits for memory safety but intentionally discards this renderer's
+                    // unpublished frame and result codes; cleanup must not surface a stale failure.
+                    pendingEvaluation.Complete();
+                    evaluationPending = false;
                 }
-                ThorVGNative.AnimationDestroy(animation);
-                animation = IntPtr.Zero;
+                surface?.ClearOutput();
             }
-            picture = IntPtr.Zero;
-            if (engineInitialized)
+            finally
             {
-                ThorVGNative.EngineTerm();
-                engineInitialized = false;
-            }
-            runtimeText?.Dispose();
-            runtimeText = null;
-            if (evaluationResults.IsCreated)
-                evaluationResults.Dispose();
+                if (canvas != IntPtr.Zero)
+                {
+                    ThorVGNative.CanvasSync(canvas);
+                    ThorVGNative.CanvasDestroy(canvas);
+                    canvas = IntPtr.Zero;
+                }
+                if (animation != IntPtr.Zero)
+                {
+                    if (appliedSlotId != 0 || retainedSlotId != 0)
+                    {
+                        ThorVGResult reset = ThorVGNative.AnimationApplySlot(animation, 0);
+                        if (reset == ThorVGResult.Success)
+                        {
+                            if (retainedSlotId != 0)
+                                ThorVGNative.AnimationDeleteSlot(animation, retainedSlotId);
+                            if (appliedSlotId != 0)
+                                ThorVGNative.AnimationDeleteSlot(animation, appliedSlotId);
+                        }
+                        appliedSlotId = 0;
+                        retainedSlotId = 0;
+                    }
+                    ThorVGNative.AnimationDestroy(animation);
+                    animation = IntPtr.Zero;
+                }
+                picture = IntPtr.Zero;
+                if (engineInitialized)
+                {
+                    ThorVGNative.EngineTerm();
+                    engineInitialized = false;
+                }
+                runtimeText?.Dispose();
+                runtimeText = null;
+                if (evaluationResults.IsCreated)
+                    evaluationResults.Dispose();
 
-            DestroyUnityObject(texture);
-            texture = null;
-            surface = null;
-            totalFrames = 0f;
-            durationSeconds = 0f;
-            displayedFrame = -1f;
-            textureDataPointer = IntPtr.Zero;
-            deferEvaluation = false;
-            hasRenderedFrame = false;
-            renderWidth = 0;
-            renderHeight = 0;
-            compositionToRenderScaleX = 0f;
-            compositionToRenderScaleY = 0f;
-            layerIds.Clear();
-            layerNamesById.Clear();
-            ambiguousLayerIds.Clear();
-            preparedAsset = null;
-            layerIdsIndexed = false;
-            appliedSlotId = 0;
-            retainedSlotId = 0;
-            TextureUploadCount = 0;
-            TextureUploadBytes = 0;
+                DestroyUnityObject(texture);
+                texture = null;
+                surface = null;
+                totalFrames = 0f;
+                durationSeconds = 0f;
+                displayedFrame = -1f;
+                textureDataPointer = IntPtr.Zero;
+                deferEvaluation = false;
+                evaluationPending = false;
+                evaluationFailed = false;
+                hasRenderedFrame = false;
+                renderWidth = 0;
+                renderHeight = 0;
+                compositionToRenderScaleX = 0f;
+                compositionToRenderScaleY = 0f;
+                layerIds.Clear();
+                layerNamesById.Clear();
+                ambiguousLayerIds.Clear();
+                preparedAsset = null;
+                layerIdsIndexed = false;
+                appliedSlotId = 0;
+                retainedSlotId = 0;
+                TextureUploadCount = 0;
+                TextureUploadBytes = 0;
+            }
         }
 
         private void IndexImportedLayerIds()
@@ -727,6 +764,18 @@ namespace BabyCheese.Lottie
             TextureUploadBytes += checked((long)renderWidth * renderHeight * 4L);
             hasRenderedFrame = true;
             displayedFrame = frame;
+        }
+
+        private void ReportEvaluationFailure(string failure)
+        {
+            if (evaluationFailed)
+                return;
+            evaluationFailed = true;
+            string assetName = preparedAsset != null ? preparedAsset.name : "<unknown>";
+            Debug.LogError(
+                $"Lottie native rendering stopped for '{assetName}' after a ThorVG frame failed. " +
+                $"The last completed frame remains displayed. {failure}",
+                preparedAsset);
         }
 
         private bool BindTextureTarget()

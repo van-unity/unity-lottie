@@ -5,7 +5,7 @@
     "BabyCheese.Lottie.Runtime",
     "Unity.Collections",
     "Unity.Mathematics",
-    "Unity.ugui"
+    "UnityEngine.UI"
   ],
   "allowUnsafeCode": false,
   "autoReferenced": true,

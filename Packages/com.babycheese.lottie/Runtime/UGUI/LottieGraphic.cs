@@ -522,12 +522,14 @@ namespace BabyCheese.Lottie.UGUI
 
         private void LateUpdate()
         {
-            if (runtime == null)
-                return;
+            if (runtime != null)
+            {
 #if ENABLE_PROFILER
-            using (LatePresentationMarker.Auto())
+                using (LatePresentationMarker.Auto())
 #endif
-                runtime.LateUpdate();
+                    runtime.LateUpdate();
+            }
+            renderSurface?.ApplyGraphicState();
         }
 
         public override void SetVerticesDirty()

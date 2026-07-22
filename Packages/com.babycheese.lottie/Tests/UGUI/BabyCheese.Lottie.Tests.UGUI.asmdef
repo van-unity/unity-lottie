@@ -4,7 +4,7 @@
   "references": [
     "BabyCheese.Lottie.Runtime",
     "BabyCheese.Lottie.UGUI",
-    "Unity.ugui"
+    "UnityEngine.UI"
   ],
   "optionalUnityReferences": [
     "TestAssemblies"

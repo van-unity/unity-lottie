@@ -2,8 +2,7 @@
   "name": "BabyCheese.Lottie.Tests.EditMode.Expressions",
   "rootNamespace": "BabyCheese.Lottie.Tests",
   "references": [
-    "BabyCheese.Lottie.Editor.Expression",
-    "Unity.Newtonsoft.Json"
+    "BabyCheese.Lottie.Editor.Expression"
   ],
   "includePlatforms": [
     "Editor"

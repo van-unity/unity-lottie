@@ -90,6 +90,45 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void SystemFontBytesParticipateInImporterDependencyHash()
+        {
+            string systemFontPath = Path.Combine(
+                Path.GetTempPath(),
+                "BabyCheeseLottieSystemFontDependencyProbe.ttf");
+            try
+            {
+                File.WriteAllBytes(systemFontPath, new byte[] { 1, 2, 3, 4 });
+                var map = UnityEngine.ScriptableObject.CreateInstance<LottieFontMapAsset>();
+                var serializedMap = new SerializedObject(map);
+                SerializedProperty mappings = serializedMap.FindProperty("mappings");
+                mappings.arraySize = 1;
+                SerializedProperty mapping = mappings.GetArrayElementAtIndex(0);
+                mapping.FindPropertyRelative("lottieFontName").stringValue = "System Probe";
+                mapping.FindPropertyRelative("allowSystemFont").boolValue = true;
+                mapping.FindPropertyRelative("systemFontPath").stringValue = systemFontPath;
+                serializedMap.ApplyModifiedPropertiesWithoutUndo();
+                AssetDatabase.CreateAsset(map, ExportFontMapProbePath);
+
+                LottieImporter importer = GetImporter();
+                var serializedImporter = new SerializedObject(importer);
+                serializedImporter.FindProperty("fontMap").objectReferenceValue = map;
+                serializedImporter.ApplyModifiedPropertiesWithoutUndo();
+                string initialHash = importer.GetFontMapDependencyHash();
+
+                File.WriteAllBytes(systemFontPath, new byte[] { 4, 3, 2, 1 });
+                string changedHash = importer.GetFontMapDependencyHash();
+
+                Assert.That(initialHash, Is.Not.Empty);
+                Assert.That(changedHash, Is.Not.EqualTo(initialHash));
+            }
+            finally
+            {
+                if (File.Exists(systemFontPath))
+                    File.Delete(systemFontPath);
+            }
+        }
+
+        [Test]
         public void AnalyzeAndOptimizePersistReportsHashesAndSettingsThroughReimport()
         {
             string sourceHash = LottieImporter.ComputeSha256(File.ReadAllBytes(ProbePath));

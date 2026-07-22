@@ -55,6 +55,7 @@ namespace BabyCheese.Lottie.UGUI
         private Color32 appliedBackgroundColor;
         private int backgroundWidth = -1;
         private int backgroundHeight = -1;
+        private string canvasMeshName = "Lottie Canvas";
 
         internal LottieCanvasRenderSurface(LottieGraphic owner)
         {
@@ -150,6 +151,7 @@ namespace BabyCheese.Lottie.UGUI
             ClearOutput();
             ReleaseDynamicMeshes();
             asset = candidate;
+            canvasMeshName = candidate != null ? candidate.name + " Canvas" : "Lottie Canvas";
             geometryArena = null;
             sharedFrameMesh = null;
             preparedMaterial = null;
@@ -269,7 +271,7 @@ namespace BabyCheese.Lottie.UGUI
                 staticMeshes = geometryArena.GetOrCreateCanvasFrameMeshes(
                     frameIndex,
                     eligibility,
-                    $"{asset.name} Canvas");
+                    canvasMeshName);
                 displayedFrame = frameIndex;
             }
             var renderDrivenUpdated = false;
@@ -524,8 +526,9 @@ namespace BabyCheese.Lottie.UGUI
         {
             if (graphic == null)
                 return;
-            if (graphic.color != owner.color)
-                graphic.color = owner.color;
+            Color effectiveTint = owner.color * owner.canvasRenderer.GetColor();
+            if (graphic.canvasRenderer.GetColor() != effectiveTint)
+                graphic.canvasRenderer.SetColor(effectiveTint);
             Material next = graphic == backgroundGraphic
                 ? preparedMaterial
                 : nativeMaterial != null

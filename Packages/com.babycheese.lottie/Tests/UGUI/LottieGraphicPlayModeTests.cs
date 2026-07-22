@@ -8,6 +8,7 @@ using BabyCheese.Lottie.UGUI;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.Rendering;
 using UnityEngine.TestTools;
 using UnityEngine.UI;
@@ -19,6 +20,8 @@ namespace BabyCheese.Lottie.Tests
     public sealed class LottieGraphicPlayModeTests
     {
         private const string FixturePath = "Assets/TestLottie/Juggling ball.lottie";
+        private const string GradientFixturePath =
+            "Assets/__BabyCheeseCanvasGradientVisual.json";
         private readonly List<Object> owned = new List<Object>();
 
         [TearDown]
@@ -30,6 +33,8 @@ namespace BabyCheese.Lottie.Tests
                     Object.DestroyImmediate(owned[index]);
             }
             owned.Clear();
+            if (File.Exists(GradientFixturePath))
+                AssetDatabase.DeleteAsset(GradientFixturePath);
         }
 
         [UnityTest]
@@ -63,7 +68,9 @@ namespace BabyCheese.Lottie.Tests
                 Assert.That(chunks.Length, Is.GreaterThan(0));
                 Assert.That(chunks[0].DirectMesh.indexFormat, Is.EqualTo(IndexFormat.UInt16));
                 Assert.That(chunks[0].DirectMesh.isReadable, Is.True);
-                Assert.That(chunks[0].color, Is.EqualTo(graphic.color));
+                Assert.That(
+                    chunks[0].canvasRenderer.GetColor(),
+                    Is.EqualTo(graphic.color * graphic.canvasRenderer.GetColor()));
                 Assert.That(
                     chunks[0].canvasRenderer.GetInheritedAlpha(),
                     Is.EqualTo(0.5f).Within(0.001f));
@@ -324,6 +331,104 @@ namespace BabyCheese.Lottie.Tests
                 visible += pixels[index].a > 8 ? 1 : 0;
             Assert.That(visible, Is.GreaterThan(100));
             File.WriteAllBytes("/tmp/ugui-task4-camera.png", capture.EncodeToPNG());
+        }
+
+        [UnityTest]
+        public IEnumerator ManagedCanvasAppliesGraphicAndSelectableRendererTintToPixels()
+        {
+            RequireGraphics();
+            LottieAsset asset = LoadFixture();
+            Camera camera = CreateCamera();
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.clear;
+            var target = Own(new RenderTexture(256, 256, 24, RenderTextureFormat.ARGB32));
+            camera.targetTexture = target;
+            Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceCamera, camera);
+            canvas.planeDistance = 1f;
+            LottieGraphic graphic = CreateGraphic(canvas.transform, asset, "Tint Pixels");
+            graphic.rectTransform.sizeDelta = new Vector2(180f, 180f);
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+
+            Color32[] baseline = Capture(camera, target, "/tmp/lottie-canvas-tint-baseline.png");
+            Assert.That(CountVisiblePixels(baseline), Is.GreaterThan(100));
+
+            graphic.color = new Color(1f, 1f, 1f, 0f);
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+            Color32[] graphicTint = Capture(
+                camera,
+                target,
+                "/tmp/lottie-canvas-tint-graphic-clear.png");
+            Assert.That(CountVisiblePixels(graphicTint), Is.Zero);
+
+            graphic.color = Color.white;
+            var eventSystemObject = Own(new GameObject("Tint Event System", typeof(EventSystem)));
+            EventSystem eventSystem = eventSystemObject.GetComponent<EventSystem>();
+            var button = graphic.gameObject.AddComponent<Button>();
+            button.targetGraphic = graphic;
+            ColorBlock colors = ColorBlock.defaultColorBlock;
+            colors.pressedColor = Color.clear;
+            colors.colorMultiplier = 1f;
+            colors.fadeDuration = 0f;
+            button.colors = colors;
+            button.OnPointerDown(new PointerEventData(eventSystem)
+            {
+                button = PointerEventData.InputButton.Left
+            });
+            graphic.SendMessage("LateUpdate", SendMessageOptions.RequireReceiver);
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+            Assert.That(graphic.canvasRenderer.GetColor().a, Is.Zero);
+            Color32[] selectableTint = Capture(
+                camera,
+                target,
+                "/tmp/lottie-canvas-tint-selectable-clear.png");
+            Assert.That(CountVisiblePixels(selectableTint), Is.Zero);
+        }
+
+        [UnityTest]
+        public IEnumerator ManagedCanvasPreservesHardGradientStopsThroughSubmission()
+        {
+            RequireGraphics();
+            LottieAsset asset = ImportGradientFixture();
+            Camera camera = CreateCamera();
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.clear;
+            var target = Own(new RenderTexture(256, 256, 24, RenderTextureFormat.ARGB32));
+            camera.targetTexture = target;
+            Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceCamera, camera);
+            canvas.planeDistance = 1f;
+            LottieGraphic graphic = CreateGraphic(canvas.transform, asset, "Hard Gradient");
+            graphic.rectTransform.sizeDelta = new Vector2(180f, 180f);
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+
+            Color32[] pixels = Capture(
+                camera,
+                target,
+                "/tmp/lottie-canvas-hard-gradient.png");
+            AssertVisibleBounds(
+                pixels,
+                target.width,
+                target.height,
+                out int minimumX,
+                out int maximumX,
+                out int minimumY,
+                out int maximumY);
+            Assert.That(maximumX - minimumX, Is.GreaterThan(50));
+            Assert.That(maximumY - minimumY, Is.GreaterThan(30));
+            int y = (minimumY + maximumY) / 2;
+            Color32 left = pixels[y * target.width + Mathf.RoundToInt(
+                Mathf.Lerp(minimumX, maximumX, 0.35f))];
+            Color32 right = pixels[y * target.width + Mathf.RoundToInt(
+                Mathf.Lerp(minimumX, maximumX, 0.65f))];
+            Assert.That(left.a, Is.GreaterThan(220));
+            Assert.That(left.r, Is.GreaterThan(200));
+            Assert.That(left.b, Is.LessThan(50));
+            Assert.That(right.a, Is.GreaterThan(220));
+            Assert.That(right.b, Is.GreaterThan(200));
+            Assert.That(right.r, Is.LessThan(50));
         }
 
         [UnityTest]
@@ -837,10 +942,71 @@ namespace BabyCheese.Lottie.Tests
             return asset;
         }
 
+        private static LottieAsset ImportGradientFixture()
+        {
+            const string json =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":2,\"w\":64,\"h\":64," +
+                "\"layers\":[{\"ty\":4,\"ind\":1,\"ip\":0,\"op\":2," +
+                "\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]},\"p\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]},\"r\":{\"a\":0,\"k\":0}," +
+                "\"o\":{\"a\":0,\"k\":100}},\"shapes\":[{" +
+                "\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[32,32]}," +
+                "\"s\":{\"a\":0,\"k\":[56,40]},\"r\":{\"a\":0,\"k\":0}},{" +
+                "\"ty\":\"gf\",\"o\":{\"a\":0,\"k\":100},\"r\":1,\"t\":1," +
+                "\"s\":{\"a\":0,\"k\":[4,32]},\"e\":{\"a\":0,\"k\":[60,32]}," +
+                "\"g\":{\"p\":4,\"k\":{\"a\":0,\"k\":[" +
+                "0,1,0,0,0.49,1,0,0,0.51,0,0,1,1,0,0,1]}}}]}]}";
+            File.WriteAllBytes(GradientFixturePath, Encoding.UTF8.GetBytes(json));
+            AssetDatabase.ImportAsset(
+                GradientFixturePath,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(GradientFixturePath);
+            Assert.That(asset, Is.Not.Null);
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            return asset;
+        }
+
         private static void RequireGraphics()
         {
             if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
                 Assert.Ignore("UGUI rendering requires a graphics device.");
+        }
+
+        private static int CountVisiblePixels(Color32[] pixels)
+        {
+            var visible = 0;
+            for (var index = 0; index < pixels.Length; index++)
+                visible += pixels[index].a > 8 ? 1 : 0;
+            return visible;
+        }
+
+        private static void AssertVisibleBounds(
+            Color32[] pixels,
+            int width,
+            int height,
+            out int minimumX,
+            out int maximumX,
+            out int minimumY,
+            out int maximumY)
+        {
+            minimumX = width;
+            maximumX = -1;
+            minimumY = height;
+            maximumY = -1;
+            for (var y = 0; y < height; y++)
+            {
+                for (var x = 0; x < width; x++)
+                {
+                    if (pixels[y * width + x].a <= 8)
+                        continue;
+                    minimumX = Mathf.Min(minimumX, x);
+                    maximumX = Mathf.Max(maximumX, x);
+                    minimumY = Mathf.Min(minimumY, y);
+                    maximumY = Mathf.Max(maximumY, y);
+                }
+            }
+            Assert.That(maximumX, Is.GreaterThanOrEqualTo(minimumX));
+            Assert.That(maximumY, Is.GreaterThanOrEqualTo(minimumY));
         }
 
         private static uint TextureHash(Texture2D texture)

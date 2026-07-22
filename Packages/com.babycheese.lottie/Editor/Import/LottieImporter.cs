@@ -12,7 +12,7 @@ using UnityEngine;
 
 namespace BabyCheese.Lottie.Editor
 {
-    [ScriptedImporter(15, new[] { "tgs", "lottie" }, new[] { "json" })]
+    [ScriptedImporter(16, new[] { "tgs", "lottie" }, new[] { "json" })]
     internal sealed class LottieImporter : ScriptedImporter
     {
         [SerializeField, Tooltip(
@@ -966,7 +966,7 @@ namespace BabyCheese.Lottie.Editor
             {
                 var animation = container.Animations[animationIndex];
                 var asset = importedInOrder[animationIndex];
-                context.AddObjectToAsset($"animation-{animationIndex:000}-{animation.Id}", asset);
+                context.AddObjectToAsset(AnimationSubassetIdentifier(animation.Id), asset);
                 Debug.Log(
                     $"Lottie import '{context.assetPath}' [{animation.Id}]: {asset.FeatureReport}" +
                     (string.IsNullOrEmpty(asset.ImportDiagnostic)
@@ -1011,14 +1011,25 @@ namespace BabyCheese.Lottie.Editor
             return "state-machine-" + hash.Substring(0, 32);
         }
 
+        private static string AnimationSubassetIdentifier(string animationId)
+        {
+            string hash = ComputeSha256(Encoding.UTF8.GetBytes(animationId ?? string.Empty));
+            return "animation-" + hash.Substring(0, 32);
+        }
+
         internal string GetFontMapDependencyHash()
         {
             if (fontMap == null)
                 return string.Empty;
             string path = AssetDatabase.GetAssetPath(fontMap);
-            return string.IsNullOrEmpty(path)
+            string assetHash = string.IsNullOrEmpty(path)
                 ? string.Empty
                 : AssetDatabase.GetAssetDependencyHash(path).ToString();
+            string systemFontFingerprint = fontMap.GetSystemFontDependencyFingerprint();
+            if (string.IsNullOrEmpty(systemFontFingerprint))
+                return assetHash;
+            return ComputeSha256(Encoding.UTF8.GetBytes(
+                assetHash + "\n" + systemFontFingerprint));
         }
 
         internal static byte[] ResolveOptimizationInput(
@@ -2328,9 +2339,14 @@ namespace BabyCheese.Lottie.Editor
 
     internal sealed class LottieJsonImporterSelector : AssetPostprocessor
     {
+        private const string ExistingJsonScanSessionKey =
+            "BabyCheese.Lottie.JsonImporterSelector.ExistingJsonScan.16";
+
         [InitializeOnLoadMethod]
         private static void ScheduleExistingJsonScan()
         {
+            if (SessionState.GetBool(ExistingJsonScanSessionKey, false))
+                return;
             EditorApplication.delayCall -= ScanExistingJsonAssets;
             EditorApplication.delayCall += ScanExistingJsonAssets;
         }
@@ -2340,6 +2356,7 @@ namespace BabyCheese.Lottie.Editor
             var textAssetGuids = AssetDatabase.FindAssets("t:TextAsset", new[] { "Assets" });
             for (var i = 0; i < textAssetGuids.Length; i++)
                 UpdateImporterOverride(AssetDatabase.GUIDToAssetPath(textAssetGuids[i]));
+            SessionState.SetBool(ExistingJsonScanSessionKey, true);
         }
 
         private static void OnPostprocessAllAssets(

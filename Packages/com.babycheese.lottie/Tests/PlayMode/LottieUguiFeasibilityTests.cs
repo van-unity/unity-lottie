@@ -38,13 +38,9 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
-        public void CanvasSubmissionPreservesLottieChannelsAndUInt32Indices()
+        public void DirectMeshSubmissionPreservesUInt32IndicesAndReadableState()
         {
             Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
-            canvas.additionalShaderChannels =
-                AdditionalCanvasShaderChannels.TexCoord1 |
-                AdditionalCanvasShaderChannels.TexCoord2 |
-                AdditionalCanvasShaderChannels.TexCoord3;
             CanvasRenderer renderer = CreateRenderer(canvas.transform);
             Mesh mesh = CreateChannelMesh(70000);
 
@@ -58,13 +54,6 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(submitted.GetIndexCount(0), Is.EqualTo(3));
             Assert.That(submitted.GetIndexStart(0), Is.Zero);
             Assert.That(submitted.GetIndices(0)[2], Is.EqualTo(69999));
-            for (int channel = 1; channel <= 4; channel++)
-            {
-                var values = new List<Vector4>();
-                submitted.GetUVs(channel, values);
-                Assert.That(values.Count, Is.EqualTo(70000), $"TEXCOORD{channel} was repacked or dropped.");
-                Assert.That(values[69999].x, Is.EqualTo(channel + 0.75f).Within(0.0001f));
-            }
 
             Assert.That(mesh.isReadable, Is.True, "Canvas meshes must retain their CPU copy.");
             renderer.Clear();

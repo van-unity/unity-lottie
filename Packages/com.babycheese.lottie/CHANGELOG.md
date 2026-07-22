@@ -1,5 +1,27 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Applied `LottieGraphic.color` and Selectable renderer tint to managed and native
+  Canvas chunks, including alpha.
+- Packed the managed Canvas gradient selector into supported `TEXCOORD3` data so
+  hard stops and runtime gradients reach the UI shader.
+- Stabilized dotLottie animation sub-asset identities across manifest reordering
+  and bumped the scripted importer to version 16.
+- Included opted-in system-font bytes in importer and optimization dependency
+  hashes, and limited existing-JSON discovery to once per editor session.
+- Made backend cleanup exception-safe and retained the last completed native
+  frame after a one-time ThorVG evaluation failure.
+
+### Changed
+
+- Restricted published package contents to the supported runtime, editor,
+  platform plugin, sample, and test surface.
+- Removed the unused legacy keyframe/transform job pipeline and dead math helpers.
+- Corrected UGUI and Newtonsoft assembly references and added package metadata URLs.
+
 ## [0.4.0] - 2026-07-16
 
 ### Added

@@ -91,6 +91,12 @@ namespace BabyCheese.Lottie.Tests
                     out string motionGuid,
                     out long motionLocalId),
                 Is.True);
+            Assert.That(
+                AssetDatabase.TryGetGUIDAndLocalFileIdentifier(
+                    main,
+                    out string mainGuid,
+                    out long mainLocalId),
+                Is.True);
 
             AssetDatabase.ImportAsset(SourcePath, ImportAssetOptions.ForceSynchronousImport);
             main = AssetDatabase.LoadAssetAtPath<LottieAsset>(SourcePath);
@@ -108,6 +114,32 @@ namespace BabyCheese.Lottie.Tests
                 Is.True);
             Assert.That(reimportMotionGuid, Is.EqualTo(motionGuid));
             Assert.That(reimportMotionLocalId, Is.EqualTo(motionLocalId));
+
+            WriteSource(
+                "First Display",
+                "Second Display",
+                Machine("one", false),
+                true);
+            ImportSource();
+            main = AssetDatabase.LoadAssetAtPath<LottieAsset>(SourcePath);
+            first = main.EmbeddedControllers[0];
+            Assert.That(main.AnimationId, Is.EqualTo("two"));
+            Assert.That(
+                AssetDatabase.TryGetGUIDAndLocalFileIdentifier(
+                    main,
+                    out string reorderedMainGuid,
+                    out long reorderedMainLocalId),
+                Is.True);
+            Assert.That(reorderedMainGuid, Is.EqualTo(mainGuid));
+            Assert.That(reorderedMainLocalId, Is.EqualTo(mainLocalId));
+            Assert.That(
+                AssetDatabase.TryGetGUIDAndLocalFileIdentifier(
+                    first.States[0].Motion,
+                    out string reorderedMotionGuid,
+                    out long reorderedMotionLocalId),
+                Is.True);
+            Assert.That(reorderedMotionGuid, Is.EqualTo(motionGuid));
+            Assert.That(reorderedMotionLocalId, Is.EqualTo(motionLocalId));
 
             WriteSource("Renamed Display", "Second Display", Machine("one", false));
             ImportSource();
@@ -382,11 +414,15 @@ namespace BabyCheese.Lottie.Tests
         private static void WriteSource(
             string firstDisplayName,
             string secondDisplayName,
-            string firstMachine)
+            string firstMachine,
+            bool reverseAnimations = false)
         {
+            string animations = reverseAnimations
+                ? "[{\"id\":\"two\"},{\"id\":\"one\"}]"
+                : "[{\"id\":\"one\"},{\"id\":\"two\"}]";
             string manifest =
                 "{\"version\":\"2\",\"initial\":{\"animation\":\"two\",\"stateMachine\":\"second\"}," +
-                "\"animations\":[{\"id\":\"one\"},{\"id\":\"two\"}],\"stateMachines\":[" +
+                "\"animations\":" + animations + ",\"stateMachines\":[" +
                 "{\"id\":\"first\",\"name\":\"" + firstDisplayName + "\"}," +
                 "{\"id\":\"second\",\"name\":\"" + secondDisplayName + "\"}]}";
             byte[] archive = CreateZip(

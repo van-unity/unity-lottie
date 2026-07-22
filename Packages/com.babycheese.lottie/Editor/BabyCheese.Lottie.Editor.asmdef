@@ -5,7 +5,6 @@
     "BabyCheese.Lottie.Runtime",
     "BabyCheese.Lottie.UGUI",
     "BabyCheese.Lottie.Editor.Expression",
-    "Unity.Newtonsoft.Json",
     "Unity.Mathematics"
   ],
   "includePlatforms": [
