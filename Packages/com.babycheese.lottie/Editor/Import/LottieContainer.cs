@@ -194,6 +194,7 @@ namespace BabyCheese.Lottie.Editor
 
     internal static class LottieContainer
     {
+        internal const long MaximumSourceBytes = 64L * 1024L * 1024L;
         private const long MaximumTgsDecodedBytes = 64L * 1024L * 1024L;
         private const int MaximumArchiveEntryCount = 2048;
         private const long MaximumArchiveEntryBytes = 64L * 1024L * 1024L;
@@ -209,6 +210,11 @@ namespace BabyCheese.Lottie.Editor
             string normalizedExtension = NormalizeExtension(extension);
             if (sourceBytes == null || sourceBytes.Length == 0)
                 throw new FormatException($"Lottie {normalizedExtension} source is empty.");
+            if (sourceBytes.LongLength > MaximumSourceBytes)
+            {
+                throw new FormatException(
+                    $"Lottie {normalizedExtension} source exceeds the {MaximumSourceBytes} byte raw-source limit.");
+            }
 
             ThrowIfCancelled(cancellation, 0f, "Opening the Lottie source container");
 
@@ -232,60 +238,146 @@ namespace BabyCheese.Lottie.Editor
             }
         }
 
+        internal static byte[] ReadSourceFile(string path)
+        {
+            using (var input = new FileStream(
+                       path,
+                       FileMode.Open,
+                       FileAccess.Read,
+                       FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (input.Length <= 0L)
+                    throw new FormatException($"Lottie source '{path}' is empty.");
+                if (input.Length > MaximumSourceBytes)
+                {
+                    throw new FormatException(
+                        $"Lottie source '{path}' exceeds the {MaximumSourceBytes} byte raw-source limit.");
+                }
+
+                var bytes = new byte[(int)input.Length];
+                var offset = 0;
+                while (offset < bytes.Length)
+                {
+                    int read = input.Read(bytes, offset, bytes.Length - offset);
+                    if (read == 0)
+                    {
+                        throw new FormatException(
+                            $"Lottie source '{path}' changed while it was being read.");
+                    }
+                    offset += read;
+                }
+                if (input.ReadByte() >= 0)
+                {
+                    throw new FormatException(
+                        $"Lottie source '{path}' changed while it was being read or exceeds the " +
+                        $"{MaximumSourceBytes} byte raw-source limit.");
+                }
+                return bytes;
+            }
+        }
+
         internal static bool LooksLikeLottieJson(byte[] sourceBytes)
         {
-            if (sourceBytes == null || sourceBytes.Length == 0)
+            if (sourceBytes == null || sourceBytes.Length == 0 ||
+                sourceBytes.LongLength > MaximumSourceBytes)
                 return false;
 
-            string json;
+            var signatureCount = 0;
+            var hasVersion = false;
+            var hasFrameRate = false;
+            var hasInFrame = false;
+            var hasOutFrame = false;
+            var hasLayers = false;
             try
             {
-                json = StrictUtf8.GetString(sourceBytes);
-            }
-            catch (DecoderFallbackException)
-            {
-                return false;
-            }
-
-            try
-            {
-                if (JToken.Parse(json) is JObject root)
+                using (var input = new MemoryStream(sourceBytes, false))
+                using (var decoded = new StreamReader(input, StrictUtf8, true, 4096, false))
+                using (var reader = new JsonTextReader(decoded) { MaxDepth = 64 })
                 {
-                    var signatureCount = 0;
-                    if (root["v"] != null)
-                        signatureCount++;
-                    if (root["fr"] != null)
-                        signatureCount++;
-                    if (root["ip"] != null)
-                        signatureCount++;
-                    if (root["op"] != null)
-                        signatureCount++;
-                    if (root["layers"] != null)
-                        signatureCount++;
-                    return signatureCount >= 4 ||
-                           root["layers"] != null && signatureCount >= 3;
+                    while (reader.Read())
+                    {
+                        if (reader.TokenType != JsonToken.PropertyName || reader.Depth != 1)
+                            continue;
+                        string property = (string)reader.Value;
+                        switch (property)
+                        {
+                            case "v":
+                                if (!hasVersion)
+                                {
+                                    hasVersion = true;
+                                    signatureCount++;
+                                }
+                                break;
+                            case "fr":
+                                if (!hasFrameRate)
+                                {
+                                    hasFrameRate = true;
+                                    signatureCount++;
+                                }
+                                break;
+                            case "ip":
+                                if (!hasInFrame)
+                                {
+                                    hasInFrame = true;
+                                    signatureCount++;
+                                }
+                                break;
+                            case "op":
+                                if (!hasOutFrame)
+                                {
+                                    hasOutFrame = true;
+                                    signatureCount++;
+                                }
+                                break;
+                            case "layers":
+                                if (!hasLayers)
+                                {
+                                    hasLayers = true;
+                                    signatureCount++;
+                                }
+                                break;
+                        }
+                        if (signatureCount >= 4 ||
+                            hasLayers && hasVersion && hasFrameRate && signatureCount >= 3)
+                        {
+                            return true;
+                        }
+                    }
                 }
             }
-            catch (JsonReaderException)
+            catch (Exception exception) when (
+                exception is JsonReaderException || exception is DecoderFallbackException)
             {
-                // A truncated Lottie file can still be recognized by its root property names.
+                return signatureCount >= 4 ||
+                       hasVersion && hasFrameRate &&
+                       (signatureCount >= 3 ||
+                        ContainsAscii(sourceBytes, "\"ip\"") ||
+                        ContainsAscii(sourceBytes, "\"op\"") ||
+                        ContainsAscii(sourceBytes, "\"layers\""));
             }
+            return hasVersion && hasFrameRate &&
+                   (signatureCount >= 3 ||
+                    ContainsAscii(sourceBytes, "\"ip\"") ||
+                    ContainsAscii(sourceBytes, "\"op\"") ||
+                    ContainsAscii(sourceBytes, "\"layers\""));
+        }
 
-            var rawSignatureCount = 0;
-            var hasVersion = json.IndexOf("\"v\"", StringComparison.Ordinal) >= 0;
-            var hasFrameRate = json.IndexOf("\"fr\"", StringComparison.Ordinal) >= 0;
-            if (hasVersion)
-                rawSignatureCount++;
-            if (hasFrameRate)
-                rawSignatureCount++;
-            if (json.IndexOf("\"ip\"", StringComparison.Ordinal) >= 0)
-                rawSignatureCount++;
-            if (json.IndexOf("\"op\"", StringComparison.Ordinal) >= 0)
-                rawSignatureCount++;
-            if (json.IndexOf("\"layers\"", StringComparison.Ordinal) >= 0)
-                rawSignatureCount++;
-            return rawSignatureCount >= 4 ||
-                   hasVersion && hasFrameRate && rawSignatureCount >= 3;
+        private static bool ContainsAscii(byte[] bytes, string value)
+        {
+            for (var offset = 0; offset <= bytes.Length - value.Length; offset++)
+            {
+                var matches = true;
+                for (var index = 0; index < value.Length; index++)
+                {
+                    if (bytes[offset + index] == value[index])
+                        continue;
+                    matches = false;
+                    break;
+                }
+                if (matches)
+                    return true;
+            }
+            return false;
         }
 
         private static string NormalizeExtension(string extension)

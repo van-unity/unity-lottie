@@ -448,6 +448,57 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void ProjectFontsRejectUnsupportedTypeSignatureAndOversizedFileBeforeEmbedding()
+        {
+            const string folder = "Assets/__BabyCheeseProjectFontSafety";
+            const string json =
+                "{\"fonts\":{\"list\":[{\"fName\":\"Unsafe\",\"fPath\":\"fonts/Unsafe.__EXT__\"}]}}";
+            string fontFolder = folder + "/fonts";
+            try
+            {
+                Directory.CreateDirectory(fontFolder);
+
+                string unknownPath = fontFolder + "/Unsafe.bin";
+                File.WriteAllBytes(unknownPath, Encoding.ASCII.GetBytes("OTTO"));
+                FormatException typeError = Assert.Throws<FormatException>(() =>
+                    LottieNativeJsonResourceResolver.ResolveProjectImages(
+                        "font-type",
+                        Utf8(json.Replace(".__EXT__", ".bin")),
+                        folder + "/animation.json",
+                        out _));
+                StringAssert.Contains("must use .ttf, .otf, .ttc, .otc, .woff, or .woff2", typeError.Message);
+
+                string fakePath = fontFolder + "/Unsafe.ttf";
+                File.WriteAllBytes(fakePath, Encoding.ASCII.GetBytes("NOPE"));
+                FormatException signatureError = Assert.Throws<FormatException>(() =>
+                    LottieNativeJsonResourceResolver.ResolveProjectImages(
+                        "font-signature",
+                        Utf8(json.Replace(".__EXT__", ".ttf")),
+                        folder + "/animation.json",
+                        out _));
+                StringAssert.Contains("signature required by '.ttf'", signatureError.Message);
+
+                using (var stream = new FileStream(fakePath, FileMode.Create, FileAccess.Write))
+                {
+                    stream.Write(new byte[] { 0x00, 0x01, 0x00, 0x00 }, 0, 4);
+                    stream.SetLength(32L * 1024L * 1024L + 1L);
+                }
+                FormatException sizeError = Assert.Throws<FormatException>(() =>
+                    LottieNativeJsonResourceResolver.ResolveProjectImages(
+                        "font-size",
+                        Utf8(json.Replace(".__EXT__", ".ttf")),
+                        folder + "/animation.json",
+                        out _));
+                StringAssert.Contains("per-resource", sizeError.Message);
+            }
+            finally
+            {
+                if (Directory.Exists(folder))
+                    Directory.Delete(folder, true);
+            }
+        }
+
+        [Test]
         public void DotLottieImporterStoresSelfContainedNativeJsonForEmbeddedImages()
         {
             const string assetPath = "Assets/__BabyCheeseEmbeddedImage.lottie";

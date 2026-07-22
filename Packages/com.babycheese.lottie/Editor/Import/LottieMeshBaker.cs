@@ -12,6 +12,14 @@ namespace BabyCheese.Lottie.Editor
     {
         private const float PixelsPerUnit = 100f;
         private const float CurveTolerance = 0.45f;
+        private const int MaximumBakedFrameCount = 10000;
+        private const int MaximumPolystarPoints = 4096;
+        private const int MaximumFlattenedPointsPerShape = 65536;
+        private const int MaximumVerticesPerFrame = LottieMorphIr.MaximumOutputVertices;
+        private const int MaximumIndicesPerFrame = LottieMorphIr.MaximumOutputIndices;
+        private const long MaximumAggregateVertices = 4L * 1024L * 1024L;
+        private const long MaximumAggregateIndices = 12L * 1024L * 1024L;
+        private const long MaximumMatteTriangleComparisons = 1000000L;
 
         private readonly JObject composition;
         private readonly JArray layers;
@@ -91,15 +99,41 @@ namespace BabyCheese.Lottie.Editor
 
         private LottieBakedMeshFrame[] BakeFrames()
         {
-            var inFrame = composition.Value<float?>("ip") ?? 0f;
-            var outFrame = composition.Value<float?>("op") ?? inFrame;
-            var frameCount = Mathf.Max(0, Mathf.CeilToInt(outFrame - inFrame));
+            double inFrame = composition.Value<double?>("ip") ?? 0d;
+            double outFrame = composition.Value<double?>("op") ?? inFrame;
+            double duration = outFrame - inFrame;
+            if (double.IsNaN(duration) || double.IsInfinity(duration) || duration <= 0d ||
+                Math.Ceiling(duration) > MaximumBakedFrameCount)
+            {
+                throw new FormatException(
+                    $"Managed mesh bake requires 1 through {MaximumBakedFrameCount} source frames.");
+            }
+            int frameCount = (int)Math.Ceiling(duration);
             var frames = new LottieBakedMeshFrame[frameCount];
+            long aggregateVertices = 0L;
+            long aggregateIndices = 0L;
 
             for (var i = 0; i < frameCount; i++)
             {
                 ThrowIfCancelled();
-                frames[i] = BakeFrame(inFrame + i);
+                LottieBakedMeshFrame frame = BakeFrame((float)(inFrame + i));
+                if (frame.Vertices.Length > MaximumVerticesPerFrame ||
+                    frame.Indices.Length > MaximumIndicesPerFrame)
+                {
+                    throw new FormatException(
+                        $"Managed mesh bake frame {i} exceeds the {MaximumVerticesPerFrame} vertex or " +
+                        $"{MaximumIndicesPerFrame} index limit.");
+                }
+                aggregateVertices += frame.Vertices.Length;
+                aggregateIndices += frame.Indices.Length;
+                if (aggregateVertices > MaximumAggregateVertices ||
+                    aggregateIndices > MaximumAggregateIndices)
+                {
+                    throw new FormatException(
+                        $"Managed mesh bake exceeds the {MaximumAggregateVertices} aggregate vertex or " +
+                        $"{MaximumAggregateIndices} aggregate index limit.");
+                }
+                frames[i] = frame;
             }
             return frames;
         }
@@ -311,6 +345,12 @@ namespace BabyCheese.Lottie.Editor
         {
             if (contentTriangles.Count < 3 || matteTriangles.Count < 3)
                 return;
+            long comparisons = (long)(contentTriangles.Count / 3) * (matteTriangles.Count / 3);
+            if (comparisons > MaximumMatteTriangleComparisons)
+            {
+                throw new FormatException(
+                    $"Managed alpha-matte bake exceeds the {MaximumMatteTriangleComparisons} triangle-comparison limit.");
+            }
 
             for (var contentIndex = 0;
                  contentIndex + 2 < contentTriangles.Count;
@@ -356,6 +396,11 @@ namespace BabyCheese.Lottie.Editor
                     var baseVertex = destinationVertices.Count;
                     for (var vertexIndex = 0; vertexIndex < clipped.Count; vertexIndex++)
                     {
+                        if (destinationVertices.Count >= MaximumVerticesPerFrame)
+                        {
+                            throw new FormatException(
+                                $"Managed mesh bake exceeds the {MaximumVerticesPerFrame} vertex-per-frame limit.");
+                        }
                         MatteClipVertex vertex = clipped[vertexIndex];
                         float matteAlpha = SampleTriangleAlpha(
                             vertex.Position,
@@ -1394,6 +1439,11 @@ namespace BabyCheese.Lottie.Editor
                     "Managed mesh baking did not register its gradient vertex destination.");
             }
 
+            if (vertices.Count >= MaximumVerticesPerFrame)
+            {
+                throw new FormatException(
+                    $"Managed mesh bake exceeds the {MaximumVerticesPerFrame} vertex-per-frame limit.");
+            }
             vertices.Add(ToUnityPoint(matrix.MultiplyPoint3x4(point)));
             bool evaluateOnCpu = activeCpuGradientDestinations.Contains(vertices) ||
                                  !paint.UsesFragmentGradient;
@@ -1653,6 +1703,11 @@ namespace BabyCheese.Lottie.Editor
             var count = Mathf.Min(vertices.Count, Mathf.Min(inTangents.Count, outTangents.Count));
             if (count < 2)
                 return default;
+            if (count > MaximumFlattenedPointsPerShape)
+            {
+                throw new FormatException(
+                    $"Managed path geometry exceeds the {MaximumFlattenedPointsPerShape} control-point limit.");
+            }
 
             var sampledVertices = new Vector2[count];
             var sampledIn = new Vector2[count];
@@ -1701,6 +1756,11 @@ namespace BabyCheese.Lottie.Editor
         {
             if (depth >= 12 || CubicFlatnessSquared(p0, p1, p2, p3) <= toleranceSquared)
             {
+                if (points.Count >= MaximumFlattenedPointsPerShape)
+                {
+                    throw new FormatException(
+                        $"Managed path flattening exceeds the {MaximumFlattenedPointsPerShape} point-work limit.");
+                }
                 points.Add(p3);
                 return;
             }
@@ -1774,6 +1834,11 @@ namespace BabyCheese.Lottie.Editor
         private static List<Vector2> PolystarPath(JObject shape, float frame)
         {
             var pointsValue = Mathf.Max(2f, EvaluateScalar(shape["pt"] as JObject, frame, 5f));
+            if (!IsFinite(pointsValue) || pointsValue > MaximumPolystarPoints)
+            {
+                throw new FormatException(
+                    $"Managed polystar geometry requires at most {MaximumPolystarPoints} points.");
+            }
             var position = EvaluateVector(shape["p"] as JObject, frame, Vector4.zero);
             var rotation = (EvaluateScalar(shape["r"] as JObject, frame, 0f) - 90f) * Mathf.Deg2Rad;
             var outerRadius = EvaluateScalar(shape["or"] as JObject, frame, 0f);

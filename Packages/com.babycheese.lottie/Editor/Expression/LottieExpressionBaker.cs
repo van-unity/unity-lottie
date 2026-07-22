@@ -262,6 +262,13 @@ namespace BabyCheese.Lottie.Editor
     internal sealed class LottieExpressionBaker
     {
         private const int MaximumFrameCount = 100000;
+        private const int MaximumExpressionCount = 256;
+        private const int MaximumExpressionCharacters = 64 * 1024;
+        private const int MaximumTotalExpressionCharacters = 1024 * 1024;
+        private const int MaximumExpressionNodes = 4096;
+        private const int MaximumTotalExpressionNodes = 65536;
+        private const int MaximumTotalSamples = 65536;
+        private const int MaximumDependencyDepth = 64;
         private const int MaximumStatements = 10000;
         private const uint MaximumArraySize = 1024;
         private const long MaximumEvaluationMemory = 16L * 1024L * 1024L;
@@ -407,6 +414,8 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
             new Dictionary<string, ExpressionRecord>(StringComparer.Ordinal);
         private int discoveredTokenCount;
         private int currentEvaluationIndex;
+        private int totalExpressionCharacters;
+        private int totalExpressionNodes;
 
         private LottieExpressionBaker(
             JObject composition,
@@ -443,6 +452,13 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
         private LottieExpressionBakeResult BakeExpressions()
         {
             Discover(composition, "$");
+            long totalSamples = (long)frameCount * expressions.Count;
+            if (totalSamples > MaximumTotalSamples)
+            {
+                throw new FormatException(
+                    $"Expression baking requires {totalSamples} frame samples, exceeding the " +
+                    $"{MaximumTotalSamples} aggregate sample limit.");
+            }
             ReportCancellation(0.1f, "Discovered imported expressions");
             for (var i = 0; i < expressions.Count; i++)
             {
@@ -457,7 +473,7 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
                 ReportCancellation(
                     Progress(0.3f, 0.85f, i, expressions.Count),
                     "Sampling imported expressions");
-                Evaluate(expressions[i]);
+                Evaluate(expressions[i], 0);
             }
 
             var bindings = new List<LottieExpressionBinding>();
@@ -573,6 +589,23 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
                     var expression = item.Value<string>("x");
                     if (!string.IsNullOrWhiteSpace(expression))
                     {
+                        if (expression.Length > MaximumExpressionCharacters)
+                        {
+                            throw new FormatException(
+                                $"Expression at '{path}' exceeds the {MaximumExpressionCharacters} character limit.");
+                        }
+                        if (expressions.Count >= MaximumExpressionCount)
+                        {
+                            throw new FormatException(
+                                $"Expression import exceeds the {MaximumExpressionCount} expression limit.");
+                        }
+                        if (totalExpressionCharacters >
+                            MaximumTotalExpressionCharacters - expression.Length)
+                        {
+                            throw new FormatException(
+                                $"Expression import exceeds the {MaximumTotalExpressionCharacters} aggregate character limit.");
+                        }
+                        totalExpressionCharacters += expression.Length;
                         propertyNode ??= new PropertyNode(
                             item,
                             path,
@@ -621,8 +654,18 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
             }
 
             var declaredNames = new HashSet<string>(StringComparer.Ordinal);
+            var expressionNodeCount = 0;
             foreach (var node in script.DescendantNodesAndSelf())
             {
+                expressionNodeCount++;
+                if (expressionNodeCount > MaximumExpressionNodes ||
+                    totalExpressionNodes >= MaximumTotalExpressionNodes)
+                {
+                    throw new FormatException(
+                        $"Expression at '{record.Path}' exceeds the {MaximumExpressionNodes} node or " +
+                        $"{MaximumTotalExpressionNodes} aggregate node limit.");
+                }
+                totalExpressionNodes++;
                 if (node is not VariableDeclarator declarator)
                     continue;
                 if (declarator.Id is not Identifier identifier)
@@ -1330,10 +1373,15 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
             }
         }
 
-        private void Evaluate(ExpressionRecord record)
+        private void Evaluate(ExpressionRecord record, int dependencyDepth)
         {
             if (record.State is ExpressionState.Baked or ExpressionState.Bound)
                 return;
+            if (dependencyDepth >= MaximumDependencyDepth)
+            {
+                throw new FormatException(
+                    $"Expression dependency chain exceeds the {MaximumDependencyDepth} property limit.");
+            }
             if (record.State == ExpressionState.Visiting)
             {
                 Bind(
@@ -1357,7 +1405,7 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
 
                 if (!expressionsByPath.TryGetValue(target.Path, out var dependency))
                     continue;
-                Evaluate(dependency);
+                Evaluate(dependency, dependencyDepth + 1);
                 if (dependency.State != ExpressionState.Baked)
                 {
                     if (record.State != ExpressionState.Bound)

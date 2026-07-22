@@ -10,6 +10,8 @@ namespace BabyCheese.Lottie.Editor
 {
     internal static class LottieNativeJsonResourceResolver
     {
+        private const long MaximumProjectResourceBytes = 32L * 1024L * 1024L;
+        private const long MaximumProjectResourceAggregateBytes = 64L * 1024L * 1024L;
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
         internal static byte[] Resolve(
@@ -94,19 +96,22 @@ namespace BabyCheese.Lottie.Editor
             var retainedImages = new Dictionary<string, LottieContainerResource>(
                 StringComparer.Ordinal);
             var visitedTokens = 0;
+            long projectResourceBytes = 0L;
             CollectProjectImages(
                 root,
                 animationId,
                 sourceDirectory,
                 retainedImages,
                 cancellation,
-                ref visitedTokens);
+                ref visitedTokens,
+                ref projectResourceBytes);
             EmbedProjectFonts(
                 root,
                 animationId,
                 sourceDirectory,
                 referencedPaths,
-                cancellation);
+                cancellation,
+                ref projectResourceBytes);
 
             var images = new List<LottieContainerResource>(retainedImages.Values);
             images.Sort(CompareResources);
@@ -140,7 +145,8 @@ namespace BabyCheese.Lottie.Editor
             string sourceDirectory,
             Dictionary<string, LottieContainerResource> retainedImages,
             Func<float, string, bool> cancellation,
-            ref int visitedTokens)
+            ref int visitedTokens,
+            ref long projectResourceBytes)
         {
             visitedTokens++;
             if ((visitedTokens & 255) == 0)
@@ -167,7 +173,8 @@ namespace BabyCheese.Lottie.Editor
                                     animationId,
                                     sourceDirectory,
                                     retainedImages,
-                                    cancellation);
+                                    cancellation,
+                                    ref projectResourceBytes);
                             }
                             CollectProjectImages(
                                 assets[assetIndex],
@@ -175,7 +182,8 @@ namespace BabyCheese.Lottie.Editor
                                 sourceDirectory,
                                 retainedImages,
                                 cancellation,
-                                ref visitedTokens);
+                                ref visitedTokens,
+                                ref projectResourceBytes);
                         }
                     }
                     else
@@ -186,7 +194,8 @@ namespace BabyCheese.Lottie.Editor
                             sourceDirectory,
                             retainedImages,
                             cancellation,
-                            ref visitedTokens);
+                            ref visitedTokens,
+                            ref projectResourceBytes);
                     }
                 }
                 return;
@@ -203,7 +212,8 @@ namespace BabyCheese.Lottie.Editor
                     sourceDirectory,
                     retainedImages,
                     cancellation,
-                    ref visitedTokens);
+                    ref visitedTokens,
+                    ref projectResourceBytes);
             }
         }
 
@@ -212,7 +222,8 @@ namespace BabyCheese.Lottie.Editor
             string animationId,
             string sourceDirectory,
             Dictionary<string, LottieContainerResource> retainedImages,
-            Func<float, string, bool> cancellation)
+            Func<float, string, bool> cancellation,
+            ref long projectResourceBytes)
         {
             JToken pathToken = asset["p"];
             if (pathToken.Type != JTokenType.String ||
@@ -266,6 +277,7 @@ namespace BabyCheese.Lottie.Editor
             {
                 bytes = ReadProjectResource(
                     projectPath,
+                    RemainingProjectResourceBudget(projectResourceBytes),
                     cancellation,
                     "Reading a project-local image resource");
             }
@@ -290,6 +302,7 @@ namespace BabyCheese.Lottie.Editor
                     JsonPath(pathToken),
                     $"project-local image resource '{projectPath}' is empty.");
             }
+            projectResourceBytes += bytes.LongLength;
 
             retainedImages.Add(
                 canonicalPath,
@@ -305,7 +318,8 @@ namespace BabyCheese.Lottie.Editor
             string animationId,
             string sourceDirectory,
             HashSet<string> referencedPaths,
-            Func<float, string, bool> cancellation)
+            Func<float, string, bool> cancellation,
+            ref long projectResourceBytes)
         {
             if (root["fonts"]?["list"] is not JArray fonts)
                 return;
@@ -342,11 +356,21 @@ namespace BabyCheese.Lottie.Editor
                 }
 
                 string projectPath = sourceDirectory + "/" + canonicalPath;
+                string mimeType = FontMimeType(canonicalPath);
+                if (mimeType == null)
+                {
+                    throw At(
+                        animationId,
+                        JsonPath(pathToken),
+                        $"project-local font reference '{path}' must use .ttf, .otf, .ttc, .otc, .woff, or .woff2.");
+                }
                 byte[] bytes;
                 try
                 {
-                    bytes = ReadProjectResource(
+                    bytes = ReadProjectFontResource(
                         projectPath,
+                        Path.GetExtension(canonicalPath).ToLowerInvariant(),
+                        RemainingProjectResourceBudget(projectResourceBytes),
                         cancellation,
                         "Reading a project-local font resource");
                 }
@@ -371,8 +395,9 @@ namespace BabyCheese.Lottie.Editor
                         JsonPath(pathToken),
                         $"project-local font resource '{projectPath}' is empty.");
                 }
+                projectResourceBytes += bytes.LongLength;
 
-                font["fPath"] = "data:" + FontMimeType(canonicalPath) + ";base64," +
+                font["fPath"] = "data:" + mimeType + ";base64," +
                                 Convert.ToBase64String(bytes);
                 referencedPaths.Add(canonicalPath);
             }
@@ -388,7 +413,7 @@ namespace BabyCheese.Lottie.Editor
                 ".ttc" or ".otc" => "font/collection",
                 ".woff" => "font/woff",
                 ".woff2" => "font/woff2",
-                _ => "application/octet-stream"
+                _ => null
             };
         }
 
@@ -889,8 +914,15 @@ namespace BabyCheese.Lottie.Editor
             return true;
         }
 
+        private static long RemainingProjectResourceBudget(long consumedBytes)
+        {
+            long aggregateRemaining = MaximumProjectResourceAggregateBytes - consumedBytes;
+            return Math.Max(0L, Math.Min(MaximumProjectResourceBytes, aggregateRemaining));
+        }
+
         private static byte[] ReadProjectResource(
             string path,
+            long maximumBytes,
             Func<float, string, bool> cancellation,
             string stage)
         {
@@ -900,8 +932,12 @@ namespace BabyCheese.Lottie.Editor
                        FileAccess.Read,
                        FileShare.ReadWrite | FileShare.Delete))
             {
-                if (input.Length > int.MaxValue)
-                    throw new IOException($"Project resource '{path}' is too large to import.");
+                if (input.Length > maximumBytes)
+                {
+                    throw new IOException(
+                        $"Project resource '{path}' exceeds the {MaximumProjectResourceBytes} byte per-resource " +
+                        $"or {MaximumProjectResourceAggregateBytes} byte aggregate limit.");
+                }
                 var bytes = new byte[(int)input.Length];
                 var offset = 0;
                 while (offset < bytes.Length)
@@ -926,6 +962,75 @@ namespace BabyCheese.Lottie.Editor
                 ThrowIfCancelled(cancellation, 0.55f, stage);
                 return bytes;
             }
+        }
+
+        private static byte[] ReadProjectFontResource(
+            string path,
+            string extension,
+            long maximumBytes,
+            Func<float, string, bool> cancellation,
+            string stage)
+        {
+            using (var input = new FileStream(
+                       path,
+                       FileMode.Open,
+                       FileAccess.Read,
+                       FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (input.Length > maximumBytes)
+                {
+                    throw new IOException(
+                        $"Project font '{path}' exceeds the {MaximumProjectResourceBytes} byte per-resource " +
+                        $"or {MaximumProjectResourceAggregateBytes} byte aggregate limit.");
+                }
+                if (input.Length < 4L)
+                    throw new IOException($"Project font '{path}' has no supported font signature.");
+
+                var signature = new byte[4];
+                if (input.Read(signature, 0, signature.Length) != signature.Length ||
+                    !IsFontSignature(extension, signature))
+                {
+                    throw new IOException(
+                        $"Project font '{path}' does not contain the signature required by '{extension}'.");
+                }
+
+                var bytes = new byte[(int)input.Length];
+                Buffer.BlockCopy(signature, 0, bytes, 0, signature.Length);
+                var offset = signature.Length;
+                while (offset < bytes.Length)
+                {
+                    ThrowIfCancelled(cancellation, 0.5f, stage);
+                    int read = input.Read(
+                        bytes,
+                        offset,
+                        Math.Min(64 * 1024, bytes.Length - offset));
+                    if (read == 0)
+                    {
+                        throw new EndOfStreamException(
+                            $"Project font '{path}' changed while it was being read.");
+                    }
+                    offset += read;
+                }
+                if (input.ReadByte() >= 0)
+                    throw new IOException($"Project font '{path}' changed while it was being read.");
+                ThrowIfCancelled(cancellation, 0.55f, stage);
+                return bytes;
+            }
+        }
+
+        private static bool IsFontSignature(string extension, byte[] bytes)
+        {
+            return extension switch
+            {
+                ".ttf" =>
+                    bytes[0] == 0x00 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x00 ||
+                    HasAscii(bytes, 0, "true"),
+                ".otf" => HasAscii(bytes, 0, "OTTO"),
+                ".ttc" or ".otc" => HasAscii(bytes, 0, "ttcf"),
+                ".woff" => HasAscii(bytes, 0, "wOFF"),
+                ".woff2" => HasAscii(bytes, 0, "wOF2"),
+                _ => false
+            };
         }
 
         private static void ThrowIfCancelled(

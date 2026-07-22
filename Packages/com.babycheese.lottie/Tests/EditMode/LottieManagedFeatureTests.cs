@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Text;
+using BabyCheese.Lottie.Editor;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using Unity.Mathematics;
@@ -208,6 +210,30 @@ namespace BabyCheese.Lottie.Tests
             {
                 asset.ReleaseGeometryArena(arena);
             }
+        }
+
+        [Test]
+        public void ManagedBakeRejectsAdversarialPolystarAndFrameRangeBeforeLargeAllocation()
+        {
+            string polystar =
+                "{\"ty\":\"sr\",\"sy\":1,\"p\":{\"a\":0,\"k\":[32,32]}," +
+                "\"pt\":{\"a\":0,\"k\":100000000},\"r\":{\"a\":0,\"k\":0}," +
+                "\"or\":{\"a\":0,\"k\":20},\"ir\":{\"a\":0,\"k\":10}}," +
+                "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,1,1,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}," +
+                IdentityShapeTransform;
+            FormatException pointsError = Assert.Throws<FormatException>(() =>
+                LottieMeshBaker.Bake(
+                    JObject.Parse(Composition("Adversarial polystar", 1, polystar)),
+                    out _));
+            StringAssert.Contains("at most 4096 points", pointsError.Message);
+
+            var excessiveFrames = JObject.Parse(
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":10001," +
+                "\"w\":1,\"h\":1,\"layers\":[]}");
+            FormatException framesError = Assert.Throws<FormatException>(() =>
+                LottieMeshBaker.Bake(excessiveFrames, out _));
+            StringAssert.Contains("1 through 10000 source frames", framesError.Message);
         }
 
         [Test]

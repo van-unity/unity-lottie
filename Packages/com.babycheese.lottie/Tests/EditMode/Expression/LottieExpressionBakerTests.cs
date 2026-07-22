@@ -573,6 +573,34 @@ namespace BabyCheese.Lottie.Tests
                 Metadata("bad-range", 30d, 1d, 1d)));
         }
 
+        [Test]
+        public void Bake_AggregateSampleAndDependencyBudgetsFailBeforeEvaluation()
+        {
+            var sampled = JObject.Parse(
+                @"{""p"":{""a"":0,""k"":0,""x"":""frame""}}");
+            FormatException sampleError = Assert.Throws<FormatException>(() =>
+                LottieExpressionBaker.Bake(
+                    sampled,
+                    Metadata("sample-budget", 30d, 0d, 65537d)));
+            StringAssert.Contains("65536 aggregate sample limit", sampleError.Message);
+
+            var dependencies = new JObject();
+            for (var index = 0; index < 65; index++)
+            {
+                dependencies["p" + index] = new JObject
+                {
+                    ["a"] = 0,
+                    ["k"] = index,
+                    ["x"] = index == 64 ? "frame" : $"link('$/p{index + 1}')"
+                };
+            }
+            FormatException dependencyError = Assert.Throws<FormatException>(() =>
+                LottieExpressionBaker.Bake(
+                    dependencies,
+                    Metadata("dependency-budget", 30d, 0d, 1d)));
+            StringAssert.Contains("64 property limit", dependencyError.Message);
+        }
+
         private static LottieExpressionCompositionMetadata Metadata(
             string animationId,
             double frameRate,

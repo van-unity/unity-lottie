@@ -606,8 +606,17 @@ namespace BabyCheese.Lottie.Editor
                         context.DependsOnSourceAsset(dependencies[index]);
                 }
             }
-            var sourceBytes = File.ReadAllBytes(context.assetPath);
             var extension = Path.GetExtension(context.assetPath);
+            byte[] sourceBytes;
+            try
+            {
+                sourceBytes = LottieContainer.ReadSourceFile(context.assetPath);
+            }
+            catch (FormatException exception)
+            {
+                ImportInvalidLottie(context, exception.Message);
+                return;
+            }
             LottieContainerContent container;
             try
             {
@@ -2386,18 +2395,11 @@ namespace BabyCheese.Lottie.Editor
             bool isLottie;
             try
             {
-                var sourceBytes = File.ReadAllBytes(assetPath);
-                try
-                {
-                    LottieContainer.Read(".json", sourceBytes);
-                    isLottie = true;
-                }
-                catch (FormatException)
-                {
-                    isLottie = LottieContainer.LooksLikeLottieJson(sourceBytes);
-                }
+                byte[] sourceBytes = LottieContainer.ReadSourceFile(assetPath);
+                isLottie = LottieContainer.LooksLikeLottieJson(sourceBytes);
             }
             catch (Exception exception) when (
+                exception is FormatException ||
                 exception is IOException || exception is UnauthorizedAccessException)
             {
                 Debug.LogWarning($"Could not inspect JSON asset '{assetPath}' for Lottie content: {exception.Message}");

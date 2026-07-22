@@ -53,6 +53,29 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void RawSourceBudgetRejectsOversizedFileBeforeReadingIt()
+        {
+            string path = Path.Combine(
+                Path.GetTempPath(),
+                "BabyCheeseLottieOversized-" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
+                    stream.SetLength(LottieContainer.MaximumSourceBytes + 1L);
+
+                FormatException error = Assert.Throws<FormatException>(() =>
+                    LottieContainer.ReadSourceFile(path));
+
+                StringAssert.Contains("raw-source limit", error.Message);
+            }
+            finally
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+        }
+
+        [Test]
         public void TypedJsonModelCoversPolymorphicLayersShapesAndProperties()
         {
             const string json =
