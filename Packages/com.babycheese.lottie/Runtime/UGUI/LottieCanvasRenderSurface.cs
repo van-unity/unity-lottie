@@ -569,7 +569,7 @@ namespace BabyCheese.Lottie.UGUI
             child.localRotation = Quaternion.identity;
         }
 
-        private void EnsureCanvasChannels()
+        internal void EnsureCanvasChannels()
         {
             Canvas rootCanvas = owner.canvas;
             if (rootCanvas == null)

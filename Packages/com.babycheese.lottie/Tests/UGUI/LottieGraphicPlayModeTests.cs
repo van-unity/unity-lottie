@@ -429,6 +429,78 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(right.a, Is.GreaterThan(220));
             Assert.That(right.b, Is.GreaterThan(200));
             Assert.That(right.r, Is.LessThan(50));
+
+            graphic.color = Color.cyan;
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+            Color32[] graphicTint = Capture(
+                camera,
+                target,
+                "/tmp/lottie-canvas-hard-gradient-graphic-tint.png");
+            Color32 graphicTintLeft = graphicTint[y * target.width + Mathf.RoundToInt(
+                Mathf.Lerp(minimumX, maximumX, 0.35f))];
+            Color32 graphicTintRight = graphicTint[y * target.width + Mathf.RoundToInt(
+                Mathf.Lerp(minimumX, maximumX, 0.65f))];
+            Assert.That(graphicTintLeft.a, Is.GreaterThan(220));
+            Assert.That(graphicTintLeft.r, Is.LessThan(20));
+            Assert.That(graphicTintRight.b, Is.GreaterThan(200));
+
+            graphic.color = Color.white;
+            var eventSystemObject = Own(new GameObject(
+                "Gradient Tint Event System",
+                typeof(EventSystem)));
+            EventSystem eventSystem = eventSystemObject.GetComponent<EventSystem>();
+            var button = graphic.gameObject.AddComponent<Button>();
+            button.targetGraphic = graphic;
+            ColorBlock colors = ColorBlock.defaultColorBlock;
+            colors.pressedColor = Color.yellow;
+            colors.colorMultiplier = 1f;
+            colors.fadeDuration = 0f;
+            button.colors = colors;
+            button.OnPointerDown(new PointerEventData(eventSystem)
+            {
+                button = PointerEventData.InputButton.Left
+            });
+            graphic.SendMessage("LateUpdate", SendMessageOptions.RequireReceiver);
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+            Color32[] selectableTint = Capture(
+                camera,
+                target,
+                "/tmp/lottie-canvas-hard-gradient-selectable-tint.png");
+            Color32 selectableTintLeft = selectableTint[y * target.width + Mathf.RoundToInt(
+                Mathf.Lerp(minimumX, maximumX, 0.35f))];
+            Color32 selectableTintRight = selectableTint[y * target.width + Mathf.RoundToInt(
+                Mathf.Lerp(minimumX, maximumX, 0.65f))];
+            Assert.That(selectableTintLeft.r, Is.GreaterThan(200));
+            Assert.That(selectableTintRight.a, Is.GreaterThan(220));
+            Assert.That(selectableTintRight.b, Is.LessThan(20));
+        }
+
+        [UnityTest]
+        public IEnumerator ReparentedManagedGraphicEnablesGradientChannelsOnNewCanvas()
+        {
+            RequireGraphics();
+            LottieAsset asset = ImportGradientFixture();
+            Canvas first = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
+            Canvas second = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
+            LottieGraphic graphic = CreateGraphic(first.transform, asset, "Reparented Gradient");
+            const AdditionalCanvasShaderChannels required =
+                AdditionalCanvasShaderChannels.TexCoord1 |
+                AdditionalCanvasShaderChannels.TexCoord2 |
+                AdditionalCanvasShaderChannels.TexCoord3;
+
+            Assert.That(first.additionalShaderChannels & required, Is.EqualTo(required));
+            Assert.That(
+                second.additionalShaderChannels & required,
+                Is.EqualTo(AdditionalCanvasShaderChannels.None));
+
+            graphic.transform.SetParent(second.transform, false);
+            Canvas.ForceUpdateCanvases();
+            yield return null;
+
+            Assert.That(graphic.canvas, Is.SameAs(second));
+            Assert.That(second.additionalShaderChannels & required, Is.EqualTo(required));
         }
 
         [UnityTest]

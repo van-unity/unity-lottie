@@ -241,7 +241,7 @@ Shader "BabyCheese/Lottie/UI"
                         paintColor = SampleLottieGradient(
                             input.gradientCoordinate,
                             input.gradientSelector);
-                        paintColor.a *= input.color.a;
+                        paintColor *= input.color;
                     }
                     #if !defined(UNITY_COLORSPACE_GAMMA)
                     paintColor.rgb = LottieSrgbToLinear(paintColor.rgb);

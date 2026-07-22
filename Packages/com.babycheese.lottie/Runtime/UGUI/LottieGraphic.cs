@@ -556,6 +556,18 @@ namespace BabyCheese.Lottie.UGUI
             renderSurface?.ApplyLayout();
         }
 
+        protected override void OnCanvasHierarchyChanged()
+        {
+            base.OnCanvasHierarchyChanged();
+            renderSurface?.EnsureCanvasChannels();
+        }
+
+        protected override void OnTransformParentChanged()
+        {
+            base.OnTransformParentChanged();
+            renderSurface?.EnsureCanvasChannels();
+        }
+
         protected override void OnDidApplyAnimationProperties()
         {
             base.OnDidApplyAnimationProperties();
