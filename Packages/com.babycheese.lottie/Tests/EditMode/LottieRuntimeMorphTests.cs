@@ -168,6 +168,8 @@ namespace BabyCheese.Lottie.Tests
                 graphic.BackendPreference = LottieBackendPreference.Managed;
                 graphic.Asset = asset;
                 graphic.SeekFrame(10.25f);
+                Assert.That(graphic.HasMorphStagingMesh, Is.True);
+                Assert.That(graphic.HasSharedFrameMesh, Is.False);
 
                 var chunk = graphic.GetComponentInChildren<LottieCanvasChunkGraphic>(true);
                 Assert.That(chunk, Is.Not.Null);

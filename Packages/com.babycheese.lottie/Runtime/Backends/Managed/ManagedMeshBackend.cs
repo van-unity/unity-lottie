@@ -117,9 +117,11 @@ namespace BabyCheese.Lottie
 
                 ushort renderDrivenEligibility = 0;
                 geometryArena.TryGetRenderDrivenEligibility(out renderDrivenEligibility);
-                sharedFrameMesh = geometryArena.GetOrCreateSharedFrameMesh(
-                    $"{candidate.name} (Shared Managed IR)",
-                    renderDrivenEligibility);
+                sharedFrameMesh = surface.RequiresSharedFrameMesh
+                    ? geometryArena.GetOrCreateSharedFrameMesh(
+                        $"{candidate.name} (Shared Managed IR)",
+                        renderDrivenEligibility)
+                    : null;
                 surface.PrepareManaged(
                     geometryArena,
                     sharedFrameMesh,
@@ -140,7 +142,7 @@ namespace BabyCheese.Lottie
         public void Evaluate(float timeSeconds)
         {
             if (asset == null || geometryArena == null || !geometryArena.IsCreated ||
-                sharedFrameMesh == null || surface == null)
+                surface == null)
             {
                 return;
             }

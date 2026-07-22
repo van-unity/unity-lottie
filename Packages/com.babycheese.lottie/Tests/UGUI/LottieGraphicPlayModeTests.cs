@@ -86,9 +86,19 @@ namespace BabyCheese.Lottie.Tests
             Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
             LottieGraphic graphic = CreateGraphic(canvas.transform, asset, "Allocation");
             graphic.Pause();
+            Assert.That(
+                asset.BakedFrameCount,
+                Is.GreaterThan(LottieCanvasFrameMeshCache.MaximumCachedFrames));
+            Assert.That(graphic.HasMorphStagingMesh, Is.False);
+            Assert.That(graphic.HasSharedFrameMesh, Is.False);
 
             for (var frame = 0; frame < asset.BakedFrameCount; frame++)
                 graphic.SeekSeconds(frame / asset.FrameRate);
+            Assert.That(
+                graphic.CachedFrameCount,
+                Is.EqualTo(LottieCanvasFrameMeshCache.MaximumCachedFrames));
+            int boundedMeshCount = graphic.CachedFrameMeshCount;
+            Assert.That(boundedMeshCount, Is.GreaterThan(0));
             graphic.SeekSeconds(0f);
             int beforeUnchanged = graphic.MeshSubmissionCount;
             int vertexUploadsBeforeUnchanged = graphic.VertexUploadCount;
@@ -126,6 +136,11 @@ namespace BabyCheese.Lottie.Tests
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
             Assert.That(allocated, Is.Zero, "Warmed two-loop Canvas playback allocated managed memory.");
+            Assert.That(graphic.HasMorphStagingMesh, Is.False);
+            Assert.That(
+                graphic.CachedFrameCount,
+                Is.EqualTo(LottieCanvasFrameMeshCache.MaximumCachedFrames));
+            Assert.That(graphic.CachedFrameMeshCount, Is.EqualTo(boundedMeshCount));
             Assert.That(
                 graphic.VertexUploadCount,
                 Is.EqualTo(vertexUploadsBeforeLoop),
@@ -140,7 +155,46 @@ namespace BabyCheese.Lottie.Tests
             Debug.Log(
                 $"UGUI_TASK4_ALLOC warmed_two_loop_gc={allocated};" +
                 $"frames_per_loop={asset.BakedFrameCount};" +
-                $"unchanged_mesh_submissions={unchangedSubmissions}");
+                $"unchanged_mesh_submissions={unchangedSubmissions};" +
+                $"cached_frames={graphic.CachedFrameCount};" +
+                $"cached_meshes={graphic.CachedFrameMeshCount};morph_staging=0;aggregate=0");
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator BoundedFrameCacheRetainsDisplayedMeshesAndReleasesDisabledGraphics()
+        {
+            RequireGraphics();
+            LottieAsset asset = LoadFixture();
+            Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
+            LottieGraphic stationary = CreateGraphic(canvas.transform, asset, "Pinned Frame");
+            LottieGraphic seeking = CreateGraphic(canvas.transform, asset, "Cache Churn");
+            stationary.Pause();
+            seeking.Pause();
+            stationary.SeekSeconds(0f);
+            LottieCanvasChunkGraphic stationaryChunk =
+                stationary.GetComponentInChildren<LottieCanvasChunkGraphic>(true);
+            Mesh stationaryMesh = stationaryChunk.DirectMesh;
+            uint stationaryHash = MeshContentHash(stationaryMesh);
+
+            for (var frame = 1; frame < asset.BakedFrameCount; frame++)
+                seeking.SeekSeconds(frame / asset.FrameRate);
+
+            Assert.That(stationaryChunk.DirectMesh, Is.SameAs(stationaryMesh));
+            Assert.That(MeshContentHash(stationaryMesh), Is.EqualTo(stationaryHash));
+            Assert.That(
+                seeking.CachedFrameCount,
+                Is.EqualTo(LottieCanvasFrameMeshCache.MaximumCachedFrames));
+            int meshCount = seeking.CachedFrameMeshCount;
+
+            stationary.gameObject.SetActive(false);
+            for (var frame = 0; frame < asset.BakedFrameCount; frame++)
+                seeking.SeekSeconds(frame / asset.FrameRate);
+
+            Assert.That(
+                seeking.CachedFrameCount,
+                Is.EqualTo(LottieCanvasFrameMeshCache.MaximumCachedFrames));
+            Assert.That(seeking.CachedFrameMeshCount, Is.EqualTo(meshCount));
             yield return null;
         }
 
@@ -1092,6 +1146,28 @@ namespace BabyCheese.Lottie.Tests
                 hash = (hash ^ pixels[index].b) * 16777619u;
                 hash = (hash ^ pixels[index].a) * 16777619u;
             }
+            return hash;
+        }
+
+        private static uint MeshContentHash(Mesh mesh)
+        {
+            Vector3[] positions = mesh.vertices;
+            Color32[] colors = mesh.colors32;
+            int[] meshIndices = mesh.GetIndices(0);
+            var hash = 2166136261u;
+            for (var index = 0; index < positions.Length; index++)
+            {
+                hash = (hash ^ (uint)positions[index].GetHashCode()) * 16777619u;
+                if (index < colors.Length)
+                {
+                    hash = (hash ^ colors[index].r) * 16777619u;
+                    hash = (hash ^ colors[index].g) * 16777619u;
+                    hash = (hash ^ colors[index].b) * 16777619u;
+                    hash = (hash ^ colors[index].a) * 16777619u;
+                }
+            }
+            for (var index = 0; index < meshIndices.Length; index++)
+                hash = (hash ^ (uint)meshIndices[index]) * 16777619u;
             return hash;
         }
 

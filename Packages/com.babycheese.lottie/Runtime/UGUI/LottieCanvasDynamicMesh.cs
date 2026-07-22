@@ -37,7 +37,6 @@ namespace BabyCheese.Lottie.UGUI
         private NativeArray<LottieCanvasVertex> sourceVertices;
         private NativeArray<LottieCanvasVertex> baseVertices;
         private NativeArray<uint> sourceIndices;
-        private NativeArray<ushort> sourceIndices16;
         private NativeArray<LottieCanvasVertex> chunkVertices;
         private NativeArray<ushort> chunkIndices;
         private int[] remap;
@@ -64,28 +63,32 @@ namespace BabyCheese.Lottie.UGUI
                 throw new ArgumentOutOfRangeException(nameof(maximumIndexCount));
             int vertexCapacity = Math.Max(1, maximumVertexCount);
             int indexCapacity = Math.Max(3, maximumIndexCount);
-            sourceVertices = new NativeArray<LottieCanvasVertex>(
-                vertexCapacity,
-                Allocator.Persistent,
-                NativeArrayOptions.UninitializedMemory);
-            sourceIndices = new NativeArray<uint>(
-                indexCapacity,
-                Allocator.Persistent,
-                NativeArrayOptions.UninitializedMemory);
-            sourceIndices16 = new NativeArray<ushort>(
-                indexCapacity,
-                Allocator.Persistent,
-                NativeArrayOptions.UninitializedMemory);
-            chunkVertices = new NativeArray<LottieCanvasVertex>(
-                Math.Min(vertexCapacity, LottieCanvasFrameMeshCache.MaximumVerticesPerChunk),
-                Allocator.Persistent,
-                NativeArrayOptions.UninitializedMemory);
-            chunkIndices = new NativeArray<ushort>(
-                indexCapacity,
-                Allocator.Persistent,
-                NativeArrayOptions.UninitializedMemory);
-            remap = new int[vertexCapacity];
-            stamps = new int[vertexCapacity];
+            try
+            {
+                sourceVertices = new NativeArray<LottieCanvasVertex>(
+                    vertexCapacity,
+                    Allocator.Persistent,
+                    NativeArrayOptions.UninitializedMemory);
+                sourceIndices = new NativeArray<uint>(
+                    indexCapacity,
+                    Allocator.Persistent,
+                    NativeArrayOptions.UninitializedMemory);
+                chunkVertices = new NativeArray<LottieCanvasVertex>(
+                    Math.Min(vertexCapacity, LottieCanvasFrameMeshCache.MaximumVerticesPerChunk),
+                    Allocator.Persistent,
+                    NativeArrayOptions.UninitializedMemory);
+                chunkIndices = new NativeArray<ushort>(
+                    indexCapacity,
+                    Allocator.Persistent,
+                    NativeArrayOptions.UninitializedMemory);
+                remap = new int[vertexCapacity];
+                stamps = new int[vertexCapacity];
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
         internal static LottieCanvasDynamicMesh CreateRenderDriven(
@@ -211,9 +214,8 @@ namespace BabyCheese.Lottie.UGUI
                     NativeArray<ushort> indexData = meshData.GetIndexData<ushort>();
                     for (var index = 0; index < nextIndexCount; index++)
                     {
-                        ushort sourceValue = indexData[subMesh.indexStart + index];
-                        sourceIndices16[index] = sourceValue;
-                        uint value = sourceValue + (uint)subMesh.baseVertex;
+                        uint value = (uint)indexData[subMesh.indexStart + index] +
+                                     (uint)subMesh.baseVertex;
                         if (!topologyChanged && sourceIndices[index] != value)
                             topologyChanged = true;
                         sourceIndices[index] = value;
@@ -233,7 +235,6 @@ namespace BabyCheese.Lottie.UGUI
             indexCapacities.Clear();
             if (chunkIndices.IsCreated) chunkIndices.Dispose();
             if (chunkVertices.IsCreated) chunkVertices.Dispose();
-            if (sourceIndices16.IsCreated) sourceIndices16.Dispose();
             if (sourceIndices.IsCreated) sourceIndices.Dispose();
             if (baseVertices.IsCreated) baseVertices.Dispose();
             if (sourceVertices.IsCreated) sourceVertices.Dispose();

@@ -38,7 +38,6 @@ namespace BabyCheese.Lottie.UGUI
 
         private LottieAsset asset;
         private LottieGeometryArena geometryArena;
-        private Mesh sharedFrameMesh;
         private Material preparedMaterial;
         private Material managedMaterial;
         private Material nativeMaterial;
@@ -50,6 +49,7 @@ namespace BabyCheese.Lottie.UGUI
         private LottieCanvasChunkGraphic backgroundGraphic;
         private Mesh backgroundMesh;
         private Mesh[] staticMeshes = Array.Empty<Mesh>();
+        private int staticMeshCount;
         private int displayedFrame = -1;
         private bool renderDrivenDirty;
         private Color32 appliedBackgroundColor;
@@ -61,6 +61,8 @@ namespace BabyCheese.Lottie.UGUI
         {
             this.owner = owner != null ? owner : throw new ArgumentNullException(nameof(owner));
         }
+
+        public bool RequiresSharedFrameMesh => false;
 
         internal int VertexCount
         {
@@ -99,6 +101,10 @@ namespace BabyCheese.Lottie.UGUI
         internal long IndexUploadBytes =>
             (renderDrivenMesh?.IndexUploadBytes ?? 0L) + (morphMesh?.IndexUploadBytes ?? 0L);
         internal int MaterialSubmissionCount { get; private set; }
+        internal bool HasMorphStagingMesh => morphMesh != null;
+        internal int CachedFrameCount => geometryArena?.CachedCanvasFrameCount ?? 0;
+        internal int CachedFrameMeshCount => geometryArena?.CachedCanvasFrameMeshCount ?? 0;
+        internal bool HasSharedFrameMesh => geometryArena?.HasSharedFrameMesh ?? false;
 
         internal int TextureSubmissionCount
         {
@@ -153,7 +159,6 @@ namespace BabyCheese.Lottie.UGUI
             asset = candidate;
             canvasMeshName = candidate != null ? candidate.name + " Canvas" : "Lottie Canvas";
             geometryArena = null;
-            sharedFrameMesh = null;
             preparedMaterial = null;
             managedMaterial = null;
             usesMaterialOverride = false;
@@ -198,7 +203,6 @@ namespace BabyCheese.Lottie.UGUI
             string gradientName)
         {
             geometryArena = arena ?? throw new ArgumentNullException(nameof(arena));
-            sharedFrameMesh = aggregateMesh ?? throw new ArgumentNullException(nameof(aggregateMesh));
             if (preparedMaterial == null)
                 throw new InvalidOperationException("The Lottie Canvas material is not prepared.");
 
@@ -207,24 +211,21 @@ namespace BabyCheese.Lottie.UGUI
                 gradientName);
             ushort eligibility = 0;
             geometryArena.TryGetRenderDrivenEligibility(out eligibility);
-            if (eligibility != 0)
+            try
             {
-                renderDrivenMesh = LottieCanvasDynamicMesh.CreateRenderDriven(
-                    geometryArena,
-                    eligibility);
-                renderDrivenDirty = true;
+                if (eligibility != 0)
+                {
+                    renderDrivenMesh = LottieCanvasDynamicMesh.CreateRenderDriven(
+                        geometryArena,
+                        eligibility);
+                    renderDrivenDirty = true;
+                }
             }
-            morphMesh = new LottieCanvasDynamicMesh(
-                geometryArena.HasMorphIr
-                    ? Mathf.Max(
-                        geometryArena.Header.MaxVertexCount,
-                        geometryArena.MorphHeader.MaximumVertexCount)
-                    : geometryArena.Header.MaxVertexCount,
-                geometryArena.HasMorphIr
-                    ? Mathf.Max(
-                        geometryArena.Header.MaxIndexCount,
-                        geometryArena.MorphHeader.MaximumIndexCount)
-                    : geometryArena.Header.MaxIndexCount);
+            catch
+            {
+                ReleaseDynamicMeshes();
+                throw;
+            }
             displayedFrame = -1;
             ApplyGraphicState();
         }
@@ -251,14 +252,29 @@ namespace BabyCheese.Lottie.UGUI
 
         public void PresentManaged(Mesh mesh, int frameIndex, bool useFrameSelection)
         {
-            if (mesh == null)
-                throw new ArgumentNullException(nameof(mesh));
             if (geometryArena == null || managedMaterial == null)
                 throw new InvalidOperationException("Managed Canvas output was not prepared.");
 
             if (!useFrameSelection)
             {
+                if (mesh == null)
+                    throw new ArgumentNullException(nameof(mesh));
+                if (morphMesh == null)
+                {
+                    morphMesh = new LottieCanvasDynamicMesh(
+                        geometryArena.HasMorphIr
+                            ? Mathf.Max(
+                                geometryArena.Header.MaxVertexCount,
+                                geometryArena.MorphHeader.MaximumVertexCount)
+                            : geometryArena.Header.MaxVertexCount,
+                        geometryArena.HasMorphIr
+                            ? Mathf.Max(
+                                geometryArena.Header.MaxIndexCount,
+                                geometryArena.MorphHeader.MaximumIndexCount)
+                            : geometryArena.Header.MaxIndexCount);
+                }
                 morphMesh.UpdateFromMesh(mesh);
+                ReleaseDisplayedFrame();
                 displayedFrame = -1;
                 PresentMorphMeshes();
                 return;
@@ -268,10 +284,13 @@ namespace BabyCheese.Lottie.UGUI
             geometryArena.TryGetRenderDrivenEligibility(out eligibility);
             if (displayedFrame != frameIndex)
             {
+                ReleaseDisplayedFrame();
+                displayedFrame = -1;
                 staticMeshes = geometryArena.GetOrCreateCanvasFrameMeshes(
                     frameIndex,
                     eligibility,
-                    canvasMeshName);
+                    canvasMeshName,
+                    out staticMeshCount);
                 displayedFrame = frameIndex;
             }
             var renderDrivenUpdated = false;
@@ -369,7 +388,9 @@ namespace BabyCheese.Lottie.UGUI
 
         public void ClearOutput()
         {
+            ReleaseDisplayedFrame();
             staticMeshes = Array.Empty<Mesh>();
+            staticMeshCount = 0;
             displayedFrame = -1;
             for (var index = 0; index < contentGraphics.Count; index++)
             {
@@ -438,7 +459,6 @@ namespace BabyCheese.Lottie.UGUI
             backgroundGraphic = null;
             asset = null;
             geometryArena = null;
-            sharedFrameMesh = null;
             preparedMaterial = null;
             managedMaterial = null;
             usesMaterialOverride = false;
@@ -447,13 +467,13 @@ namespace BabyCheese.Lottie.UGUI
         private void PresentBakedMeshes(bool renderDrivenUpdated)
         {
             int dynamicCount = renderDrivenMesh?.ActiveChunkCount ?? 0;
-            int required = staticMeshes.Length + dynamicCount;
-            for (var index = 0; index < staticMeshes.Length; index++)
+            int required = staticMeshCount + dynamicCount;
+            for (var index = 0; index < staticMeshCount; index++)
                 SetContentMesh(index, staticMeshes[index], false);
             for (var index = 0; index < dynamicCount; index++)
             {
                 SetContentMesh(
-                    staticMeshes.Length + index,
+                    staticMeshCount + index,
                     renderDrivenMesh.GetChunk(index),
                     renderDrivenUpdated);
             }
@@ -638,6 +658,12 @@ namespace BabyCheese.Lottie.UGUI
             morphMesh?.Dispose();
             morphMesh = null;
             renderDrivenDirty = false;
+        }
+
+        private void ReleaseDisplayedFrame()
+        {
+            if (displayedFrame >= 0)
+                geometryArena?.ReleaseCanvasFrameMeshes(displayedFrame);
         }
 
         private void ReleaseNativePresentation()

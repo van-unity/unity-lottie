@@ -40,6 +40,7 @@ namespace BabyCheese.Lottie
 
         internal const int MaximumVerticesPerChunk = ushort.MaxValue;
         internal const int VertexStride = 36;
+        internal const int MaximumCachedFrames = 32;
 
         internal static readonly VertexAttributeDescriptor[] VertexLayout =
         {
@@ -52,7 +53,33 @@ namespace BabyCheese.Lottie
 
         private readonly LottieGeometryArena arena;
         private readonly ushort renderDrivenEligibility;
-        private readonly Dictionary<int, Mesh[]> frames = new Dictionary<int, Mesh[]>();
+        private readonly Dictionary<int, int> frameSlots = new Dictionary<int, int>();
+        private readonly List<Mesh[]> slotMeshes = new List<Mesh[]>(MaximumCachedFrames);
+        private readonly List<int> slotMeshCounts = new List<int>(MaximumCachedFrames);
+        private readonly List<int> slotFrameIndices = new List<int>(MaximumCachedFrames);
+        private readonly List<int> slotReferenceCounts = new List<int>(MaximumCachedFrames);
+        private readonly List<ulong> slotLastUses = new List<ulong>(MaximumCachedFrames);
+        private readonly List<LottieCanvasVertex> vertices = new List<LottieCanvasVertex>();
+        private readonly List<ushort> indices = new List<ushort>();
+        private readonly Dictionary<int, ushort> remap = new Dictionary<int, ushort>();
+        private ulong useSequence;
+
+        internal int CachedFrameCount => frameSlots.Count;
+
+        internal int MeshCount
+        {
+            get
+            {
+                var count = 0;
+                for (var slot = 0; slot < slotMeshes.Count; slot++)
+                {
+                    Mesh[] meshes = slotMeshes[slot];
+                    for (var index = 0; index < meshes.Length; index++)
+                        count += meshes[index] != null ? 1 : 0;
+                }
+                return count;
+            }
+        }
 
         internal LottieCanvasFrameMeshCache(
             LottieGeometryArena arena,
@@ -62,31 +89,142 @@ namespace BabyCheese.Lottie
             this.renderDrivenEligibility = renderDrivenEligibility;
         }
 
-        internal Mesh[] GetOrCreateFrame(int frameIndex, string name)
+        internal Mesh[] GetOrCreateFrame(int frameIndex, string name, out int meshCount)
         {
             if (!arena.IsCreated)
                 throw new ObjectDisposedException(nameof(LottieGeometryArena));
             if ((uint)frameIndex >= (uint)arena.Header.FrameCount)
                 throw new ArgumentOutOfRangeException(nameof(frameIndex));
-            if (frames.TryGetValue(frameIndex, out Mesh[] cached))
-                return cached;
+            if (frameSlots.TryGetValue(frameIndex, out int cachedSlot))
+            {
+                slotReferenceCounts[cachedSlot]++;
+                slotLastUses[cachedSlot] = ++useSequence;
+                meshCount = slotMeshCounts[cachedSlot];
+                return slotMeshes[cachedSlot];
+            }
 
-            Mesh[] meshes = BuildFrame(frameIndex, name);
-            frames.Add(frameIndex, meshes);
+            int slot = SelectSlot();
+            int previousFrame = slotFrameIndices[slot];
+            if (previousFrame >= 0)
+                frameSlots.Remove(previousFrame);
+            Mesh[] meshes = slotMeshes[slot];
+            meshCount = BuildFrame(frameIndex, name, ref meshes);
+            slotMeshes[slot] = meshes;
+            slotMeshCounts[slot] = meshCount;
+            slotFrameIndices[slot] = frameIndex;
+            slotReferenceCounts[slot] = 1;
+            slotLastUses[slot] = ++useSequence;
+            frameSlots.Add(frameIndex, slot);
             return meshes;
+        }
+
+        internal void ReleaseFrame(int frameIndex)
+        {
+            if (!frameSlots.TryGetValue(frameIndex, out int slot))
+                return;
+            if (slotReferenceCounts[slot] <= 0)
+                throw new InvalidOperationException($"Canvas frame {frameIndex} was released twice.");
+            slotReferenceCounts[slot]--;
+            while (frameSlots.Count > MaximumCachedFrames)
+            {
+                int releasedSlot = FindOldestUnreferencedSlot();
+                if (releasedSlot < 0)
+                    break;
+                ReleaseSlot(releasedSlot);
+            }
         }
 
         public void Dispose()
         {
-            foreach (Mesh[] meshes in frames.Values)
+            for (var slot = 0; slot < slotMeshes.Count; slot++)
             {
+                Mesh[] meshes = slotMeshes[slot];
                 for (var index = 0; index < meshes.Length; index++)
                     DestroyUnityObject(meshes[index]);
             }
-            frames.Clear();
+            frameSlots.Clear();
+            slotMeshes.Clear();
+            slotMeshCounts.Clear();
+            slotFrameIndices.Clear();
+            slotReferenceCounts.Clear();
+            slotLastUses.Clear();
+            vertices.Clear();
+            indices.Clear();
+            remap.Clear();
+            useSequence = 0;
         }
 
-        private Mesh[] BuildFrame(int frameIndex, string name)
+        private int SelectSlot()
+        {
+            if (frameSlots.Count < MaximumCachedFrames)
+            {
+                for (var existingSlot = 0;
+                     existingSlot < slotFrameIndices.Count;
+                     existingSlot++)
+                {
+                    if (slotFrameIndices[existingSlot] < 0)
+                        return existingSlot;
+                }
+                int slot = slotMeshes.Count;
+                slotMeshes.Add(Array.Empty<Mesh>());
+                slotMeshCounts.Add(0);
+                slotFrameIndices.Add(-1);
+                slotReferenceCounts.Add(0);
+                slotLastUses.Add(0);
+                return slot;
+            }
+
+            int oldestSlot = FindOldestUnreferencedSlot();
+            if (oldestSlot >= 0)
+                return oldestSlot;
+
+            for (var emptySlot = 0; emptySlot < slotFrameIndices.Count; emptySlot++)
+            {
+                if (slotFrameIndices[emptySlot] < 0)
+                    return emptySlot;
+            }
+            int overflowSlot = slotMeshes.Count;
+            slotMeshes.Add(Array.Empty<Mesh>());
+            slotMeshCounts.Add(0);
+            slotFrameIndices.Add(-1);
+            slotReferenceCounts.Add(0);
+            slotLastUses.Add(0);
+            return overflowSlot;
+        }
+
+        private int FindOldestUnreferencedSlot()
+        {
+            var oldestSlot = -1;
+            ulong oldestUse = ulong.MaxValue;
+            for (var slot = 0; slot < slotLastUses.Count; slot++)
+            {
+                if (slotFrameIndices[slot] < 0 || slotReferenceCounts[slot] != 0 ||
+                    slotLastUses[slot] >= oldestUse)
+                {
+                    continue;
+                }
+                oldestUse = slotLastUses[slot];
+                oldestSlot = slot;
+            }
+            return oldestSlot;
+        }
+
+        private void ReleaseSlot(int slot)
+        {
+            int frameIndex = slotFrameIndices[slot];
+            if (frameIndex >= 0)
+                frameSlots.Remove(frameIndex);
+            Mesh[] meshes = slotMeshes[slot];
+            for (var index = 0; index < meshes.Length; index++)
+                DestroyUnityObject(meshes[index]);
+            slotMeshes[slot] = Array.Empty<Mesh>();
+            slotMeshCounts[slot] = 0;
+            slotFrameIndices[slot] = -1;
+            slotReferenceCounts[slot] = 0;
+            slotLastUses[slot] = 0;
+        }
+
+        private int BuildFrame(int frameIndex, string name, ref Mesh[] meshes)
         {
 #if ENABLE_PROFILER
             using var marker = DecodeMarker.Auto();
@@ -103,11 +241,15 @@ namespace BabyCheese.Lottie
                     $"Baked Lottie IR frame {frameIndex} has a non-triangular index count.");
             }
 
-            var meshes = new List<Mesh>();
-            var vertices = new List<LottieCanvasVertex>(
-                Math.Min(frame.VertexCount, MaximumVerticesPerChunk));
-            var indices = new List<ushort>(Math.Min(frame.IndexCount, MaximumVerticesPerChunk));
-            var remap = new Dictionary<int, ushort>(vertices.Capacity);
+            vertices.Clear();
+            indices.Clear();
+            remap.Clear();
+            if (vertices.Capacity < Math.Min(frame.VertexCount, MaximumVerticesPerChunk))
+                vertices.Capacity = Math.Min(frame.VertexCount, MaximumVerticesPerChunk);
+            if (indices.Capacity < frame.IndexCount)
+                indices.Capacity = frame.IndexCount;
+            remap.EnsureCapacity(Math.Min(frame.VertexCount, MaximumVerticesPerChunk));
+            var meshCount = 0;
 
             for (var sourceIndexOffset = 0;
                  sourceIndexOffset < frame.IndexCount;
@@ -139,7 +281,13 @@ namespace BabyCheese.Lottie
                 if (vertices.Count > 0 &&
                     vertices.Count + newVertexCount > MaximumVerticesPerChunk)
                 {
-                    meshes.Add(CreateMesh(vertices, indices, header, name, meshes.Count));
+                    UploadMesh(
+                        ref meshes,
+                        meshCount++,
+                        vertices,
+                        indices,
+                        header,
+                        name);
                     vertices.Clear();
                     indices.Clear();
                     remap.Clear();
@@ -151,8 +299,16 @@ namespace BabyCheese.Lottie
             }
 
             if (indices.Count > 0)
-                meshes.Add(CreateMesh(vertices, indices, header, name, meshes.Count));
-            return meshes.ToArray();
+            {
+                UploadMesh(
+                    ref meshes,
+                    meshCount++,
+                    vertices,
+                    indices,
+                    header,
+                    name);
+            }
+            return meshCount;
         }
 
         private bool IsStaticVertex(in LottieBakedIrFrame frame, int vertexIndex)
@@ -224,19 +380,28 @@ namespace BabyCheese.Lottie
             };
         }
 
-        private static Mesh CreateMesh(
+        private static void UploadMesh(
+            ref Mesh[] meshes,
+            int chunkIndex,
             List<LottieCanvasVertex> vertices,
             List<ushort> indices,
             in LottieBakedIrHeader header,
-            string name,
-            int chunkIndex)
+            string name)
         {
-            var mesh = new Mesh
+            if (chunkIndex >= meshes.Length)
+                Array.Resize(ref meshes, Math.Max(chunkIndex + 1, Math.Max(1, meshes.Length * 2)));
+            Mesh mesh = meshes[chunkIndex];
+            bool created = mesh == null;
+            if (created)
             {
-                name = $"{name} Frame Chunk {chunkIndex}",
-                hideFlags = HideFlags.DontSave,
-                indexFormat = IndexFormat.UInt16
-            };
+                mesh = new Mesh
+                {
+                    hideFlags = HideFlags.DontSave,
+                    indexFormat = IndexFormat.UInt16
+                };
+                meshes[chunkIndex] = mesh;
+            }
+            mesh.name = $"{name} Frame Chunk {chunkIndex}";
             try
             {
                 mesh.SetVertexBufferParams(vertices.Count, VertexLayout);
@@ -271,11 +436,14 @@ namespace BabyCheese.Lottie
                     },
                     flags);
                 mesh.bounds = bounds;
-                return mesh;
             }
             catch
             {
-                DestroyUnityObject(mesh);
+                if (created)
+                {
+                    DestroyUnityObject(mesh);
+                    meshes[chunkIndex] = null;
+                }
                 throw;
             }
         }

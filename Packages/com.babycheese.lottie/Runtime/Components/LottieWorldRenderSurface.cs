@@ -6,6 +6,7 @@ namespace BabyCheese.Lottie
 {
     internal sealed class LottieWorldRenderSurface : ILottieRenderSurface
     {
+        public bool RequiresSharedFrameMesh => true;
         private const float PixelsPerUnit = 100f;
         private const string DefaultUnlitMaterialResourcePath = "BabyCheese/LottieDefault";
         private const string DefaultLitMaterialResourcePath = "BabyCheese/LottieLit";

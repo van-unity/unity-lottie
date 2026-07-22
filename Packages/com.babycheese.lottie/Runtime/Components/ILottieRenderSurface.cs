@@ -4,6 +4,7 @@ namespace BabyCheese.Lottie
 {
     internal interface ILottieRenderSurface
     {
+        bool RequiresSharedFrameMesh { get; }
         bool Prepare(LottieAsset asset);
         void PrepareManaged(
             LottieGeometryArena geometryArena,

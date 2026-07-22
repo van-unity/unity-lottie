@@ -460,6 +460,10 @@ namespace BabyCheese.Lottie.UGUI
         internal long IndexUploadBytes => RenderSurface.IndexUploadBytes;
         internal int MaterialSubmissionCount => RenderSurface.MaterialSubmissionCount;
         internal int TextureSubmissionCount => RenderSurface.TextureSubmissionCount;
+        internal bool HasMorphStagingMesh => RenderSurface.HasMorphStagingMesh;
+        internal int CachedFrameCount => RenderSurface.CachedFrameCount;
+        internal int CachedFrameMeshCount => RenderSurface.CachedFrameMeshCount;
+        internal bool HasSharedFrameMesh => RenderSurface.HasSharedFrameMesh;
         internal int VertexDirtyCount => ownerVertexDirtyCount + RenderSurface.VertexDirtyCount;
         internal int MaterialDirtyCount => ownerMaterialDirtyCount + RenderSurface.MaterialDirtyCount;
         internal int LayoutDirtyCount => ownerLayoutDirtyCount + RenderSurface.LayoutDirtyCount;

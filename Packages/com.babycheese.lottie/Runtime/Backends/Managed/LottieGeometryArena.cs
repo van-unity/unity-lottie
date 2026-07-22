@@ -26,6 +26,9 @@ namespace BabyCheese.Lottie
         internal int MorphDataOffset { get; }
         internal LottieMorphIrHeader MorphHeader { get; }
         internal bool HasMorphIr => MorphDataOffset < Header.TotalLength;
+        internal bool HasSharedFrameMesh => sharedFrameMesh != null;
+        internal int CachedCanvasFrameCount => canvasFrameMeshes?.CachedFrameCount ?? 0;
+        internal int CachedCanvasFrameMeshCount => canvasFrameMeshes?.MeshCount ?? 0;
         internal NativeArray<byte> PropertyBytes => propertyBytes;
         internal LottiePropertyIrHeader PropertyHeader { get; }
         internal bool IsCreated => bytes.IsCreated;
@@ -81,7 +84,8 @@ namespace BabyCheese.Lottie
         internal Mesh[] GetOrCreateCanvasFrameMeshes(
             int frameIndex,
             ushort eligibility,
-            string name)
+            string name,
+            out int meshCount)
         {
             if (canvasFrameMeshes == null)
             {
@@ -93,7 +97,12 @@ namespace BabyCheese.Lottie
                 throw new InvalidOperationException(
                     "Canvas managed geometry requested an inconsistent render-driven eligibility mask.");
             }
-            return canvasFrameMeshes.GetOrCreateFrame(frameIndex, name);
+            return canvasFrameMeshes.GetOrCreateFrame(frameIndex, name, out meshCount);
+        }
+
+        internal void ReleaseCanvasFrameMeshes(int frameIndex)
+        {
+            canvasFrameMeshes?.ReleaseFrame(frameIndex);
         }
 
         internal Material GetOrCreateGradientMaterial(Material source, string name)
