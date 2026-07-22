@@ -21,7 +21,8 @@ namespace BabyCheese.Lottie.Tests
 
     public sealed class LottieGraphicInteractionTests
     {
-        private const string FixturePath = "Assets/TestLottie/Juggling ball.lottie";
+        private const string FixturePath =
+            "Packages/com.babycheese.lottie/Tests/Fixtures/JugglingBall.json";
         private readonly List<Object> owned = new List<Object>();
 
         [TearDown]

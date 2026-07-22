@@ -28,6 +28,21 @@ and IL2CPP/AOT players. Runtime interop uses source-generated
 `[LibraryImport]`; editor-only Jint and font-subsetting code do not enter player
 assemblies.
 
+## Installation
+
+Install the tagged package from **Window > Package Management > Package
+Manager > + > Install package from git URL** with:
+
+```text
+https://github.com/van-unity/unity-lottie.git?path=/Packages/com.babycheese.lottie#v0.5.0
+```
+
+For an offline or internally mirrored release, install the packed
+`com.babycheese.lottie-0.5.0.tgz` through the same menu, or reference its
+absolute `file:` URL from the project's `Packages/manifest.json`. Do not copy
+only `Runtime/`: the package's shaders, platform plugins, linker data, and
+declared UPM dependencies are part of the supported installation.
+
 ## Import and play
 
 1. Add `com.babycheese.lottie` to a Unity 6 URP project.
@@ -744,7 +759,10 @@ The `World-Space Playback` sample can be imported through Package Manager.
 
 ## Verification status
 
-Package `0.4.0` verification used Unity `6000.3.10f1`. The accepted Task 8
+Package `0.5.0` verification used Unity `6000.3.10f1`. The audit-remediation
+candidate passed its focused source and clean packed-package gates before the
+version was updated; current integration totals and artifact identity are
+recorded in [RUN_REPORT.md](RUN_REPORT.md). The accepted Task 8
 correction ran 404 EditMode tests (389 passed, 15 intentional skips) and 105/105
 Metal PlayMode tests; the focused UGUI PlayMode suite passed 16/16. Two clean,
 external new-user UGUI sample projects also passed: the fallback configuration

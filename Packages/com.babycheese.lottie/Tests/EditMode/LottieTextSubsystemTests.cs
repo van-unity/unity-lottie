@@ -22,6 +22,8 @@ namespace BabyCheese.Lottie.Tests
         private const string DynamicProbePath = "Assets/__BabyCheeseDynamicTextProbe.lottie";
         private const string ExpressionProbePath = "Assets/__BabyCheeseExpressionTextProbe.tgs";
         private const string FontMapProbePath = "Assets/__BabyCheeseTextFontMap.asset";
+        private const string PackageFixturePath =
+            "Packages/com.babycheese.lottie/Tests/Fixtures/JugglingBall.json";
 
         [TearDown]
         public void DeleteImporterProbes()
@@ -893,7 +895,12 @@ namespace BabyCheese.Lottie.Tests
                 Is.EqualTo(2));
 
 #if UNITY_EDITOR_OSX
-            LottieAsset golden = GoldenTestAsset.LoadValid(out _);
+            LottieAsset golden = AssetDatabase.LoadAssetAtPath<LottieAsset>(PackageFixturePath);
+            Assert.That(
+                golden,
+                Is.Not.Null,
+                $"Missing package test fixture '{PackageFixturePath}'.");
+            Assert.That(golden.IsValid, Is.True, golden.ImportDiagnostic);
             var asset = ScriptableObject.CreateInstance<LottieAsset>();
             var renderObject = new GameObject("Large Static Text Selector Test");
             try
@@ -1030,8 +1037,12 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(bake.Plan.IsComplete, Is.True, Join(bake.Plan.Diagnostics));
             Assert.That(bake.RequiresDedicatedRuntimeText, Is.False, Join(bake.Plan.Diagnostics));
 
-            LogAssert.Expect(LogType.Log, new Regex("^Lottie import 'Assets/TestLottie/"));
-            LottieAsset golden = GoldenTestAsset.LoadValid(out _);
+            LottieAsset golden = AssetDatabase.LoadAssetAtPath<LottieAsset>(PackageFixturePath);
+            Assert.That(
+                golden,
+                Is.Not.Null,
+                $"Missing package test fixture '{PackageFixturePath}'.");
+            Assert.That(golden.IsValid, Is.True, golden.ImportDiagnostic);
             var asset = ScriptableObject.CreateInstance<LottieAsset>();
             var renderObject = new GameObject("Static Complex Text ThorVG Test");
             try

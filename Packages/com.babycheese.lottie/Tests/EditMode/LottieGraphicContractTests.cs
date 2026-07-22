@@ -15,7 +15,8 @@ namespace BabyCheese.Lottie.Tests
 {
     public sealed class LottieGraphicContractTests
     {
-        private const string FixturePath = "Assets/TestLottie/Juggling ball.lottie";
+        private const string FixturePath =
+            "Packages/com.babycheese.lottie/Tests/Fixtures/JugglingBall.json";
 
         [Test]
         public void PublicComponentUsesCanvasOnlyAndDefaultsToAspectFit()

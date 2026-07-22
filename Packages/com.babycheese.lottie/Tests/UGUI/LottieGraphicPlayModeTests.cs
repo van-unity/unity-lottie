@@ -19,7 +19,9 @@ namespace BabyCheese.Lottie.Tests
 {
     public sealed class LottieGraphicPlayModeTests
     {
-        private const string FixturePath = "Assets/TestLottie/Juggling ball.lottie";
+        private const string FixturePath =
+            "Packages/com.babycheese.lottie/Tests/Fixtures/JugglingBall.json";
+        private const string CacheFixturePath = "Assets/__BabyCheeseCanvasCacheProbe.json";
         private const string GradientFixturePath =
             "Assets/__BabyCheeseCanvasGradientVisual.json";
         private readonly List<Object> owned = new List<Object>();
@@ -35,6 +37,8 @@ namespace BabyCheese.Lottie.Tests
             owned.Clear();
             if (File.Exists(GradientFixturePath))
                 AssetDatabase.DeleteAsset(GradientFixturePath);
+            if (File.Exists(CacheFixturePath))
+                AssetDatabase.DeleteAsset(CacheFixturePath);
         }
 
         [UnityTest]
@@ -82,7 +86,7 @@ namespace BabyCheese.Lottie.Tests
         public IEnumerator CachedPlaybackIsZeroGcAndUnchangedPresentationDoesNotResubmit()
         {
             RequireGraphics();
-            LottieAsset asset = LoadFixture();
+            LottieAsset asset = ImportCacheFixture();
             Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
             LottieGraphic graphic = CreateGraphic(canvas.transform, asset, "Allocation");
             graphic.Pause();
@@ -165,7 +169,7 @@ namespace BabyCheese.Lottie.Tests
         public IEnumerator BoundedFrameCacheRetainsDisplayedMeshesAndReleasesDisabledGraphics()
         {
             RequireGraphics();
-            LottieAsset asset = LoadFixture();
+            LottieAsset asset = ImportCacheFixture();
             Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
             LottieGraphic stationary = CreateGraphic(canvas.transform, asset, "Pinned Frame");
             LottieGraphic seeking = CreateGraphic(canvas.transform, asset, "Cache Churn");
@@ -1087,6 +1091,29 @@ namespace BabyCheese.Lottie.Tests
                 GradientFixturePath,
                 ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
             LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(GradientFixturePath);
+            Assert.That(asset, Is.Not.Null);
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            return asset;
+        }
+
+        private static LottieAsset ImportCacheFixture()
+        {
+            const string json =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":48,\"w\":64,\"h\":64," +
+                "\"layers\":[{\"ty\":4,\"ind\":1,\"ip\":0,\"op\":48,\"st\":0," +
+                "\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]},\"p\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]},\"r\":{\"a\":0,\"k\":0}," +
+                "\"o\":{\"a\":0,\"k\":100}},\"shapes\":[{" +
+                "\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[32,32]},\"s\":{\"a\":1,\"k\":[" +
+                "{\"t\":0,\"s\":[16,16],\"e\":[48,48]}," +
+                "{\"t\":47,\"s\":[48,48]}]},\"r\":{\"a\":0,\"k\":0}},{" +
+                "\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":1}]}]}";
+            File.WriteAllBytes(CacheFixturePath, Encoding.UTF8.GetBytes(json));
+            AssetDatabase.ImportAsset(
+                CacheFixturePath,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(CacheFixturePath);
             Assert.That(asset, Is.Not.Null);
             Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
             return asset;

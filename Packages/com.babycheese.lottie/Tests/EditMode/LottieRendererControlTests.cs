@@ -126,18 +126,6 @@ namespace BabyCheese.Lottie.Tests
             }
         }
 
-        [TestCase("Assets/Settings/Mobile_RPAsset.asset")]
-        [TestCase("Assets/Settings/PC_RPAsset.asset")]
-        public void ProjectUrpAssetsResolveLottieEdgesWithFourSampleMsaa(string assetPath)
-        {
-            Object pipelineAsset = AssetDatabase.LoadMainAssetAtPath(assetPath);
-            Assert.That(pipelineAsset, Is.Not.Null, assetPath);
-            var serialized = new SerializedObject(pipelineAsset);
-            SerializedProperty samples = serialized.FindProperty("m_MSAA");
-            Assert.That(samples, Is.Not.Null, $"{assetPath} has no URP MSAA setting.");
-            Assert.That(samples.intValue, Is.EqualTo(4));
-        }
-
         [Test]
         public void PackageMaterialsSatisfyTheCompleteRendererContract()
         {

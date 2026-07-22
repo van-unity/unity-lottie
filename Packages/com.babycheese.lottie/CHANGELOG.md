@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-07-22
+
 ### Fixed
 
 - Applied `LottieGraphic.color` and Selectable renderer tint to managed and native
@@ -14,6 +16,14 @@
   hashes, and limited existing-JSON discovery to once per editor session.
 - Made backend cleanup exception-safe and retained the last completed native
   frame after a one-time ThorVG evaluation failure.
+- Bounded untrusted import work across source reads, geometry, mattes,
+  expressions, fonts, and images, with behavior-level rejection tests.
+- Preserved managed-gradient RGB tint and required Canvas shader channels after
+  runtime Canvas reparenting.
+- Made morph staging lazy, removed dead allocations, skipped the unused Canvas
+  aggregate, and bounded/reused completed per-frame Canvas meshes.
+- Made the published archive complete and package tests independent of host
+  project fixtures and render-pipeline settings.
 
 ### Changed
 

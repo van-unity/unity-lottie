@@ -44,6 +44,7 @@ Lottie; their license and notice files remain part of each installed package.
 | `com.unity.mathematics` | `1.3.3` | Unity Registry package |
 | `com.unity.nuget.newtonsoft-json` | `3.2.1` | Unity Registry package wrapping Newtonsoft.Json |
 | `com.unity.render-pipelines.universal` | `17.3.0` | Unity Registry package |
+| `com.unity.ugui` | `2.0.0` | Unity Registry package |
 
 The license bodies below were copied from the pinned source files and tracked
 license files

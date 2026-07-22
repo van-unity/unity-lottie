@@ -1,6 +1,6 @@
 {
   "name": "com.babycheese.lottie",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "displayName": "Baby Cheese Lottie",
   "description": "World-space and UGUI Lottie import and playback for Unity 6 URP.",
   "unity": "6000.3",
@@ -38,8 +38,17 @@
     "NATIVE_INTEGRATION.md.meta",
     "README.md",
     "README.md.meta",
+    "RUN_REPORT.md",
+    "RUN_REPORT.md.meta",
     "THIRD_PARTY_NOTICES.md",
     "THIRD_PARTY_NOTICES.md.meta",
+    "UGUI_ARCHITECTURE_DECISION.md",
+    "UGUI_ARCHITECTURE_DECISION.md.meta",
+    "UGUI_QA_REPORT.md",
+    "UGUI_QA_REPORT.md.meta",
+    "UGUI_TASK1_EVIDENCE.md",
+    "UGUI_TASK1_EVIDENCE.md.meta",
+    "package.json.meta",
     "Editor",
     "Editor.meta",
     "Runtime",
@@ -50,6 +59,8 @@
     "Tests",
     "Tests.meta",
     "Plugins.meta",
+    "Plugins/build-scripts",
+    "Plugins/build-scripts.meta",
     "Plugins/Android",
     "Plugins/Android.meta",
     "Plugins/WebGL",
@@ -57,7 +68,8 @@
     "Plugins/iOS",
     "Plugins/iOS.meta",
     "Plugins/macOS",
-    "Plugins/macOS.meta"
+    "Plugins/macOS.meta",
+    "Tools~"
   ],
   "samples": [
     {
