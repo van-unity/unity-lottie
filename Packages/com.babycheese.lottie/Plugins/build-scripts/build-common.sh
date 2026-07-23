@@ -34,6 +34,7 @@ readonly THORVG_DIRTY_REGIONS_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-lottie-dirty-reg
 readonly THORVG_CONCURRENT_CANVASES_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-concurrent-canvases.patch"
 readonly THORVG_EXACT_NEON_BLEND_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-exact-neon-blend.patch"
 readonly THORVG_RASTER_HOTPATHS_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-raster-hotpaths.patch"
+readonly THORVG_PACKAGE_ABI_PATCH="$BUILD_SCRIPTS_ROOT/thorvg-package-abi.patch"
 
 readonly CLIPPER2_VERSION="2.0.1"
 readonly CLIPPER2_REF="Clipper2_2.0.1"
@@ -62,6 +63,11 @@ readonly SHEENBIDI_REPOSITORY="https://github.com/Tehreer/SheenBidi.git"
 readonly SHEENBIDI_SOURCE="$SOURCES_ROOT/sheenbidi"
 readonly TEXT_NATIVE_SOURCE="$BUILD_SCRIPTS_ROOT/text-native~"
 
+readonly EXPECTED_GIT_VERSION="2.52.0"
+readonly EXPECTED_MESON_VERSION="1.11.2"
+readonly EXPECTED_NINJA_VERSION="1.13.2"
+readonly EXPECTED_PKG_CONFIG_VERSION="0.29.2"
+
 die() {
   printf 'error: %s\n' "$*" >&2
   exit 1
@@ -69,6 +75,64 @@ die() {
 
 log() {
   printf '==> %s\n' "$*"
+}
+
+assert_exact_version() {
+  local tool_name="$1"
+  local actual="$2"
+  local expected="$3"
+
+  [[ "$actual" == "$expected" ]] ||
+    die "$tool_name version is $actual, expected the release toolchain version $expected"
+}
+
+write_thorvg_abi_symbols() {
+  cat <<'EOF'
+bc_lottie_tvg_engine_init
+bc_lottie_tvg_engine_term
+bc_lottie_tvg_swcanvas_create
+bc_lottie_tvg_swcanvas_set_target
+bc_lottie_tvg_canvas_add
+bc_lottie_tvg_canvas_update
+bc_lottie_tvg_canvas_draw
+bc_lottie_tvg_canvas_sync
+bc_lottie_tvg_canvas_destroy
+bc_lottie_tvg_lottie_animation_new
+bc_lottie_tvg_lottie_animation_gen_slot
+bc_lottie_tvg_lottie_animation_apply_slot
+bc_lottie_tvg_lottie_animation_del_slot
+bc_lottie_tvg_animation_set_frame
+bc_lottie_tvg_animation_get_picture
+bc_lottie_tvg_animation_get_total_frame
+bc_lottie_tvg_animation_get_duration
+bc_lottie_tvg_animation_del
+bc_lottie_tvg_picture_load_data
+bc_lottie_tvg_picture_load_raw
+bc_lottie_tvg_picture_set_asset_resolver
+bc_lottie_tvg_picture_set_size
+bc_lottie_tvg_accessor_generate_id
+bc_lottie_tvg_picture_get_paint
+bc_lottie_tvg_paint_get_obb
+EOF
+}
+
+write_text_abi_symbols() {
+  cat <<'EOF'
+bc_text_font_create
+bc_text_font_destroy
+bc_text_font_has_glyph
+bc_text_font_shape
+bc_text_font_get_outline
+bc_text_font_subset
+bc_text_bidi_runs
+bc_text_script_runs
+bc_text_bidi_mirrors
+EOF
+}
+
+write_native_abi_symbols() {
+  write_thorvg_abi_symbols
+  write_text_abi_symbols
 }
 
 resolve_executable() {
@@ -154,9 +218,15 @@ resolve_build_tools() {
   export NINJA="$NINJA_BIN"
   export PATH="$(dirname -- "$NINJA_BIN"):$PATH"
 
-  log "Meson: $MESON_BIN ($("$MESON_BIN" --version))"
-  log "Ninja: $NINJA_BIN ($("$NINJA_BIN" --version))"
-  log "pkg-config: $PKG_CONFIG_BIN ($("$PKG_CONFIG_BIN" --version))"
+  local meson_version="$("$MESON_BIN" --version)"
+  local ninja_version="$("$NINJA_BIN" --version)"
+  local pkg_config_version="$("$PKG_CONFIG_BIN" --version)"
+  assert_exact_version Meson "$meson_version" "$EXPECTED_MESON_VERSION"
+  assert_exact_version Ninja "$ninja_version" "$EXPECTED_NINJA_VERSION"
+  assert_exact_version pkg-config "$pkg_config_version" "$EXPECTED_PKG_CONFIG_VERSION"
+  log "Meson: $MESON_BIN ($meson_version)"
+  log "Ninja: $NINJA_BIN ($ninja_version)"
+  log "pkg-config: $PKG_CONFIG_BIN ($pkg_config_version)"
 }
 
 resolve_git_tool() {
@@ -164,6 +234,8 @@ resolve_git_tool() {
     GIT_BIN="$(resolve_executable GIT git 'Install Git or set GIT to its executable.')"
     readonly GIT_BIN
   fi
+  local git_version="$("$GIT_BIN" --version | awk '{ print $3 }')"
+  assert_exact_version Git "$git_version" "$EXPECTED_GIT_VERSION"
 }
 
 require_macos_host() {
@@ -421,6 +493,19 @@ verify_thorvg_raster_hotpaths_patch() {
   fi
 }
 
+verify_thorvg_package_abi_patch() {
+  local destination="$1"
+  local header="$destination/src/bindings/capi/thorvg_capi.h"
+  local symbol=""
+
+  grep -qF '#define TVG_API __attribute__ ((visibility("default")))' "$header" ||
+    die "ThorVG package ABI patch did not preserve C entry-point visibility in static builds"
+  while IFS= read -r symbol; do
+    grep -qF "#define ${symbol#bc_lottie_} $symbol" "$header" ||
+      die "ThorVG package ABI patch is missing the rename for $symbol"
+  done < <(write_thorvg_abi_symbols)
+}
+
 prepare_thorvg_source() {
   local destination="$1"
 
@@ -433,6 +518,7 @@ prepare_thorvg_source() {
   apply_thorvg_patch "$destination" "$THORVG_CONCURRENT_CANVASES_PATCH"
   apply_thorvg_patch "$destination" "$THORVG_EXACT_NEON_BLEND_PATCH"
   apply_thorvg_patch "$destination" "$THORVG_RASTER_HOTPATHS_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_PACKAGE_ABI_PATCH"
   verify_thorvg_unicode_text_patch "$destination"
   verify_thorvg_merge_paths_patch "$destination"
   verify_thorvg_geometry_slots_patch "$destination"
@@ -440,6 +526,7 @@ prepare_thorvg_source() {
   verify_thorvg_concurrent_canvases_patch "$destination"
   verify_thorvg_exact_neon_blend_patch "$destination"
   verify_thorvg_raster_hotpaths_patch "$destination"
+  verify_thorvg_package_abi_patch "$destination"
   THORVG_BUILD_SOURCE="$destination"
   log "Prepared ThorVG source with Unicode text, geometry slots, dirty regions, concurrent canvases, exact raster hotpaths, and Clipper2-backed Lottie merge paths"
 }
@@ -458,6 +545,7 @@ prepare_static_thorvg_source() {
   apply_thorvg_patch "$destination" "$THORVG_EXACT_NEON_BLEND_PATCH"
   apply_thorvg_patch "$destination" "$THORVG_RASTER_HOTPATHS_PATCH"
   apply_thorvg_patch "$destination" "$THORVG_STATIC_PATCH"
+  apply_thorvg_patch "$destination" "$THORVG_PACKAGE_ABI_PATCH"
   verify_thorvg_unicode_text_patch "$destination"
   verify_thorvg_merge_paths_patch "$destination"
   verify_thorvg_geometry_slots_patch "$destination"
@@ -465,6 +553,7 @@ prepare_static_thorvg_source() {
   verify_thorvg_concurrent_canvases_patch "$destination"
   verify_thorvg_exact_neon_blend_patch "$destination"
   verify_thorvg_raster_hotpaths_patch "$destination"
+  verify_thorvg_package_abi_patch "$destination"
   weak_allocator_count="$(grep -cF '__attribute__((weak))' "$destination/src/renderer/tvgInitializer.cpp" || true)"
   [[ "$weak_allocator_count" == 4 ]] || die "ThorVG static-link allocator patch verification failed"
 

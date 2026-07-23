@@ -88,6 +88,73 @@ namespace BabyCheese.Lottie.Tests
             }
         }
 
+        [Test]
+        public void ExistingJsonDiscoveryIsBoundedResumableAndCompletesOnlyAtTheEnd()
+        {
+            bool previousCompletion = SessionState.GetBool(
+                LottieJsonImporterSelector.ExistingJsonScanSessionKey,
+                false);
+            try
+            {
+                const string harmlessAssetPath =
+                    "Packages/com.babycheese.lottie/Editor/Import/LottieImporter.cs";
+                string guid = AssetDatabase.AssetPathToGUID(harmlessAssetPath);
+                Assert.That(guid, Is.Not.Empty, harmlessAssetPath);
+                var guids = new string[
+                    LottieJsonImporterSelector.ExistingJsonScanBatchSize * 2 + 1];
+                for (var index = 0; index < guids.Length; index++)
+                    guids[index] = guid;
+
+                SessionState.SetBool(
+                    LottieJsonImporterSelector.ExistingJsonScanSessionKey,
+                    false);
+                LottieJsonImporterSelector.BeginExistingJsonScan(guids);
+
+                Assert.That(
+                    LottieJsonImporterSelector.ProcessExistingJsonScanBatch(
+                        double.PositiveInfinity),
+                    Is.EqualTo(LottieJsonImporterSelector.ExistingJsonScanBatchSize));
+                Assert.That(
+                    SessionState.GetBool(
+                        LottieJsonImporterSelector.ExistingJsonScanSessionKey,
+                        false),
+                    Is.False);
+
+                Assert.That(
+                    LottieJsonImporterSelector.ProcessExistingJsonScanBatch(
+                        EditorApplication.timeSinceStartup - 1d),
+                    Is.EqualTo(1),
+                    "An elapsed time slice must still make bounded forward progress.");
+                Assert.That(
+                    SessionState.GetBool(
+                        LottieJsonImporterSelector.ExistingJsonScanSessionKey,
+                        false),
+                    Is.False);
+
+                Assert.That(
+                    LottieJsonImporterSelector.ProcessExistingJsonScanBatch(
+                        double.PositiveInfinity),
+                    Is.EqualTo(LottieJsonImporterSelector.ExistingJsonScanBatchSize));
+                Assert.That(
+                    SessionState.GetBool(
+                        LottieJsonImporterSelector.ExistingJsonScanSessionKey,
+                        false),
+                    Is.True);
+            }
+            finally
+            {
+                LottieJsonImporterSelector.BeginExistingJsonScan(
+                    Array.Empty<string>());
+                LottieJsonImporterSelector.ProcessExistingJsonScanBatch(
+                    double.PositiveInfinity);
+                SessionState.SetBool(
+                    LottieJsonImporterSelector.ExistingJsonScanSessionKey,
+                    previousCompletion);
+                if (!previousCompletion)
+                    LottieJsonImporterSelector.ScheduleExistingJsonScan();
+            }
+        }
+
         private static LottieTextDocumentKeyframe Document(
             string requestedFont,
             string resolvedFont)

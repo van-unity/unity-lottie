@@ -9,12 +9,10 @@ namespace BabyCheese.Lottie.Editor
     internal readonly struct LottieThemeBakeVariant
     {
         internal string Id { get; }
-        internal JObject Root { get; }
 
-        internal LottieThemeBakeVariant(string id, JObject root)
+        internal LottieThemeBakeVariant(string id)
         {
             Id = id;
-            Root = root;
         }
     }
 
@@ -67,14 +65,28 @@ namespace BabyCheese.Lottie.Editor
             {
                 string themeId = animation.ThemeIds[themeIndex];
                 LottieContainerResource theme = FindTheme(container.Themes, themeId);
-                JObject themedRoot = (JObject)sourceRoot.DeepClone();
-                ApplyTheme(animation.Id, themeId, theme.Bytes, themedRoot);
-                variants[themeIndex] = new LottieThemeBakeVariant(
-                    themeId,
-                    themedRoot);
+                FindTheme(container.Themes, themeId);
+                variants[themeIndex] = new LottieThemeBakeVariant(themeId);
             }
 
             return new LottieThemeBakeResult(defaultRoot, variants);
+        }
+
+        internal static JObject BakeVariant(
+            LottieContainerAnimation animation,
+            JObject sourceRoot,
+            LottieContainerContent container,
+            string themeId)
+        {
+            if (sourceRoot == null)
+                throw new ArgumentNullException(nameof(sourceRoot));
+            if (container == null)
+                throw new ArgumentNullException(nameof(container));
+
+            LottieContainerResource theme = FindTheme(container.Themes, themeId);
+            JObject themedRoot = (JObject)sourceRoot.DeepClone();
+            ApplyTheme(animation.Id, themeId, theme.Bytes, themedRoot);
+            return themedRoot;
         }
 
         internal static JObject ResolveSlots(JObject root)

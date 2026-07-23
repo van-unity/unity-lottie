@@ -204,6 +204,209 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void NativeTextRejectsSurrogateSplittingRangesAndHostileReportedCounts()
+        {
+            LottieBundledFont definition = LottieBundledNotoCatalog.Load()[0];
+            Assert.That(
+                LottieNativeFont.TryCreate(
+                    definition.Bytes,
+                    0,
+                    out LottieNativeFont font,
+                    out string createDiagnostic),
+                Is.True,
+                createDiagnostic);
+            using (font)
+            {
+                const string text = "a\U0001F642b";
+                Assert.That(
+                    font.TryShape(
+                        text,
+                        2,
+                        1,
+                        72,
+                        LottieTextDirection.LeftToRight,
+                        0u,
+                        "en",
+                        out _,
+                        out string lowSurrogateDiagnostic),
+                    Is.False);
+                StringAssert.Contains("splits a UTF-16 surrogate pair", lowSurrogateDiagnostic);
+
+                Assert.That(
+                    font.TryShape(
+                        text,
+                        0,
+                        2,
+                        72,
+                        LottieTextDirection.LeftToRight,
+                        0u,
+                        "en",
+                        out _,
+                        out string highSurrogateDiagnostic),
+                    Is.False);
+                StringAssert.Contains("splits a UTF-16 surrogate pair", highSurrogateDiagnostic);
+
+                Assert.That(
+                    font.TryShape(
+                        text,
+                        1,
+                        2,
+                        72,
+                        LottieTextDirection.LeftToRight,
+                        0u,
+                        "en",
+                        out _,
+                        out string pairDiagnostic),
+                    Is.True,
+                    pairDiagnostic);
+            }
+
+            Assert.That(
+                LottieNativeFont.HasSupportedShapedGlyphCount(
+                    (uint)LottieNativeFont.MaximumShapedGlyphCount),
+                Is.True);
+            Assert.That(
+                LottieNativeFont.HasSupportedShapedGlyphCount(
+                    (uint)LottieNativeFont.MaximumShapedGlyphCount + 1u),
+                Is.False);
+            Assert.That(
+                LottieNativeFont.HasSupportedShapedRunCount(
+                    (uint)LottieNativeFont.MaximumShapedRunCount + 1u),
+                Is.False);
+            Assert.That(
+                LottieNativeFont.HasSupportedBidiMirrorCount(
+                    (uint)LottieNativeFont.MaximumBidiMirrorCount + 1u),
+                Is.False);
+            Assert.That(
+                LottieNativeFont.HasSupportedOutlineCommandCount(
+                    (uint)LottieNativeFont.MaximumOutlineCommandCount + 1u),
+                Is.False);
+        }
+
+        [Test]
+        public void TextPlanBoundsApplyWhenNativeTextIsUnavailable()
+        {
+            LottieTextBakeResult exactDocument = LottieTextPlanBaker.Bake(
+                "text-bound-exact",
+                BuildTextFixture(new string('a', LottieTextPlanBaker.MaximumDocumentUtf16Length)),
+                Array.Empty<LottieContainerResource>(),
+                nativeTextAvailable: false);
+            Assert.That(
+                Join(exactDocument.Plan.Diagnostics),
+                Does.Not.Contain("per-document UTF-16 limit"));
+
+            LottieTextBakeResult overDocument = LottieTextPlanBaker.Bake(
+                "text-bound-over",
+                BuildTextFixture(new string('a', LottieTextPlanBaker.MaximumDocumentUtf16Length + 1)),
+                Array.Empty<LottieContainerResource>(),
+                nativeTextAvailable: false);
+            StringAssert.Contains("per-document UTF-16 limit", Join(overDocument.Plan.Diagnostics));
+
+            JObject aggregate = BuildTextFixture(new string(
+                'a',
+                LottieTextPlanBaker.MaximumDocumentUtf16Length));
+            JArray aggregateDocuments = (JArray)aggregate["layers"][0]["t"]["d"]["k"];
+            for (var index = 1;
+                 index < LottieTextPlanBaker.MaximumAggregateTextUtf16Length /
+                         LottieTextPlanBaker.MaximumDocumentUtf16Length;
+                 index++)
+            {
+                aggregateDocuments.Add(((JObject)aggregateDocuments[0]).DeepClone());
+            }
+            LottieTextBakeResult exactAggregate = LottieTextPlanBaker.Bake(
+                "text-aggregate-exact",
+                aggregate,
+                Array.Empty<LottieContainerResource>(),
+                nativeTextAvailable: false);
+            Assert.That(
+                Join(exactAggregate.Plan.Diagnostics),
+                Does.Not.Contain("aggregate text UTF-16 limit"));
+
+            JObject overAggregate = (JObject)aggregate.DeepClone();
+            ((JArray)overAggregate["layers"][0]["t"]["d"]["k"]).Add(new JObject
+            {
+                ["t"] = 1,
+                ["s"] = new JObject
+                {
+                    ["s"] = 64,
+                    ["f"] = "Missing",
+                    ["t"] = "a"
+                }
+            });
+            LottieTextBakeResult aggregateFailure = LottieTextPlanBaker.Bake(
+                "text-aggregate-over",
+                overAggregate,
+                Array.Empty<LottieContainerResource>(),
+                nativeTextAvailable: false);
+            StringAssert.Contains("aggregate text UTF-16 limit", Join(aggregateFailure.Plan.Diagnostics));
+
+            JObject keyframes = BuildTextFixture(string.Empty);
+            JArray documents = (JArray)keyframes["layers"][0]["t"]["d"]["k"];
+            for (var index = 1; index < LottieTextPlanBaker.MaximumTextDocumentKeyframes; index++)
+                documents.Add(((JObject)documents[0]).DeepClone());
+            LottieTextBakeResult exactKeyframes = LottieTextPlanBaker.Bake(
+                "keyframe-bound-exact",
+                keyframes,
+                Array.Empty<LottieContainerResource>(),
+                nativeTextAvailable: false);
+            Assert.That(
+                Join(exactKeyframes.Plan.Diagnostics),
+                Does.Not.Contain("text document keyframe limit"));
+
+            documents.Add(((JObject)documents[0]).DeepClone());
+            LottieTextBakeResult overKeyframes = LottieTextPlanBaker.Bake(
+                "keyframe-bound-over",
+                keyframes,
+                Array.Empty<LottieContainerResource>(),
+                nativeTextAvailable: false);
+            StringAssert.Contains("text document keyframe limit", Join(overKeyframes.Plan.Diagnostics));
+        }
+
+        [Test]
+        public void MappedFontReadsAreBoundedValidatedAndByteSensitive()
+        {
+            string path = Path.Combine(Path.GetTempPath(), "BabyCheeseLottieMappedFontProbe.ttf");
+            var map = ScriptableObject.CreateInstance<LottieFontMapAsset>();
+            try
+            {
+                ConfigureSystemFontMapping(map, "Mapped", path);
+                File.WriteAllBytes(path, new byte[] { 0, 1, 0, 0, 1, 2, 3, 4 });
+                Assert.That(
+                    map.TryResolve("Mapped", string.Empty, string.Empty, out LottieMappedFont mapped, out string diagnostic),
+                    Is.True,
+                    diagnostic);
+                CollectionAssert.AreEqual(
+                    new byte[] { 0, 1, 0, 0, 1, 2, 3, 4 },
+                    mapped.Bytes);
+                string initialFingerprint = map.GetSystemFontDependencyFingerprint();
+
+                File.WriteAllBytes(path, new byte[] { 0, 1, 0, 0, 4, 3, 2, 1 });
+                Assert.That(
+                    map.GetSystemFontDependencyFingerprint(),
+                    Is.Not.EqualTo(initialFingerprint));
+
+                File.WriteAllBytes(path, new byte[] { 1, 2, 3, 4 });
+                Assert.That(
+                    map.TryResolve("Mapped", string.Empty, string.Empty, out _, out diagnostic),
+                    Is.False);
+                StringAssert.Contains("supported font signature", diagnostic);
+
+                using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write))
+                    stream.SetLength(64L * 1024L * 1024L + 1L);
+                Assert.That(
+                    map.TryResolve("Mapped", string.Empty, string.Empty, out _, out diagnostic),
+                    Is.False);
+                StringAssert.Contains("64 MiB size limit", diagnostic);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(map);
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+        }
+
+        [Test]
         public void StaticFontSubsetRetainsShapedGlyphIds()
         {
             LottieBundledFont definition = LottieBundledNotoCatalog.Load()[0];
@@ -1283,6 +1486,21 @@ namespace BabyCheese.Lottie.Tests
                 "\"j\":0,\"tr\":0,\"lh\":76.8,\"ls\":0,\"fc\":[1,1,1],\"sc\":[0,0,0],\"sw\":0,\"of\":false}}]}," +
                 "\"a\":[]}}]}"
             );
+        }
+
+        private static void ConfigureSystemFontMapping(
+            LottieFontMapAsset map,
+            string fontName,
+            string path)
+        {
+            var serialized = new SerializedObject(map);
+            SerializedProperty mappings = serialized.FindProperty("mappings");
+            mappings.arraySize = 1;
+            SerializedProperty mapping = mappings.GetArrayElementAtIndex(0);
+            mapping.FindPropertyRelative("lottieFontName").stringValue = fontName;
+            mapping.FindPropertyRelative("allowSystemFont").boolValue = true;
+            mapping.FindPropertyRelative("systemFontPath").stringValue = path;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
         }
 
         private static void AddSelectorAnimator(

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -24,33 +25,63 @@ namespace BabyCheese.Lottie.Editor
             Array.Empty<LottieDynamicTextBinding>();
         [SerializeField] private bool markAllTextDynamic;
 
+        internal bool HasSystemFontMappings()
+        {
+            LottieFontMapping[] available = mappings ?? Array.Empty<LottieFontMapping>();
+            for (var index = 0; index < available.Length; index++)
+            {
+                if (available[index] != null && available[index].UsesSystemFont)
+                    return true;
+            }
+            return false;
+        }
+
+        internal bool TryGetSystemFontCustomDependencyName(out string dependencyName)
+        {
+            dependencyName = string.Empty;
+            if (!HasSystemFontMappings())
+                return false;
+
+            string assetPath = AssetDatabase.GetAssetPath(this);
+            if (string.IsNullOrEmpty(assetPath))
+                return false;
+            string guid = AssetDatabase.AssetPathToGUID(assetPath);
+            if (string.IsNullOrEmpty(guid))
+                return false;
+            dependencyName = LottieSystemFontDependencies.DependencyPrefix + guid;
+            return true;
+        }
+
         internal string GetSystemFontDependencyFingerprint()
         {
             LottieFontMapping[] available = mappings ?? Array.Empty<LottieFontMapping>();
             var fingerprint = new StringBuilder();
-            using (SHA256 sha256 = SHA256.Create())
+            for (var index = 0; index < available.Length; index++)
             {
-                for (var index = 0; index < available.Length; index++)
-                {
-                    LottieFontMapping mapping = available[index];
-                    if (mapping == null || !mapping.UsesSystemFont)
-                        continue;
+                LottieFontMapping mapping = available[index];
+                if (mapping == null || !mapping.UsesSystemFont)
+                    continue;
 
-                    string configuredPath = mapping.SystemFontPath;
-                    fingerprint.Append(index).Append(':').Append(configuredPath).Append(':');
-                    try
+                string configuredPath = mapping.SystemFontPath;
+                fingerprint.Append(index).Append(':').Append(configuredPath).Append(':');
+                try
+                {
+                    string fullPath = Path.GetFullPath(configuredPath);
+                    fingerprint.Append(fullPath).Append(':');
+                    if (mapping.TryReadDependencyHash(out byte[] hash))
                     {
-                        string fullPath = Path.GetFullPath(configuredPath);
-                        fingerprint.Append(fullPath).Append(':');
-                        fingerprint.Append(Convert.ToBase64String(
-                            sha256.ComputeHash(File.ReadAllBytes(fullPath))));
+                        fingerprint.Append(Convert.ToBase64String(hash));
                     }
-                    catch (Exception exception)
+                    else
                     {
-                        fingerprint.Append("unavailable:").Append(exception.GetType().FullName);
+                        fingerprint.Append("unavailable");
                     }
-                    fingerprint.Append('\n');
                 }
+                catch (Exception exception)
+                {
+                    fingerprint.Append("unavailable:").Append(exception.GetType().FullName);
+                }
+                fingerprint.Append('\n');
             }
             return fingerprint.ToString();
         }
@@ -167,9 +198,113 @@ namespace BabyCheese.Lottie.Editor
         }
     }
 
+    internal static class LottieSystemFontDependencies
+    {
+        internal const string DependencyPrefix =
+            "com.babycheese.lottie/system-font-map/";
+        internal const double PollIntervalSeconds = 1d;
+
+        private static readonly List<LottieFontMapAsset> TrackedMaps =
+            new List<LottieFontMapAsset>();
+        private static readonly Dictionary<string, Hash128> RegisteredHashes =
+            new Dictionary<string, Hash128>(StringComparer.Ordinal);
+        private static bool rescanPending = true;
+        private static bool refreshPending;
+        private static int nextMapIndex;
+        private static double nextPollTime;
+
+        [InitializeOnLoadMethod]
+        private static void Initialize()
+        {
+            if (AssetDatabase.IsAssetImportWorkerProcess())
+                return;
+            EditorApplication.update -= Update;
+            EditorApplication.update += Update;
+            EditorApplication.projectChanged -= ScheduleRescan;
+            EditorApplication.projectChanged += ScheduleRescan;
+            rescanPending = true;
+        }
+
+        private static void ScheduleRescan()
+        {
+            rescanPending = true;
+        }
+
+        private static void Update()
+        {
+            if (AssetDatabase.IsAssetImportWorkerProcess() ||
+                EditorApplication.isCompiling ||
+                EditorApplication.isUpdating)
+            {
+                return;
+            }
+
+            if (refreshPending)
+            {
+                AssetDatabase.Refresh();
+                refreshPending = false;
+                return;
+            }
+
+            if (rescanPending)
+            {
+                RebuildTrackedMaps();
+                rescanPending = false;
+                nextPollTime = 0d;
+            }
+
+            double now = EditorApplication.timeSinceStartup;
+            if (TrackedMaps.Count == 0 || now < nextPollTime)
+                return;
+            nextPollTime = now + PollIntervalSeconds;
+
+            if (nextMapIndex >= TrackedMaps.Count)
+                nextMapIndex = 0;
+            LottieFontMapAsset map = TrackedMaps[nextMapIndex++];
+            if (map == null ||
+                !map.TryGetSystemFontCustomDependencyName(out string dependencyName))
+            {
+                rescanPending = true;
+                return;
+            }
+
+            Hash128 currentHash = Hash128.Compute(
+                map.GetSystemFontDependencyFingerprint());
+            if (RegisteredHashes.TryGetValue(
+                    dependencyName,
+                    out Hash128 registeredHash) &&
+                registeredHash.Equals(currentHash))
+            {
+                return;
+            }
+
+            AssetDatabase.RegisterCustomDependency(dependencyName, currentHash);
+            RegisteredHashes[dependencyName] = currentHash;
+            refreshPending = true;
+        }
+
+        private static void RebuildTrackedMaps()
+        {
+            string[] guids = AssetDatabase.FindAssets("t:LottieFontMapAsset");
+            Array.Sort(guids, StringComparer.Ordinal);
+            TrackedMaps.Clear();
+            for (var index = 0; index < guids.Length; index++)
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guids[index]);
+                LottieFontMapAsset map =
+                    AssetDatabase.LoadAssetAtPath<LottieFontMapAsset>(path);
+                if (map != null && map.HasSystemFontMappings())
+                    TrackedMaps.Add(map);
+            }
+            nextMapIndex = 0;
+        }
+    }
+
     [Serializable]
     public sealed class LottieFontMapping
     {
+        private const long MaximumMappedFontBytes = 64L * 1024L * 1024L;
+        private const int FontReadBufferBytes = 64 * 1024;
         [Tooltip("Exact Lottie fName. Leave empty to match by family/style.")]
         [SerializeField] private string lottieFontName;
         [SerializeField] private string family;
@@ -285,23 +420,129 @@ namespace BabyCheese.Lottie.Editor
                 return false;
             }
 
+            return TryReadMappedFont(
+                path,
+                retainBytes: true,
+                requireFontSignature: true,
+                out bytes,
+                out _,
+                out diagnostic);
+        }
+
+        internal bool TryReadDependencyHash(out byte[] hash)
+        {
+            hash = Array.Empty<byte>();
+            if (!UsesSystemFont || string.IsNullOrWhiteSpace(systemFontPath) ||
+                !Path.IsPathRooted(systemFontPath))
+            {
+                return false;
+            }
+            return TryReadMappedFont(
+                Path.GetFullPath(systemFontPath),
+                retainBytes: false,
+                requireFontSignature: false,
+                out _,
+                out hash,
+                out _);
+        }
+
+        private static bool TryReadMappedFont(
+            string path,
+            bool retainBytes,
+            bool requireFontSignature,
+            out byte[] bytes,
+            out byte[] hash,
+            out string diagnostic)
+        {
+            bytes = Array.Empty<byte>();
+            hash = Array.Empty<byte>();
+            diagnostic = string.Empty;
             try
             {
-                bytes = File.ReadAllBytes(path);
+                var info = new FileInfo(path);
+                long expectedLength = info.Length;
+                if (expectedLength == 0)
+                {
+                    diagnostic = $"Mapped font '{path}' is empty.";
+                    return false;
+                }
+                if (expectedLength > MaximumMappedFontBytes)
+                {
+                    diagnostic = $"Mapped font '{path}' exceeds the 64 MiB size limit.";
+                    return false;
+                }
+
+                using (var stream = new FileStream(
+                           path,
+                           FileMode.Open,
+                           FileAccess.Read,
+                           FileShare.Read))
+                using (SHA256 sha256 = SHA256.Create())
+                using (var output = retainBytes
+                           ? new MemoryStream(checked((int)expectedLength))
+                           : null)
+                {
+                    var buffer = new byte[FontReadBufferBytes];
+                    var signature = new byte[4];
+                    var signatureLength = 0;
+                    long total = 0;
+                    int read;
+                    while ((read = stream.Read(buffer, 0, buffer.Length)) != 0)
+                    {
+                        if (read > expectedLength - total)
+                        {
+                            diagnostic = $"Mapped font '{path}' changed while it was read.";
+                            return false;
+                        }
+                        int signatureCopy = Math.Min(4 - signatureLength, read);
+                        if (signatureCopy > 0)
+                        {
+                            Buffer.BlockCopy(buffer, 0, signature, signatureLength, signatureCopy);
+                            signatureLength += signatureCopy;
+                        }
+                        sha256.TransformBlock(buffer, 0, read, buffer, 0);
+                        output?.Write(buffer, 0, read);
+                        total += read;
+                    }
+                    sha256.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                    if (total != expectedLength)
+                    {
+                        diagnostic = $"Mapped font '{path}' is truncated.";
+                        return false;
+                    }
+                    if (requireFontSignature && !HasFontSignature(signature, signatureLength))
+                    {
+                        diagnostic = $"Mapped font '{path}' does not have a supported font signature.";
+                        return false;
+                    }
+                    hash = sha256.Hash;
+                    bytes = output?.ToArray() ?? Array.Empty<byte>();
+                    return true;
+                }
             }
             catch (Exception exception) when (
                 exception is IOException ||
-                exception is UnauthorizedAccessException)
+                exception is UnauthorizedAccessException ||
+                exception is ArgumentException ||
+                exception is NotSupportedException)
             {
                 diagnostic = $"Mapped font '{path}' could not be read: {exception.Message}";
                 return false;
             }
-            if (bytes.Length == 0)
-            {
-                diagnostic = $"Mapped font '{path}' is empty.";
+        }
+
+        private static bool HasFontSignature(byte[] signature, int length)
+        {
+            if (length != 4)
                 return false;
-            }
-            return true;
+            return (signature[0] == 0 && signature[1] == 1 &&
+                    signature[2] == 0 && signature[3] == 0) ||
+                   (signature[0] == (byte)'O' && signature[1] == (byte)'T' &&
+                    signature[2] == (byte)'T' && signature[3] == (byte)'O') ||
+                   (signature[0] == (byte)'t' && signature[1] == (byte)'t' &&
+                    signature[2] == (byte)'c' && signature[3] == (byte)'f') ||
+                   (signature[0] == (byte)'t' && signature[1] == (byte)'r' &&
+                    signature[2] == (byte)'u' && signature[3] == (byte)'e');
         }
 
         private static bool Same(string left, string right)

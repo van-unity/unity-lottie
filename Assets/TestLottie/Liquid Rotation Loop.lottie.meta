@@ -1,0 +1,91 @@
+fileFormatVersion: 2
+guid: fb3ce997391a04408a56c91c34697355
+ScriptedImporter:
+  internalIDToNameTable: []
+  externalObjects: {}
+  serializedVersion: 2
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 
+  script: {fileID: 11500000, guid: 67ecbffae3df94e5b81224205fd878f1, type: 3}
+  fontMap: {instanceID: 0}
+  nativeRenderScale: 1
+  optimizationMode: 0
+  optimizationVerificationMode: 0
+  pathSimplificationTolerance: 0.5
+  keyframeReductionTolerance: 0.1
+  numericPrecision: 4
+  reduceNumericPrecision: 0
+  recompressImages: 0
+  maximumPerChannelError: 8
+  maximumChangedPixelPercentage: 1
+  optimizationInputHash: 2e44646152fb42225e0ace5247d25428b0c4eb430fda9e22e737cda1abdc0abb
+  optimizationProofSettingsHash: 
+  optimizationDependencyFingerprint: 1086380444978a96c0943a2dd399c415bc7a8e267ff4cdd579a61d2c5ef7a320
+  optimizationReport:
+    sourceHash: 2e44646152fb42225e0ace5247d25428b0c4eb430fda9e22e737cda1abdc0abb
+    settingsHash: 7c7b7f0c804e29feebe52a2e9a54baa1e0f8cea4712311f128123c0d2669322a
+    optimizerVersion: 1.0.0
+    mode: 2
+    status: 5
+    verificationMode: 0
+    verificationStrength: 0
+    verificationPassed: 0
+    beforeMetrics:
+      animations: 1
+      layers: 4
+      assets: 1
+      keyframes: 1008
+      pathVertices: 13123
+      pathSegments: 13123
+      images: 0
+      masksAndMattes: 44
+      effects: 0
+      precompositions: 1
+    afterMetrics:
+      animations: 1
+      layers: 4
+      assets: 1
+      keyframes: 1008
+      pathVertices: 13123
+      pathSegments: 13123
+      images: 0
+      masksAndMattes: 44
+      effects: 0
+      precompositions: 1
+    originalByteSize: 671294
+    optimizedByteSize: 671294
+    appliedOptimizations: []
+    skippedOptimizations:
+    - No exact constant properties met the safe-collapse requirements.
+    - Performance transforms were skipped because the source contains unknown nested
+      member 'g', unrecognized metadata.
+    - Safe semantic transforms, including default removal and exact constant-property
+      collapse, were skipped because the source contains unknown nested member 'g',
+      unrecognized metadata.
+    - The source was already compact and no eligible structural work was found.
+    warnings:
+    - Semantic and lossy optimization passes were restricted because the source contains
+      unknown nested member 'g', unrecognized metadata. Unknown or externally referenced
+      data was preserved fail-closed.
+    - No useful payload or rendering-work reduction was available; Original remains
+      active.
+    visualStatistics:
+      maximumPerChannelError: 0
+      changedPixelCount: 0
+      comparedPixelCount: 0
+      changedPixelPercentage: 0
+      meanAbsoluteError: 0
+      maximumChangedPixelPercentage: 0
+      maximumMeanAbsoluteError: 0
+      worstFrame: 0
+      verifiedFrameCount: 0
+      totalFrameCount: 0
+      worstTimeSeconds: 0
+      width: 0
+      height: 0
+      exactMatch: 0
+      comparedTransparentRgb: 0
+    allowedMaximumPerChannelError: 0
+    allowedChangedPixelPercentage: 0
+    allowedMeanAbsoluteError: 0

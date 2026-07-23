@@ -267,7 +267,9 @@ namespace BabyCheese.Lottie.Editor
         private const int MaximumTotalExpressionCharacters = 1024 * 1024;
         private const int MaximumExpressionNodes = 4096;
         private const int MaximumTotalExpressionNodes = 65536;
-        private const int MaximumTotalSamples = 65536;
+        // Typical authored expressions span a few hundred frames. 4096 samples leaves
+        // substantial room while avoiding an import that spends tens of thousands of VM runs.
+        private const int MaximumTotalSamples = 4096;
         private const int MaximumDependencyDepth = 64;
         private const int MaximumStatements = 10000;
         private const uint MaximumArraySize = 1024;
@@ -434,6 +436,16 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
             in LottieExpressionCompositionMetadata metadata,
             Func<float, string, bool> cancellation = null)
         {
+            var remainingSampleWork = MaximumTotalSamples;
+            return Bake(source, metadata, ref remainingSampleWork, cancellation);
+        }
+
+        internal static LottieExpressionBakeResult Bake(
+            JObject source,
+            in LottieExpressionCompositionMetadata metadata,
+            ref int remainingSampleWork,
+            Func<float, string, bool> cancellation = null)
+        {
             if (source == null)
                 throw new ArgumentNullException(nameof(source));
             ValidateMetadata(metadata, out var frameCount);
@@ -446,10 +458,10 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
                 metadata,
                 frameCount,
                 cancellation);
-            return baker.BakeExpressions();
+            return baker.BakeExpressions(ref remainingSampleWork);
         }
 
-        private LottieExpressionBakeResult BakeExpressions()
+        private LottieExpressionBakeResult BakeExpressions(ref int remainingSampleWork)
         {
             Discover(composition, "$");
             long totalSamples = (long)frameCount * expressions.Count;
@@ -459,6 +471,13 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
                     $"Expression baking requires {totalSamples} frame samples, exceeding the " +
                     $"{MaximumTotalSamples} aggregate sample limit.");
             }
+            if (totalSamples > remainingSampleWork)
+            {
+                throw new FormatException(
+                    $"Expression baking requires {totalSamples} frame samples, exceeding the " +
+                    "remaining importer expression-work limit.");
+            }
+            remainingSampleWork -= (int)totalSamples;
             ReportCancellation(0.1f, "Discovered imported expressions");
             for (var i = 0; i < expressions.Count; i++)
             {
@@ -1434,7 +1453,11 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
                 return;
             }
 
+            ReportCancellation(
+                Progress(0.3f, 0.85f, currentEvaluationIndex, Math.Max(1, expressions.Count)),
+                "Starting expression sampling");
             var samples = new JToken[frameCount];
+            using var engine = CreateEngine();
             for (var sampleIndex = 0; sampleIndex < frameCount; sampleIndex++)
             {
                 if ((sampleIndex & 7) == 0 || sampleIndex == frameCount - 1)
@@ -1511,7 +1534,6 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
                 JsValue evaluated;
                 try
                 {
-                    using var engine = CreateEngine();
                     engine.SetValue("time", sourceFrame / metadata.FrameRate);
                     engine.SetValue("frame", sourceFrame);
                     engine.SetValue("__noiseBase", unchecked((int)StableHash(metadata.AnimationId + ":" + record.Path)));

@@ -58,18 +58,19 @@ patches:
   pool, classifies 16 interleaved alpha pixels per arm64 scan, and specializes
   exact opaque/translucent linear-gradient spans;
 - `thorvg-static-weak-allocators.patch` makes four global C++ allocation
-  operators weak for iOS/WebGL final links; and
-- `freetype-webgl-symbol-prefix.patch`, plus a generated exact symbol map,
-  isolates the WebGL text aggregate from Unity's own FreeType symbols.
+  operators weak in static-link intermediates; and
+- `thorvg-package-abi.patch` maps all 25 packaged ThorVG entry points to the
+  `bc_lottie_tvg_*` namespace: 23 managed imports plus two integration-only
+  raw-load/asset-resolver calls used by native smokes.
 
-The iOS builder additionally derives an exact symbol map from its pinned
-FreeType, HarfBuzz, HarfBuzz Subset, and SheenBidi archives. It rewrites every
-private definition and reference before aggregation, verifies closure and the
-unchanged 20 + 9 package ABI, and fails if any unprefixed dependency symbol
-survives. Archive table-of-contents timestamps and XCFramework library ordering
-are normalized for reproducible output. This prevents
-Unity's built-in HarfBuzz/FreeType from being mixed with opaque objects created
-by the package's newer pinned versions.
+The package exposes only those 25 ThorVG symbols and the nine `bc_text_*` text
+symbols. macOS and Android use explicit dynamic-library export allowlists;
+WebGL internalizes all other linked bitcode; and iOS localizes every non-ABI
+definition in the combined archive. The final artifacts therefore do not expose
+generic ThorVG, FreeType, HarfBuzz, SheenBidi, or global allocator definitions
+that could interpose with another Unity plugin. Archive table-of-contents
+timestamps and XCFramework library ordering are normalized to reduce incidental
+variation, but the release contract does not promise cross-host byte identity.
 
 The preparation functions apply with `git apply --check`, assert signature
 lines from each patch, and compare installed Clipper2 files byte-for-byte.
@@ -84,7 +85,7 @@ every nonzero setting slower for this workload. On threaded Unity players,
 independent canvases instead run concurrently as Unity jobs; WebGL evaluates
 synchronously. ThorVG uses LTO on Android, macOS, and WebGL. iOS deliberately
 disables ThorVG LTO because its private-symbol isolation step must rewrite
-ordinary Mach-O archive members with `llvm-objcopy`. Android arm64 alone enables
+the ordinary Mach-O aggregate with Xcode `nmedit`. Android arm64 alone enables
 ThorVG SIMD; the other Android ABIs and Apple/WebGL targets use the portable
 exact path.
 
@@ -98,14 +99,28 @@ Run from the repository root:
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-android.sh
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-webgl.sh
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-ios.sh
+./Packages/com.babycheese.lottie/Plugins/build-scripts/audit-native.sh
 ```
 
 Prerequisites are Git, Meson, Ninja, pkg-config, and Perl `shasum` (or a
-compatible `CLIPPER2_SHASUM`). Android normalization uses patchelf. macOS/iOS
-use Xcode command-line tools, and iOS XCFramework creation requires full
-`xcodebuild` plus `llvm-objcopy`; the script resolves the latter from PATH,
-`LLVM_OBJCOPY`, or the installed Unity Android/WebGL toolchain. Install Android
-and WebGL Build Support for the project's exact Unity version.
+compatible `CLIPPER2_SHASUM`). Android SONAME verification uses patchelf.
+macOS/iOS use Xcode command-line tools, and iOS XCFramework creation requires
+full Xcode for `xcodebuild` and the bundled Mach-O `nmedit` tool. Install
+Android and WebGL Build Support for the project's exact Unity version.
+
+The recorded release toolchain is:
+
+| Scope | Exact version |
+|---|---|
+| Source/build tools | Git `2.52.0`; Meson `1.11.2`; Ninja `1.13.2`; pkg-config `0.29.2` |
+| Android | NDK `27.2.12479018` (r27c); clang `18.0.3`; patchelf `0.19.1` |
+| Apple | Xcode `26.4` (build `17E192`); macOS and iOS SDK `26.4`; Apple clang `21.0.0` |
+| WebGL | Emscripten `3.1.39-git`; LLVM `17.0.0git` |
+
+The scripts assert the applicable numeric versions before building. Together
+with immutable source pins and checked preparation patches, this provides
+source-pinned, toolchain-asserted repeatability. It is not a claim of
+byte-for-byte reproducibility across different hosts.
 
 By default, scripts read `ProjectSettings/ProjectVersion.txt` and resolve
 `/Applications/Unity/Hub/Editor/<version>`. Set `UNITY_ROOT` when Unity lives
@@ -114,15 +129,17 @@ elsewhere. Other executable and SDK overrides are documented in
 
 Defaults:
 
-- `MACOSX_DEPLOYMENT_TARGET=12.0`;
+- `MACOSX_DEPLOYMENT_TARGET=11.0`;
 - `ANDROID_API=23` with Unity's bundled NDK;
 - Unity's bundled WebGL Emscripten and `.emscripten` configuration; and
-- `IOS_DEPLOYMENT_TARGET=13.0`.
+- `IOS_DEPLOYMENT_TARGET=13.0` for devices and
+  `IOS_SIMULATOR_DEPLOYMENT_TARGET=14.0`.
 
 Each script resets only its own checked build directory, configures every
 dependency from source, performs its platform-specific normalization and
-smokes, and installs its outputs. The broader ABI/export/importer audit reported
-below was run separately after all scripts completed.
+smokes, and installs its outputs. Run `audit-native.sh` separately on macOS after
+all four builds to enforce the cross-platform ABI, importer, and isolation
+contract.
 
 ## Artifacts and Unity import settings
 
@@ -131,10 +148,16 @@ target. Dynamic libraries are not preloaded.
 
 | Target | Checked-in output | Import/link contract |
 |---|---|---|
-| macOS | `libthorvg.dylib`, `libbabycheese-lottie-text.dylib`, `libfreetype.dylib`, `libharfbuzz.dylib`, `libharfbuzz-subset.dylib`, `libsheenbidi.dylib` | Editor OS X + OS X universal player; arm64/x86_64; `@loader_path` dependencies; ad-hoc signed |
-| Android | The same six logical libraries as `.so` in `arm64-v8a`, `armeabi-v7a`, and `x86_64` | Android-only matching CPU; stripped; normalized SONAME/NEEDED; every LOAD segment at least 16 KiB aligned; `Is16KbAligned: true` |
-| WebGL | Six wasm32 `.a` archives | ThorVG and text aggregates enabled; four standalone dependency archives disabled; the enabled text aggregate prefixes its private FreeType symbols |
-| iOS | `BabyCheeseLottieNative.xcframework` | One aggregate per device/simulator slice containing all six components; all private text dependencies namespaced; linked into UnityFramework and never embedded |
+| macOS | `libbabycheese-lottie-thorvg.dylib`, `libbabycheese-lottie-text.dylib` | Editor OS X + OS X universal player; arm64/x86_64; macOS 11.0 minimum; package `@rpath` install IDs; ad-hoc signed |
+| Android | `libbabycheese-lottie-thorvg.so`, `libbabycheese-lottie-text.so` in each of `arm64-v8a`, `armeabi-v7a`, and `x86_64` | Android-only matching CPU; stripped; package SONAMEs; every LOAD segment at least 16 KiB aligned; `Is16KbAligned: true` |
+| WebGL | `libbabycheese-lottie-thorvg.a`, `libbabycheese-lottie-text.a` | Two wasm32 archives with only the applicable package ABI globally visible |
+| iOS | `BabyCheeseLottieNative.xcframework` | One combined aggregate per slice; iOS 13 arm64 device and iOS Simulator 14 arm64/x86_64; every non-ABI definition localized; linked into UnityFramework and never embedded |
+
+This is the package-isolated **2/2/2/1** layout: two macOS artifacts, two per
+Android ABI, two WebGL artifacts, and one iOS XCFramework. FreeType, HarfBuzz,
+HarfBuzz Subset, and SheenBidi are private inputs folded into the text artifact,
+not standalone Unity plugins. The iOS aggregate folds ThorVG and text together
+and exposes the combined 34-entry ABI.
 
 The iOS XCFramework contains arm64 device and arm64/x86_64 simulator slices.
 The importer sets `AddToEmbeddedBinaries: false`.
@@ -149,19 +172,27 @@ All authored declarations use `[LibraryImport]`; no hand-authored runtime
 declaration uses `[DllImport]`. On Unity profiles without the BCL generator, the
 package compatibility generator emits the blittable `DllImport` implementation
 behind those declarations. The runtime carries no marshalled callbacks or
-instance delegates. macOS/Android library names are `thorvg` and
+instance delegates. macOS/Android library names are `babycheese-lottie-thorvg` and
 `babycheese-lottie-text`; iOS and WebGL player declarations use `__Internal`.
 Editor code never selects `__Internal`.
 
-The managed code currently consumes 20 strong ThorVG C exports:
+The managed code currently consumes 23 strong, namespaced
+`bc_lottie_tvg_*` C exports:
 
 - engine init/term;
 - software canvas create/target/add/update/draw/sync/destroy;
 - animation create/frame/picture/frame-count/duration/destroy;
-- picture data load/size; and
-- ThorVG Lottie slot generate/apply/delete for runtime bindings.
+- picture data load/size;
+- ThorVG Lottie slot generate/apply/delete for runtime bindings; and
+- accessor-id generation, paint lookup, and oriented-bounds lookup for native
+  interactions.
 
-The text aggregate exposes nine strong functions:
+The ThorVG artifact also exposes
+`bc_lottie_tvg_picture_load_raw` and
+`bc_lottie_tvg_picture_set_asset_resolver`. These two integration-only calls
+support the concurrent asset-resolver native smoke and are not managed imports.
+
+The text aggregate exposes nine strong `bc_text_*` functions:
 
 - font create/destroy/coverage/shape/outline/subset; and
 - bidi runs, script runs, and bidi mirrors.
@@ -211,50 +242,59 @@ canvas, animation, engine, texture, and quad.
 `LottieNativeLifecycle` releases active renderer state before editor assembly
 reload and quit.
 
-## Final artifact audit and hashes
+## Candidate artifact audit
 
-The final 2026-07-14 build completed all four official scripts. Audits found:
+After all four builds, run:
 
-- 18 Android ELFs with the expected class/machine, normalized SONAME/NEEDED,
-  minimum `p_align` of `0x4000`, correct metas, and 20 ThorVG + 9 text exports
-  in every ABI;
-- six non-empty WebGL wasm32 archives, strong 20 + 9 APIs, weak replaceable
-  allocators, isolated FreeType symbols, and no ThorVG text dependency;
-- valid iOS plist/slices, non-empty device/simulator architecture archives,
-  strong 20 + 9 APIs in device arm64/simulator arm64/simulator x86_64,
-  namespaced private text symbols, zero unprefixed private dependency
-  definitions/references, and only weak-external allocator definitions; and
-- universal arm64/x86_64 macOS libraries with valid loader paths, signatures,
-  and Unicode/geometry/merge/text-selector smokes.
+```sh
+./Packages/com.babycheese.lottie/Plugins/build-scripts/audit-native.sh
+```
 
-| Artifact | SHA-256 |
+This macOS-hosted gate checks the exact 2/2/2/1 layout and Unity metadata,
+Android ELF class/machine, package SONAMEs, dependencies and 16 KiB alignment,
+macOS architectures, `@rpath` IDs, macOS 11.0 minimum and signatures, WebGL
+wasm32 archives, and iOS XCFramework slices, iOS 13 device/iOS Simulator 14
+minimums, and import settings. Every platform must match the exact 25
+`bc_lottie_tvg_*` plus nine `bc_text_*` allowlists, with no generic ThorVG,
+FreeType, HarfBuzz, SheenBidi, or global allocator definitions.
+
+The same gate compiles a synthetic macOS plugin that exports generic ThorVG,
+FreeType, HarfBuzz, SheenBidi, and global allocation symbols. It loads that
+plugin globally beside the two package dylibs, executes both the generic and
+namespaced APIs, and fails if either implementation interposes on the other.
+
+Platform builds retain focused native smokes for Unicode selectors, rectangle
+geometry slots, merge modes/modifier boundaries, shaped-text clusters, exact
+raster paths, and concurrent canvases. The concurrency smoke also exercises
+independent image asset resolvers through the two integration-only ThorVG
+exports.
+
+## Phase 7 certification hashes
+
+Two clean rebuilds on 2026-07-23 with the recorded toolchain produced identical
+SHA-256 values for all 13 files that define the 2/2/2/1 native artifact. Both
+rebuilds independently passed `audit-native.sh` and its collision smoke. The
+sorted 13-line manifest has SHA-256
+`5d7834b13c3726e89f19b1d4f1b8c2adce06efda27fc4724f16e6b5cc604786b`.
+
+| Package-relative file | SHA-256 |
 |---|---|
-| geometry-slot patch | `b59be6be97b8ff97f030e745e354217c0bdf82e6d23dceb02ee3e4cf0bd988d3` |
-| merge-path patch | `cca7a16cd1cb88c89de87586a8b7374f7c27dcb7cb01b2adb288890b89a48ff1` |
-| dirty-region patch | `12ed95802d6a2ecb803d02d304a32fab3c069ca886797068a2e6e161fb0a5838` |
-| concurrent-canvas patch | `ea4ea79afb580683e367917e2847f021e22e634a7c4ff8cc9161feaee09d78e3` |
-| exact-NEON-blend patch | `137520bd6411817cd765d150e5124304b79b72c9c23596ba46775b52a845300c` |
-| raster-hotpaths patch | `b8326f54b2c5e36fbec92cd8a7942023e3cc66cd8b635981164e8065a47128f1` |
-| macOS `libthorvg.dylib` | `74dd5d184569600519fad77dacee1f12649cfe9adf390eedf3ea5fb397f351aa` |
-| Android arm64 text / ThorVG | `a51ec37a095722a40af9dd521d60891e73496c82e1b7725c701a4e187d2b6dd5` / `df090ac6c324d64a536b5c46183293cda01ea38156fe380773946275dbd87d0c` |
-| Android armv7 text / ThorVG | `60bf2b74229b84535a77c1b65d1f273fbefd8fd0bde9f37a3a5edf65d700aa51` / `ca0692890e83b0322d1dd391942ba1a67ba73edb35129e12b9074e6b7449de19` |
-| Android x86_64 text / ThorVG | `faab81967ab3065c70a87b9f9c84021a41b8052171beffa006af3131a75f0a2d` / `c96dab8db90c92bf4325510dc245ded8f9e49a8d069aaeb561cf4d6aa90828c7` |
-| WebGL text / ThorVG | `75ca4e9a06a738c16460bb54dc154bc2175e5e027c2802e402114d8ae09533c0` / `1925886852348d36099cd4eaa77a37a1535d031afa7e3afb80321b8d09e532a7` |
-| iOS device aggregate | `b83e3681d65bcc751c04b67cc1bf7f526e26cddecedaa563d9216fb31f793daa` |
-| iOS simulator aggregate | `b073b9fc4c4854f87737b62403e2e92f449ad713b948848bb05e45c969535769` |
-| iOS `Info.plist` | `a857b3b382ad6a402fdb7892be8ba2b2a6a2716708e80c9f2608c63d4859972d` |
+| `Plugins/Android/arm64-v8a/libbabycheese-lottie-text.so` | `1b959f20594c6efa801d534b21a8bd6f83112874c147b2a6fd9b53a4a0493d5e` |
+| `Plugins/Android/arm64-v8a/libbabycheese-lottie-thorvg.so` | `68fc3e8f4285277c54f526ff56c7e680ed5f7fdfc688f44491a2d5c22dec36b5` |
+| `Plugins/Android/armeabi-v7a/libbabycheese-lottie-text.so` | `90a90f4673dc6a93160ed2488fd0905b7e1e7ba03b070078152ee9ea978c334d` |
+| `Plugins/Android/armeabi-v7a/libbabycheese-lottie-thorvg.so` | `4d65ca94d5d9f994fd52bf27130305436b3fd0f2826fba6061cb84a13ea5c96c` |
+| `Plugins/Android/x86_64/libbabycheese-lottie-text.so` | `99599777397a02868a5f68bdda6c9d74853ba409a998536fed652bfba02b679b` |
+| `Plugins/Android/x86_64/libbabycheese-lottie-thorvg.so` | `f66f41ef56b7f5cdb71ddbdb371efc0bd98fed19afc689bb4227f108ef937d0c` |
+| `Plugins/macOS/libbabycheese-lottie-text.dylib` | `89bb160051f051924c0257a3709062b2a0bb390f5b878e31ecb72c619cabcc94` |
+| `Plugins/macOS/libbabycheese-lottie-thorvg.dylib` | `b71404ebbab775d0545fdcf36ad29853b4e5f92b79d919b53e1e804b1c60bad4` |
+| `Plugins/WebGL/libbabycheese-lottie-text.a` | `b7891fcba94540a0219e468951521ff81c00bc4e9ef3aef0ece89773c3eef418` |
+| `Plugins/WebGL/libbabycheese-lottie-thorvg.a` | `7f8c412cb9cf3f5f95bb615b7e17b53e8b28159e06bfc5d83185bddfe842312c` |
+| `Plugins/iOS/BabyCheeseLottieNative.xcframework/Info.plist` | `a857b3b382ad6a402fdb7892be8ba2b2a6a2716708e80c9f2608c63d4859972d` |
+| `Plugins/iOS/BabyCheeseLottieNative.xcframework/ios-arm64/libbabycheese_lottie_native.a` | `a7614886b6b55abbc69a09105c3cd2a1a4dff1b95bd065aaac92d78387bcfcea` |
+| `Plugins/iOS/BabyCheeseLottieNative.xcframework/ios-arm64_x86_64-simulator/libbabycheese_lottie_native.a` | `a5c287c8eea58f2d0466ed06d09496a72aaf1de3fb1df049e1d0d41f4b8b7105` |
 
-Native smokes report:
-
-- `ThorVG Unicode selector smoke passed: opaque=2016 red=288`;
-- rectangle geometry-slot apply/reset changed opaque coverage from 144 to 784
-  pixels without crashing, while unsupported ownerless slots are ignored;
-- merge modes 1–5 plus one-operand, subtract-order, group-transform,
-  adaptive-cubic, fill-rule, Trim, Repeater, Repeater-transform,
-  nested-group-modifier, and stroke-boundary cases; and
-- non-bijective glyph clusters for Latin `office`, Arabic, and Devanagari,
-  which supply permanent native evidence for the separately tested managed
-  fail-closed selector contract.
+The exact packed-tarball hash belongs in the repository certification ledger,
+outside this package, so it does not create a self-referential package hash.
 
 ## Runtime diagnostics
 
@@ -271,7 +311,7 @@ When debugging:
 1. inspect `FeatureReport`, `ImportDiagnostic`, and `PreferredRenderPath`;
 2. verify platform/CPU importer settings and all dynamic dependencies;
 3. rebuild the exact target from clean pins;
-4. for iOS/WebGL, inspect each input archive for all 20 + 9 strong exports and
+4. for iOS/WebGL, inspect each input archive for all 25 + 9 strong exports and
    the final dead-stripped player for every ABI entry referenced by that player;
 5. for text, confirm the asset was imported on a host carrying the text ABI;
    and
@@ -285,15 +325,8 @@ fallback, but it is never reported as parity output.
 
 ## Unity/player verification boundary
 
-The final Unity `6000.3.10f1` matrix passed 262/262 EditMode and 38/38 macOS
-Metal PlayMode tests. Fresh players built with zero BuildReport errors/warnings
-for macOS Mono, Android ARM64 IL2CPP, WebGL, and iOS DeviceSDK. macOS GUI/Metal
-and WebGL browser runtime smokes reached two native loops with visible golden
-output and dynamic mixed-script text. Android packaging passed exact-library
-identity and 16 KiB zip alignment. A OnePlus BE2013 passed the exact Fire, Joy,
-Money, and Juggling frame streams, all 65,536 arm64 blend color/alpha pairs,
-and four concurrent canvases across 360 iterations. The iOS export linked the
-exact final isolated archive with signing disabled, no
-duplicate/package warnings, and no static archive embedded; no signing
-identity/device was available. See [RUN_REPORT.md](RUN_REPORT.md) for the exact
-results and non-blocking hardware boundaries.
+The table above fixes the native identity used by the current Unity
+`6000.3.10f1` certification run. Its final local outcome and exact tarball hash
+belong in the repository audit-remediation ledger. Earlier results in
+[RUN_REPORT.md](RUN_REPORT.md) remain historical evidence for the behavior they
+tested and for hardware checks that are not locally repeatable.

@@ -7,6 +7,7 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace BabyCheese.Lottie.Tests
 {
@@ -239,6 +240,9 @@ namespace BabyCheese.Lottie.Tests
                 Directory.CreateDirectory(imageFolder);
                 File.WriteAllBytes(imagePath, png);
                 File.WriteAllBytes(assetPath, Utf8(animation));
+                AssetDatabase.ImportAsset(
+                    imagePath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
 
                 byte[] resolved = LottieNativeJsonResourceResolver.ResolveProjectImages(
                     "animation",
@@ -317,22 +321,109 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void CreatingMissingProjectImageReimportsOnlyItsDependentLottie()
+        {
+            const string folder = "Assets/__BabyCheeseMissingProjectImage";
+            const string imageFolder = folder + "/images";
+            const string assetPath = folder + "/animation.json";
+            const string missingImagePath = imageFolder + "/missing.png";
+            const string unrelatedImagePath = imageFolder + "/unrelated.png";
+            const string animation =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":1," +
+                "\"w\":1,\"h\":1,\"assets\":[{\"id\":\"image\",\"w\":1,\"h\":1," +
+                "\"u\":\"images/\",\"p\":\"missing.png\",\"e\":0}]," +
+                "\"layers\":[{\"ty\":2,\"ind\":1,\"refId\":\"image\"," +
+                "\"ip\":0,\"op\":1,\"ks\":{" +
+                "\"o\":{\"a\":0,\"k\":100},\"r\":{\"a\":0,\"k\":0}," +
+                "\"p\":{\"a\":0,\"k\":[0.5,0.5,0]}," +
+                "\"a\":{\"a\":0,\"k\":[0.5,0.5,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100,100]}}}]}";
+            byte[] png = Convert.FromBase64String(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+
+            LottieImporterTestImportObserver.Watch(assetPath);
+            try
+            {
+                Directory.CreateDirectory(imageFolder);
+                File.WriteAllBytes(assetPath, Utf8(animation));
+                LogAssert.Expect(
+                    LogType.Error,
+                    "Lottie animation 'animation' JSON path '$.assets[0].p': " +
+                    "project-local image reference 'images/missing.png' did not resolve " +
+                    "to a Unity asset at requested path '" + missingImagePath + "'.");
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport |
+                    ImportAssetOptions.ForceUpdate);
+
+                LottieAsset imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(imported, Is.Not.Null);
+                Assert.That(imported.IsValid, Is.False);
+                StringAssert.Contains(missingImagePath, imported.ImportDiagnostic);
+
+                LottieImporterTestImportObserver.ResetCount();
+                File.WriteAllBytes(unrelatedImagePath, png);
+                AssetDatabase.ImportAsset(
+                    unrelatedImagePath,
+                    ImportAssetOptions.ForceSynchronousImport |
+                    ImportAssetOptions.ForceUpdate);
+                Assert.That(
+                    LottieImporterTestImportObserver.ImportCount,
+                    Is.Zero,
+                    "Creating an unrelated project image reimported the Lottie asset.");
+
+                File.WriteAllBytes(missingImagePath, png);
+                AssetDatabase.ImportAsset(
+                    missingImagePath,
+                    ImportAssetOptions.ForceSynchronousImport |
+                    ImportAssetOptions.ForceUpdate);
+
+                Assert.That(
+                    LottieImporterTestImportObserver.ImportCount,
+                    Is.GreaterThan(0),
+                    "Creating the exact missing dependency did not reimport the Lottie asset.");
+                imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(imported, Is.Not.Null);
+                Assert.That(imported.IsValid, Is.True, imported.ImportDiagnostic);
+                AssetRecord importedImage = JsonUtility.FromJson<AssetRoot>(
+                    Encoding.UTF8.GetString(imported.SourceJsonUtf8)).assets[0];
+                Assert.That(
+                    importedImage.p,
+                    Is.EqualTo("data:image/png;base64," + Convert.ToBase64String(png)));
+            }
+            finally
+            {
+                LottieImporterTestImportObserver.StopWatching();
+                if (AssetDatabase.IsValidFolder(folder))
+                    AssetDatabase.DeleteAsset(folder);
+                else if (Directory.Exists(folder))
+                    Directory.Delete(folder, true);
+            }
+        }
+
+        [Test]
         public void MissingProjectJsonImageNamesTheSourcePathAndJsonPointer()
         {
             const string json =
                 "{\"assets\":[{\"id\":\"image\",\"u\":\"images/\"," +
                 "\"p\":\"missing.png\"}]}";
+            var dependencies = new System.Collections.Generic.List<string>();
 
             FormatException error = Assert.Throws<FormatException>(() =>
                 LottieNativeJsonResourceResolver.ResolveProjectImages(
                     "hero",
                     Utf8(json),
                     "Assets/Animation/hero.json",
-                    out _));
+                    out _,
+                    null,
+                    dependencies.Add));
 
             StringAssert.Contains("animation 'hero'", error.Message);
             StringAssert.Contains("JSON path '$.assets[0].p'", error.Message);
             StringAssert.Contains("Assets/Animation/images/missing.png", error.Message);
+            CollectionAssert.AreEqual(
+                new[] { "Assets/Animation/images/missing.png" },
+                dependencies);
         }
 
         [Test]
@@ -363,6 +454,9 @@ namespace BabyCheese.Lottie.Tests
                 Directory.CreateDirectory(fontFolder);
                 File.Copy(latinFont, fontPath, true);
                 File.WriteAllBytes(assetPath, Utf8(animation));
+                AssetDatabase.ImportAsset(
+                    fontPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
 
                 byte[] resolved = LottieNativeJsonResourceResolver.ResolveProjectImages(
                     "animation",
@@ -423,15 +517,21 @@ namespace BabyCheese.Lottie.Tests
             const string missing =
                 "{\"fonts\":{\"list\":[{\"fName\":\"Missing\"," +
                 "\"fPath\":\"fonts/missing.ttf\"}]}}";
+            var dependencies = new System.Collections.Generic.List<string>();
             FormatException missingError = Assert.Throws<FormatException>(() =>
                 LottieNativeJsonResourceResolver.ResolveProjectImages(
                     "hero",
                     Utf8(missing),
                     "Assets/Animation/hero.json",
-                    out _));
+                    out _,
+                    null,
+                    dependencies.Add));
             StringAssert.Contains("animation 'hero'", missingError.Message);
             StringAssert.Contains("JSON path '$.fonts.list[0].fPath'", missingError.Message);
             StringAssert.Contains("Assets/Animation/fonts/missing.ttf", missingError.Message);
+            CollectionAssert.AreEqual(
+                new[] { "Assets/Animation/fonts/missing.ttf" },
+                dependencies);
 
             const string unsafeJson =
                 "{\"fonts\":{\"list\":[{\"fName\":\"Unsafe\"," +
@@ -448,11 +548,78 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void ExistingProjectResourcesRequireOrdinalPathCasing()
+        {
+            const string folder = "Assets/__BabyCheeseProjectResourceCasing";
+            const string imageFolder = folder + "/Images";
+            const string fontFolder = folder + "/Fonts";
+            const string imagePath = imageFolder + "/Pixel.png";
+            const string fontPath = fontFolder + "/Project.ttf";
+            const string bundledFont =
+                "Packages/com.babycheese.lottie/Editor/Fonts/Bundled/NotoSans-VF.ttf.bytes";
+            byte[] png = Convert.FromBase64String(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+
+            try
+            {
+                Directory.CreateDirectory(imageFolder);
+                Directory.CreateDirectory(fontFolder);
+                File.WriteAllBytes(imagePath, png);
+                File.Copy(bundledFont, fontPath, true);
+                AssetDatabase.ImportAsset(
+                    imagePath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                AssetDatabase.ImportAsset(
+                    fontPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+                const string imageJson =
+                    "{\"assets\":[{\"id\":\"image\",\"u\":\"images/\"," +
+                    "\"p\":\"pixel.png\"}]}";
+                FormatException imageError = Assert.Throws<FormatException>(() =>
+                    LottieNativeJsonResourceResolver.ResolveProjectImages(
+                        "image-case",
+                        Utf8(imageJson),
+                        folder + "/animation.json",
+                        out _));
+                StringAssert.Contains(
+                    folder + "/images/pixel.png",
+                    imageError.Message);
+                StringAssert.Contains(imagePath, imageError.Message);
+                StringAssert.Contains("casing must match exactly", imageError.Message);
+
+                const string fontJson =
+                    "{\"fonts\":{\"list\":[{\"fName\":\"Project\"," +
+                    "\"fPath\":\"fonts/project.ttf\"}]}}";
+                FormatException fontError = Assert.Throws<FormatException>(() =>
+                    LottieNativeJsonResourceResolver.ResolveProjectImages(
+                        "font-case",
+                        Utf8(fontJson),
+                        folder + "/animation.json",
+                        out _));
+                StringAssert.Contains(
+                    folder + "/fonts/project.ttf",
+                    fontError.Message);
+                StringAssert.Contains(fontPath, fontError.Message);
+                StringAssert.Contains("casing must match exactly", fontError.Message);
+            }
+            finally
+            {
+                if (AssetDatabase.IsValidFolder(folder))
+                    AssetDatabase.DeleteAsset(folder);
+                else if (Directory.Exists(folder))
+                    Directory.Delete(folder, true);
+            }
+        }
+
+        [Test]
         public void ProjectFontsRejectUnsupportedTypeSignatureAndOversizedFileBeforeEmbedding()
         {
             const string folder = "Assets/__BabyCheeseProjectFontSafety";
             const string json =
                 "{\"fonts\":{\"list\":[{\"fName\":\"Unsafe\",\"fPath\":\"fonts/Unsafe.__EXT__\"}]}}";
+            const string bundledFont =
+                "Packages/com.babycheese.lottie/Editor/Fonts/Bundled/NotoSans-VF.ttf.bytes";
             string fontFolder = folder + "/fonts";
             try
             {
@@ -469,6 +636,10 @@ namespace BabyCheese.Lottie.Tests
                 StringAssert.Contains("must use .ttf, .otf, .ttc, .otc, .woff, or .woff2", typeError.Message);
 
                 string fakePath = fontFolder + "/Unsafe.ttf";
+                File.Copy(bundledFont, fakePath, true);
+                AssetDatabase.ImportAsset(
+                    fakePath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 File.WriteAllBytes(fakePath, Encoding.ASCII.GetBytes("NOPE"));
                 FormatException signatureError = Assert.Throws<FormatException>(() =>
                     LottieNativeJsonResourceResolver.ResolveProjectImages(
@@ -493,7 +664,9 @@ namespace BabyCheese.Lottie.Tests
             }
             finally
             {
-                if (Directory.Exists(folder))
+                if (AssetDatabase.IsValidFolder(folder))
+                    AssetDatabase.DeleteAsset(folder);
+                else if (Directory.Exists(folder))
                     Directory.Delete(folder, true);
             }
         }
@@ -546,6 +719,40 @@ namespace BabyCheese.Lottie.Tests
             }
         }
 
+        [Test]
+        public void RepeatedResourcesUseOneAggregatePayloadAllowanceBeforeBase64Encoding()
+        {
+            const int resourceBytes = 32 * 1024 * 1024;
+            const string json =
+                "{\"assets\":[{\"id\":\"first\",\"p\":\"first.png\"}," +
+                "{\"id\":\"again\",\"p\":\"first.png\"}," +
+                "{\"id\":\"second\",\"p\":\"second.png\"}]}";
+            byte[] first = PngBytes(resourceBytes);
+            byte[] second = PngBytes(resourceBytes);
+
+            byte[] resolved = LottieNativeJsonResourceResolver.Resolve(
+                "hero",
+                Utf8(json),
+                Content(
+                    "hero",
+                    Utf8(json),
+                    Resource("first", "i/first.png", first, "hero"),
+                    Resource("second", "i/second.png", second, "hero")));
+            Assert.That(resolved.Length, Is.GreaterThan(resourceBytes));
+
+            second = PngBytes(resourceBytes + 1);
+            FormatException error = Assert.Throws<FormatException>(() =>
+                LottieNativeJsonResourceResolver.Resolve(
+                    "hero",
+                    Utf8(json),
+                    Content(
+                        "hero",
+                        Utf8(json),
+                        Resource("first", "i/first.png", first, "hero"),
+                        Resource("second", "i/second.png", second, "hero"))));
+            StringAssert.Contains("aggregate limit", error.Message);
+        }
+
         private static LottieContainerContent Content(
             string animationId,
             byte[] jsonUtf8,
@@ -571,6 +778,20 @@ namespace BabyCheese.Lottie.Tests
         private static byte[] Utf8(string value)
         {
             return Encoding.UTF8.GetBytes(value);
+        }
+
+        private static byte[] PngBytes(int length)
+        {
+            var bytes = new byte[length];
+            bytes[0] = 0x89;
+            bytes[1] = 0x50;
+            bytes[2] = 0x4e;
+            bytes[3] = 0x47;
+            bytes[4] = 0x0d;
+            bytes[5] = 0x0a;
+            bytes[6] = 0x1a;
+            bytes[7] = 0x0a;
+            return bytes;
         }
 
         private static LottieTextFontPlan FindFontPlan(LottieTextPlan plan, string id)

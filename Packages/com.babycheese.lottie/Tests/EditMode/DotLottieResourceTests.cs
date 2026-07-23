@@ -50,7 +50,7 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(content.Animations[0].Id, Is.EqualTo("second"));
             Assert.That(content.Animations[0].InitialThemeId, Is.EqualTo("night"));
             CollectionAssert.AreEqual(
-                new[] { "day", "night" },
+                new[] { "night", "day" },
                 content.Animations[0].ThemeIds);
 
             Assert.That(content.Images.Count, Is.EqualTo(3));
@@ -252,6 +252,37 @@ namespace BabyCheese.Lottie.Tests
             StringAssert.Contains("compatible 'themes'", error.Message);
         }
 
+        [Test]
+        public void ManifestAnimationAndThemeBoundsAcceptTheBoundaryAndRejectTheNextItem()
+        {
+            LottieContainerContent maximumAnimations = LottieContainer.Read(
+                ".lottie",
+                ArchiveWithAnimations(64));
+            Assert.That(maximumAnimations.Animations.Count, Is.EqualTo(64));
+
+            FormatException animationError = Assert.Throws<FormatException>(() =>
+                LottieContainer.Read(".lottie", ArchiveWithAnimations(65)));
+            StringAssert.Contains("animations", animationError.Message);
+
+            LottieContainerContent maximumThemes = LottieContainer.Read(
+                ".lottie",
+                ArchiveWithThemes(32));
+            Assert.That(maximumThemes.Animations[0].ThemeIds.Count, Is.EqualTo(32));
+
+            FormatException themeError = Assert.Throws<FormatException>(() =>
+                LottieContainer.Read(".lottie", ArchiveWithThemes(33)));
+            StringAssert.Contains("themes", themeError.Message);
+
+            LottieContainerContent maximumVariants = LottieContainer.Read(
+                ".lottie",
+                ArchiveWithVariantCount(31));
+            Assert.That(maximumVariants.Animations.Count, Is.EqualTo(8));
+
+            FormatException variantError = Assert.Throws<FormatException>(() =>
+                LottieContainer.Read(".lottie", ArchiveWithVariantCount(32)));
+            StringAssert.Contains("variants", variantError.Message);
+        }
+
         private static string AnimationJson(
             string name,
             string imageLocation,
@@ -290,6 +321,86 @@ namespace BabyCheese.Lottie.Tests
                 }
                 return output.ToArray();
             }
+        }
+
+        private static byte[] ArchiveWithAnimations(int count)
+        {
+            var manifest = new StringBuilder("{\"version\":\"2\",\"animations\":[");
+            var paths = new string[count];
+            var contents = new byte[count][];
+            for (var index = 0; index < count; index++)
+            {
+                if (index > 0)
+                    manifest.Append(',');
+                string id = "animation" + index;
+                manifest.Append("{\"id\":\"").Append(id).Append("\"}");
+                paths[index] = "a/" + id + ".json";
+                contents[index] = Utf8(AnimationJson(id, null, null, null));
+            }
+            manifest.Append("]}");
+            return CreateZip(manifest.ToString(), paths, contents);
+        }
+
+        private static byte[] ArchiveWithThemes(int count)
+        {
+            var manifest = new StringBuilder(
+                "{\"version\":\"2\",\"animations\":[{\"id\":\"main\",\"themes\":[");
+            var paths = new string[count + 1];
+            var contents = new byte[count + 1][];
+            paths[0] = "a/main.json";
+            contents[0] = Utf8(AnimationJson("Main", null, null, null));
+            for (var index = 0; index < count; index++)
+            {
+                if (index > 0)
+                    manifest.Append(',');
+                string id = "theme" + index;
+                manifest.Append('"').Append(id).Append('"');
+                paths[index + 1] = "t/" + id + ".json";
+                contents[index + 1] = Utf8("{\"rules\":[]}");
+            }
+            manifest.Append("]}],\"themes\":[");
+            for (var index = 0; index < count; index++)
+            {
+                if (index > 0)
+                    manifest.Append(',');
+                manifest.Append("{\"id\":\"theme").Append(index).Append("\"}");
+            }
+            manifest.Append("]}");
+            return CreateZip(manifest.ToString(), paths, contents);
+        }
+
+        private static byte[] ArchiveWithVariantCount(int themesPerAnimation)
+        {
+            var manifest = new StringBuilder("{\"version\":\"2\",\"animations\":[");
+            var paths = new string[8 + themesPerAnimation];
+            var contents = new byte[paths.Length][];
+            for (var animationIndex = 0; animationIndex < 8; animationIndex++)
+            {
+                if (animationIndex > 0)
+                    manifest.Append(',');
+                manifest.Append("{\"id\":\"animation").Append(animationIndex)
+                    .Append("\",\"themes\":[");
+                for (var themeIndex = 0; themeIndex < themesPerAnimation; themeIndex++)
+                {
+                    if (themeIndex > 0)
+                        manifest.Append(',');
+                    manifest.Append("\"theme").Append(themeIndex).Append("\"");
+                }
+                manifest.Append("]}");
+                paths[animationIndex] = "a/animation" + animationIndex + ".json";
+                contents[animationIndex] = Utf8(AnimationJson("Animation", null, null, null));
+            }
+            manifest.Append("],\"themes\":[");
+            for (var themeIndex = 0; themeIndex < themesPerAnimation; themeIndex++)
+            {
+                if (themeIndex > 0)
+                    manifest.Append(',');
+                manifest.Append("{\"id\":\"theme").Append(themeIndex).Append("\"}");
+                paths[8 + themeIndex] = "t/theme" + themeIndex + ".json";
+                contents[8 + themeIndex] = Utf8("{\"rules\":[]}");
+            }
+            manifest.Append("]}");
+            return CreateZip(manifest.ToString(), paths, contents);
         }
 
         private static void WriteEntry(ZipArchive archive, string path, byte[] contents)

@@ -1,0 +1,81 @@
+fileFormatVersion: 2
+guid: 4d25236d1801148b8a52445ab69e38d0
+ScriptedImporter:
+  internalIDToNameTable: []
+  externalObjects: {}
+  serializedVersion: 2
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 
+  script: {fileID: 11500000, guid: 67ecbffae3df94e5b81224205fd878f1, type: 3}
+  fontMap: {instanceID: 0}
+  nativeRenderScale: 1
+  optimizationMode: 0
+  optimizationVerificationMode: 0
+  pathSimplificationTolerance: 0.5
+  keyframeReductionTolerance: 0.1
+  numericPrecision: 4
+  reduceNumericPrecision: 0
+  recompressImages: 0
+  maximumPerChannelError: 8
+  maximumChangedPixelPercentage: 1
+  optimizationInputHash: c2503d4b22932b45523d4089da23f57e71f8794267d0c831bcce9daccb0ae331
+  optimizationProofSettingsHash: 
+  optimizationDependencyFingerprint: a0335db35a1cfd6d78a7025f3e5bed113ca611b23294cf98a42ff6b7e6716d29
+  optimizationReport:
+    sourceHash: c2503d4b22932b45523d4089da23f57e71f8794267d0c831bcce9daccb0ae331
+    settingsHash: 7fcd8e551cd197b0c42bf037755ad0a4df323bc62f3d0279dfaffc6000f3e182
+    optimizerVersion: 1.0.0
+    mode: 1
+    status: 1
+    verificationMode: 0
+    verificationStrength: 0
+    verificationPassed: 0
+    beforeMetrics:
+      animations: 1
+      layers: 8
+      assets: 1
+      keyframes: 64
+      pathVertices: 233
+      pathSegments: 233
+      images: 0
+      masksAndMattes: 0
+      effects: 0
+      precompositions: 1
+    afterMetrics:
+      animations: 1
+      layers: 8
+      assets: 1
+      keyframes: 64
+      pathVertices: 233
+      pathSegments: 233
+      images: 0
+      masksAndMattes: 0
+      effects: 0
+      precompositions: 1
+    originalByteSize: 24254
+    optimizedByteSize: 24254
+    appliedOptimizations: []
+    skippedOptimizations:
+    - No exact constant properties met the safe-collapse requirements.
+    - The source was already compact and no eligible structural work was found.
+    warnings: []
+    visualStatistics:
+      maximumPerChannelError: 0
+      changedPixelCount: 0
+      comparedPixelCount: 0
+      changedPixelPercentage: 0
+      meanAbsoluteError: 0
+      maximumChangedPixelPercentage: 0
+      maximumMeanAbsoluteError: 0
+      worstFrame: 0
+      verifiedFrameCount: 0
+      totalFrameCount: 0
+      worstTimeSeconds: 0
+      width: 0
+      height: 0
+      exactMatch: 0
+      comparedTransparentRgb: 0
+    allowedMaximumPerChannelError: 0
+    allowedChangedPixelPercentage: 0
+    allowedMeanAbsoluteError: 0

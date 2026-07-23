@@ -12,9 +12,10 @@ namespace BabyCheese.Lottie.Tests
     /// <summary>Command-line high-stripping player build smoke used by release certification.</summary>
     public static class LottiePlayerBuildSmoke
     {
-        private const string TemporaryFolder = "Assets/__LottieTask3BuildSmoke";
+        private const string TemporaryFolder = "Assets/__LottieTask5BuildSmoke";
         private const string TemporaryAssetPath = TemporaryFolder + "/Smoke.asset";
         private const string TemporaryControllerPath = TemporaryFolder + "/SmokeController.asset";
+        private const string TemporaryMotionPath = TemporaryFolder + "/Smoke.json";
         private const string TemporaryScenePath = TemporaryFolder + "/Smoke.unity";
         private const string SmokeTypeName =
             "BabyCheese.Lottie.Tests.LottieStateMachinePlayerSmoke, " +
@@ -31,7 +32,18 @@ namespace BabyCheese.Lottie.Tests
             Build(
                 BuildTarget.Android,
                 NamedBuildTarget.Android,
-                "/tmp/unity-lottie-task3-android/LottieTask3.apk",
+                "android-high",
+                true,
+                false);
+        }
+
+        public static void BuildAndroidArm64Il2CppHighWithInputSystem()
+        {
+            Build(
+                BuildTarget.Android,
+                NamedBuildTarget.Android,
+                "android-high-input-system",
+                true,
                 true);
         }
 
@@ -40,15 +52,17 @@ namespace BabyCheese.Lottie.Tests
             Build(
                 BuildTarget.WebGL,
                 NamedBuildTarget.WebGL,
-                "/tmp/unity-lottie-task3-webgl",
+                "webgl-high",
+                false,
                 false);
         }
 
         private static void Build(
             BuildTarget target,
             NamedBuildTarget namedTarget,
-            string outputPath,
-            bool configureAndroid)
+            string artifactName,
+            bool configureAndroid,
+            bool includeInputSystem)
         {
             ManagedStrippingLevel previousStripping =
                 PlayerSettings.GetManagedStrippingLevel(namedTarget);
@@ -71,7 +85,12 @@ namespace BabyCheese.Lottie.Tests
                     EditorUserBuildSettings.buildAppBundle = false;
                 }
 
-                CreateSmokeAssetsAndScene();
+                CreateSmokeAssetsAndScene(includeInputSystem);
+                string outputPath = Path.Combine(
+                    GetEvidenceRoot(),
+                    target == BuildTarget.Android
+                        ? artifactName + ".apk"
+                        : artifactName);
                 string outputDirectory = target == BuildTarget.Android
                     ? Path.GetDirectoryName(outputPath)
                     : outputPath;
@@ -88,12 +107,12 @@ namespace BabyCheese.Lottie.Tests
                 if (report.summary.result != BuildResult.Succeeded)
                 {
                     throw new InvalidOperationException(
-                        $"{target} high-stripping smoke failed with " +
+                        $"Phase 5 {target} high-stripping smoke failed with " +
                         $"{report.summary.totalErrors} errors and " +
                         $"{report.summary.totalWarnings} warnings.");
                 }
                 Debug.Log(
-                    $"Lottie Task 3 {target} high-stripping smoke succeeded: " +
+                    $"Lottie Phase 5 {target} high-stripping smoke succeeded: " +
                     $"{report.summary.totalSize} bytes in {report.summary.totalTime}.");
             }
             finally
@@ -111,15 +130,25 @@ namespace BabyCheese.Lottie.Tests
                 EditorApplication.Exit(0);
         }
 
-        private static void CreateSmokeAssetsAndScene()
+        private static void CreateSmokeAssetsAndScene(bool includeInputSystem)
         {
             if (AssetDatabase.IsValidFolder(TemporaryFolder))
                 AssetDatabase.DeleteAsset(TemporaryFolder);
-            AssetDatabase.CreateFolder("Assets", "__LottieTask3BuildSmoke");
+            AssetDatabase.CreateFolder("Assets", "__LottieTask5BuildSmoke");
 
-            LottieAsset source = FindValidMotion();
+            File.WriteAllText(TemporaryMotionPath, SmokeJson());
+            AssetDatabase.ImportAsset(
+                TemporaryMotionPath,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            LottieAsset source = AssetDatabase.LoadAssetAtPath<LottieAsset>(TemporaryMotionPath);
+            if (source == null || !source.IsValid || source.DurationSeconds <= 0f)
+            {
+                throw new InvalidOperationException(
+                    "The generated Phase 5 player smoke motion did not import as a valid asset: " +
+                    (source != null ? source.ImportDiagnostic : "asset missing"));
+            }
             var motion = UnityEngine.Object.Instantiate(source);
-            motion.name = "Task 3 Build Smoke Motion";
+            motion.name = "Phase 5 Build Smoke Motion";
             AssetDatabase.CreateAsset(motion, TemporaryAssetPath);
 
             var state = new LottieAnimatorState("smoke", "smoke", motion, Vector2.zero);
@@ -146,12 +175,12 @@ namespace BabyCheese.Lottie.Tests
                 Array.Empty<LottieAnimatorAction>(),
                 Array.Empty<LottieAnimatorAction>());
             var controller = ScriptableObject.CreateInstance<LottieAnimatorController>();
-            controller.name = "Task 3 Build Smoke Controller";
+            controller.name = "Phase 5 Build Smoke Controller";
             controller.SetDotLottieV2ImportedData(
-                "task3-build-smoke",
-                "Task 3 Build Smoke",
+                "task5-build-smoke",
+                "Phase 5 Build Smoke",
                 true,
-                "s/task3-build-smoke.json",
+                "s/task5-build-smoke.json",
                 "build-smoke",
                 new byte[] { 1 },
                 string.Empty,
@@ -168,7 +197,7 @@ namespace BabyCheese.Lottie.Tests
             Scene scene = EditorSceneManager.NewScene(
                 NewSceneSetup.EmptyScene,
                 NewSceneMode.Single);
-            var gameObject = new GameObject("Lottie Task 3 Player Smoke");
+            var gameObject = new GameObject("Lottie Phase 5 Player Smoke");
             var renderer = gameObject.AddComponent<LottieRenderer>();
             renderer.PlayOnEnable = false;
             renderer.Asset = motion;
@@ -185,21 +214,25 @@ namespace BabyCheese.Lottie.Tests
             serializedSmoke.FindProperty("lottieRenderer").objectReferenceValue = renderer;
             serializedSmoke.ApplyModifiedPropertiesWithoutUndo();
 
-            Type inputAdapterType = Type.GetType(InputAdapterTypeName, false);
-            if (inputAdapterType == null ||
-                !typeof(MonoBehaviour).IsAssignableFrom(inputAdapterType))
+            if (includeInputSystem)
             {
-                throw new InvalidOperationException(
-                    "The optional Input System pointer adapter was not compiled for the build smoke.");
+                Type inputAdapterType = Type.GetType(InputAdapterTypeName, false);
+                if (inputAdapterType == null ||
+                    !typeof(MonoBehaviour).IsAssignableFrom(inputAdapterType))
+                {
+                    throw new InvalidOperationException(
+                        "The optional Input System pointer adapter was not compiled for the " +
+                        "optional Phase 5 build smoke.");
+                }
+                gameObject.AddComponent(inputAdapterType);
             }
-            gameObject.AddComponent(inputAdapterType);
 
             var canvasObject = new GameObject(
-                "Lottie Task 8 Canvas",
+                "Lottie Phase 5 Canvas",
                 typeof(Canvas),
                 typeof(UnityEngine.UI.CanvasScaler));
             var graphicObject = new GameObject(
-                "Lottie Task 8 Graphic",
+                "Lottie Phase 5 Graphic",
                 typeof(RectTransform));
             graphicObject.transform.SetParent(canvasObject.transform, false);
             var graphic = graphicObject.AddComponent<BabyCheese.Lottie.UGUI.LottieGraphic>();
@@ -221,18 +254,26 @@ namespace BabyCheese.Lottie.Tests
                 throw new InvalidOperationException("The temporary player smoke scene could not be saved.");
         }
 
-        private static LottieAsset FindValidMotion()
+        private static string GetEvidenceRoot()
         {
-            string[] guids = AssetDatabase.FindAssets("t:LottieAsset");
-            for (var index = 0; index < guids.Length; index++)
-            {
-                string path = AssetDatabase.GUIDToAssetPath(guids[index]);
-                LottieAsset candidate = AssetDatabase.LoadAssetAtPath<LottieAsset>(path);
-                if (candidate != null && candidate.IsValid && candidate.DurationSeconds > 0f)
-                    return candidate;
-            }
-            throw new InvalidOperationException(
-                "The player build smoke requires one valid imported LottieAsset in the project.");
+            string configured = Environment.GetEnvironmentVariable("LOTTIE_PHASE5_EVIDENCE");
+            return string.IsNullOrEmpty(configured)
+                ? Path.GetFullPath(Path.Combine("Phase5Evidence", "player-builds"))
+                : configured;
+        }
+
+        private static string SmokeJson()
+        {
+            return "{\"v\":\"5.12.1\",\"nm\":\"Phase 5 build smoke\",\"fr\":30," +
+                   "\"ip\":0,\"op\":30,\"w\":32,\"h\":32,\"layers\":[{" +
+                   "\"ty\":4,\"ind\":1,\"ip\":0,\"op\":30,\"st\":0," +
+                   "\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]},\"p\":{\"a\":0," +
+                   "\"k\":[16,16]},\"s\":{\"a\":0,\"k\":[100,100]}," +
+                   "\"r\":{\"a\":0,\"k\":0},\"o\":{\"a\":0,\"k\":100}}," +
+                   "\"shapes\":[{\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[16,16]}," +
+                   "\"s\":{\"a\":0,\"k\":[16,16]},\"r\":{\"a\":0,\"k\":0}}," +
+                   "{\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[1,0,0,1]}," +
+                   "\"o\":{\"a\":0,\"k\":100},\"r\":1}]}]}";
         }
     }
 }

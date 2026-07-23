@@ -128,6 +128,85 @@ namespace BabyCheese.Lottie.Tests
             }
         }
 
+        [UnityTest]
+        [Timeout(20000)]
+        public IEnumerator SystemFontByteChangeAutomaticallyReimportsDependentLottie()
+        {
+            string systemFontPath = Path.Combine(
+                Path.GetTempPath(),
+                "BabyCheeseLottieSystemFontAutoDependency-" +
+                Guid.NewGuid().ToString("N") + ".ttf");
+            var stableTimestamp = DateTime.UtcNow.AddMinutes(-5);
+            LottieImporterTestImportObserver.Watch(ProbePath);
+            try
+            {
+                File.WriteAllBytes(systemFontPath, new byte[] { 1, 2, 3, 4 });
+                File.SetLastWriteTimeUtc(systemFontPath, stableTimestamp);
+                var map = UnityEngine.ScriptableObject.CreateInstance<LottieFontMapAsset>();
+                var serializedMap = new SerializedObject(map);
+                SerializedProperty mappings = serializedMap.FindProperty("mappings");
+                mappings.arraySize = 1;
+                SerializedProperty mapping = mappings.GetArrayElementAtIndex(0);
+                mapping.FindPropertyRelative("lottieFontName").stringValue = "System Probe";
+                mapping.FindPropertyRelative("allowSystemFont").boolValue = true;
+                mapping.FindPropertyRelative("systemFontPath").stringValue = systemFontPath;
+                serializedMap.ApplyModifiedPropertiesWithoutUndo();
+                AssetDatabase.CreateAsset(map, ExportFontMapProbePath);
+
+                LottieImporter importer = GetImporter();
+                var serializedImporter = new SerializedObject(importer);
+                serializedImporter.FindProperty("fontMap").objectReferenceValue = map;
+                serializedImporter.ApplyModifiedPropertiesWithoutUndo();
+                importer.SaveAndReimport();
+
+                double registrationDeadline = EditorApplication.timeSinceStartup + 8d;
+                while (LottieImporterTestImportObserver.ImportCount < 2 &&
+                       EditorApplication.timeSinceStartup < registrationDeadline)
+                {
+                    yield return null;
+                }
+                Assert.That(
+                    LottieImporterTestImportObserver.ImportCount,
+                    Is.GreaterThanOrEqualTo(2),
+                    "The initial system-font dependency was not registered and refreshed.");
+
+                importer = GetImporter();
+                string initialFontHash = importer.GetFontMapDependencyHash();
+                string initialAssetDependencyHash =
+                    AssetDatabase.GetAssetDependencyHash(ProbePath).ToString();
+                LottieImporterTestImportObserver.ResetCount();
+
+                File.WriteAllBytes(systemFontPath, new byte[] { 4, 3, 2, 1 });
+                File.SetLastWriteTimeUtc(systemFontPath, stableTimestamp);
+                Assert.That(
+                    GetImporter().GetFontMapDependencyHash(),
+                    Is.Not.EqualTo(initialFontHash),
+                    "The bounded content fingerprint must not rely on length or timestamp.");
+
+                double reimportDeadline = EditorApplication.timeSinceStartup + 8d;
+                while (LottieImporterTestImportObserver.ImportCount == 0 &&
+                       EditorApplication.timeSinceStartup < reimportDeadline)
+                {
+                    yield return null;
+                }
+
+                Assert.That(
+                    LottieImporterTestImportObserver.ImportCount,
+                    Is.GreaterThan(0),
+                    "Changing only external font bytes did not automatically reimport the dependent Lottie.");
+                Assert.That(
+                    AssetDatabase.GetAssetDependencyHash(ProbePath).ToString(),
+                    Is.Not.EqualTo(initialAssetDependencyHash));
+                Assert.That(GetAsset().IsValid, Is.True, GetAsset().ImportDiagnostic);
+            }
+            finally
+            {
+                LottieImporterTestImportObserver.StopWatching();
+                if (File.Exists(systemFontPath))
+                    File.Delete(systemFontPath);
+            }
+        }
+
         [Test]
         public void AnalyzeAndOptimizePersistReportsHashesAndSettingsThroughReimport()
         {
@@ -1517,6 +1596,49 @@ namespace BabyCheese.Lottie.Tests
                 "\"j\":0,\"tr\":0,\"lh\":38.4,\"ls\":0,\"fc\":[1,1,1]," +
                 "\"sc\":[0,0,0],\"sw\":0,\"of\":false}}]},\"a\":[]}}]}"
             );
+        }
+    }
+
+    internal sealed class LottieImporterTestImportObserver : AssetPostprocessor
+    {
+        private static string watchedPath = string.Empty;
+
+        internal static int ImportCount { get; private set; }
+
+        internal static void Watch(string assetPath)
+        {
+            watchedPath = assetPath ?? string.Empty;
+            ImportCount = 0;
+        }
+
+        internal static void ResetCount()
+        {
+            ImportCount = 0;
+        }
+
+        internal static void StopWatching()
+        {
+            watchedPath = string.Empty;
+            ImportCount = 0;
+        }
+
+        private static void OnPostprocessAllAssets(
+            string[] importedAssets,
+            string[] deletedAssets,
+            string[] movedAssets,
+            string[] movedFromAssetPaths)
+        {
+            for (var index = 0; index < importedAssets.Length; index++)
+            {
+                if (string.Equals(
+                        importedAssets[index],
+                        watchedPath,
+                        StringComparison.Ordinal))
+                {
+                    ImportCount++;
+                    return;
+                }
+            }
         }
     }
 }

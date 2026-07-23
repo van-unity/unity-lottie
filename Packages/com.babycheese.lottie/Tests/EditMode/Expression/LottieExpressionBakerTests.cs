@@ -66,6 +66,30 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void Bake_ConsumesOneSharedImporterWorkAllowanceAcrossVariants()
+        {
+            var source = JObject.Parse(
+                "{\"p\":{\"a\":0,\"k\":0,\"x\":\"frame\"}}");
+            var remainingWork = 8192;
+
+            LottieExpressionBaker.Bake(
+                source,
+                Metadata("first", 30d, 0d, 4096d),
+                ref remainingWork);
+            LottieExpressionBaker.Bake(
+                source,
+                Metadata("second", 30d, 0d, 4096d),
+                ref remainingWork);
+
+            FormatException error = Assert.Throws<FormatException>(() =>
+                LottieExpressionBaker.Bake(
+                    source,
+                    Metadata("third", 30d, 0d, 1d),
+                    ref remainingWork));
+            StringAssert.Contains("remaining importer expression-work limit", error.Message);
+        }
+
+        [Test]
         public void Bake_Wiggle_UsesAeSignatureDeterministicVectorsAndStablePropertyIdentity()
         {
             var source = JObject.Parse(
@@ -581,8 +605,8 @@ namespace BabyCheese.Lottie.Tests
             FormatException sampleError = Assert.Throws<FormatException>(() =>
                 LottieExpressionBaker.Bake(
                     sampled,
-                    Metadata("sample-budget", 30d, 0d, 65537d)));
-            StringAssert.Contains("65536 aggregate sample limit", sampleError.Message);
+                    Metadata("sample-budget", 30d, 0d, 4097d)));
+            StringAssert.Contains("4096 aggregate sample limit", sampleError.Message);
 
             var dependencies = new JObject();
             for (var index = 0; index < 65; index++)

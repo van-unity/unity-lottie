@@ -10,15 +10,17 @@ require_macos_host
 assert_all_sources
 resolve_build_tools
 
-readonly MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+readonly MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 [[ "$MACOSX_DEPLOYMENT_TARGET" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "Invalid MACOSX_DEPLOYMENT_TARGET: $MACOSX_DEPLOYMENT_TARGET"
+[[ "$MACOSX_DEPLOYMENT_TARGET" == 11.0 ]] ||
+  die "Release artifacts must target macOS 11.0, got $MACOSX_DEPLOYMENT_TARGET"
 
 XCRUN_BIN="$(resolve_executable XCRUN xcrun 'Install Xcode command-line tools or set XCRUN.')"
+XCODEBUILD_BIN="$(resolve_executable XCODEBUILD xcodebuild 'Install Xcode or set XCODEBUILD.')"
 LIPO_BIN="$(resolve_executable LIPO lipo 'Install Xcode command-line tools or set LIPO.')"
 OTOOL_BIN="$(resolve_executable OTOOL otool 'Install Xcode command-line tools or set OTOOL.')"
-INSTALL_NAME_TOOL_BIN="$(resolve_executable INSTALL_NAME_TOOL install_name_tool 'Install Xcode command-line tools or set INSTALL_NAME_TOOL.')"
 CODESIGN_BIN="$(resolve_executable CODESIGN codesign 'Install Xcode command-line tools or set CODESIGN.')"
-readonly XCRUN_BIN LIPO_BIN OTOOL_BIN INSTALL_NAME_TOOL_BIN CODESIGN_BIN
+readonly XCRUN_BIN XCODEBUILD_BIN LIPO_BIN OTOOL_BIN CODESIGN_BIN
 
 readonly SDK_PATH="$("$XCRUN_BIN" --sdk macosx --show-sdk-path)"
 readonly CLANG_BIN="$("$XCRUN_BIN" --sdk macosx --find clang)"
@@ -27,9 +29,17 @@ readonly AR_BIN="$("$XCRUN_BIN" --sdk macosx --find ar)"
 readonly STRIP_BIN="$("$XCRUN_BIN" --sdk macosx --find strip)"
 readonly PLATFORM_BUILD_ROOT="$BUILD_ROOT/macos"
 readonly OUTPUT_ROOT="$PLUGINS_ROOT/macOS"
+readonly XCODE_VERSION="$("$XCODEBUILD_BIN" -version | awk '/^Xcode / { print $2; exit }')"
+readonly XCODE_BUILD_VERSION="$("$XCODEBUILD_BIN" -version | awk '/^Build version / { print $3; exit }')"
+readonly SDK_VERSION="$("$XCRUN_BIN" --sdk macosx --show-sdk-version)"
+readonly CLANG_VERSION="$("$CLANG_BIN" --version | awk 'NR == 1 { print $4 }')"
+assert_exact_version Xcode "$XCODE_VERSION" 26.4
+assert_exact_version "Xcode build" "$XCODE_BUILD_VERSION" 17E192
+assert_exact_version "macOS SDK" "$SDK_VERSION" 26.4
+assert_exact_version "Apple clang" "$CLANG_VERSION" 21.0.0
 
 reset_build_directory "$PLATFORM_BUILD_ROOT"
-prepare_thorvg_source "$PLATFORM_BUILD_ROOT/thorvg-source"
+prepare_static_thorvg_source "$PLATFORM_BUILD_ROOT/thorvg-source"
 mkdir -p -- "$OUTPUT_ROOT"
 
 write_cross_file() {
@@ -65,14 +75,15 @@ c_link_args = ['-arch', '$arch', '-isysroot', '$SDK_PATH', '-mmacosx-version-min
 cpp_link_args = ['-arch', '$arch', '-isysroot', '$SDK_PATH', '-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET']
 EOF
 
-  build_all_libraries "$variant_root" "$cross_file" shared true false true
+  build_all_libraries "$variant_root" "$cross_file" static true false true
+  link_package_library "$variant_root" "$arch" thorvg
+  link_package_library "$variant_root" "$arch" text
 }
 
 make_universal() {
   local output_name="$1"
-  local installed_relative_path="$2"
-  local arm64_library="$PLATFORM_BUILD_ROOT/arm64/prefix/$installed_relative_path"
-  local x86_64_library="$PLATFORM_BUILD_ROOT/x86_64/prefix/$installed_relative_path"
+  local arm64_library="$PLATFORM_BUILD_ROOT/arm64/$output_name"
+  local x86_64_library="$PLATFORM_BUILD_ROOT/x86_64/$output_name"
   local output="$OUTPUT_ROOT/$output_name"
   local architectures=""
 
@@ -81,51 +92,60 @@ make_universal() {
   "$LIPO_BIN" -create "$arm64_library" "$x86_64_library" -output "$output"
   architectures="$("$LIPO_BIN" -archs "$output")"
   [[ "$architectures" == *arm64* && "$architectures" == *x86_64* ]] || die "$output is not universal: $architectures"
-  "$INSTALL_NAME_TOOL_BIN" -id "@rpath/$output_name" "$output"
 }
 
-rewrite_dependency() {
-  local binary="$1"
-  local dependency_stem="$2"
-  local replacement="$3"
-  local dependency=""
-  local dependency_name=""
+link_package_library() {
+  local variant_root="$1"
+  local arch="$2"
+  local component="$3"
+  local prefix="$variant_root/prefix"
+  local output_name="libbabycheese-lottie-$component.dylib"
+  local output="$variant_root/$output_name"
+  local exports="$variant_root/$component-exports.txt"
+  local archive=""
+  local force_load=()
+  local libraries=(-lpthread)
 
-  while IFS= read -r dependency; do
-    dependency_name="$(basename -- "$dependency")"
-    case "$dependency_name" in
-      "$dependency_stem".dylib|"$dependency_stem".*.dylib)
-        "$INSTALL_NAME_TOOL_BIN" -change "$dependency" "$replacement" "$binary"
-        ;;
-    esac
-  done < <("$OTOOL_BIN" -L "$binary" | awk 'NR > 1 { print $1 }')
+  if [[ "$component" == thorvg ]]; then
+    write_thorvg_abi_symbols | sed 's/^/_/' >"$exports"
+    force_load+=("-Wl,-force_load,$prefix/lib/libthorvg-1.a")
+  else
+    write_text_abi_symbols | sed 's/^/_/' >"$exports"
+    force_load+=("-Wl,-force_load,$prefix/lib/libbabycheese-lottie-text.a")
+    for archive in \
+      libharfbuzz-subset.a \
+      libharfbuzz.a \
+      libfreetype.a \
+      libSheenBidi.a; do
+      require_artifact "$prefix/lib/$archive"
+      libraries+=("$prefix/lib/$archive")
+    done
+  fi
+
+  "$CLANGXX_BIN" \
+    -dynamiclib \
+    -arch "$arch" \
+    -isysroot "$SDK_PATH" \
+    "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
+    -Wl,-dead_strip \
+    "-Wl,-install_name,@rpath/$output_name" \
+    "-Wl,-exported_symbols_list,$exports" \
+    "${force_load[@]}" \
+    "${libraries[@]}" \
+    -o "$output"
 }
 
 write_cross_file arm64 aarch64
 write_cross_file x86_64 x86_64
 
-make_universal libfreetype.dylib lib/libfreetype.dylib
-make_universal libharfbuzz.dylib lib/libharfbuzz.dylib
-make_universal libharfbuzz-subset.dylib lib/libharfbuzz-subset.dylib
-make_universal libsheenbidi.dylib lib/libSheenBidi.dylib
-make_universal libbabycheese-lottie-text.dylib lib/libbabycheese-lottie-text.dylib
-make_universal libthorvg.dylib lib/libthorvg-1.dylib
+find "$OUTPUT_ROOT" -maxdepth 1 -type f \
+  \( -name 'libfreetype.dylib' -o -name 'libharfbuzz*.dylib' -o \
+     -name 'libsheenbidi.dylib' -o -name 'libthorvg.dylib' \) \
+  ! -name '*.meta' -delete
+make_universal libbabycheese-lottie-text.dylib
+make_universal libbabycheese-lottie-thorvg.dylib
 
-rewrite_dependency "$OUTPUT_ROOT/libharfbuzz.dylib" libfreetype @loader_path/libfreetype.dylib
-rewrite_dependency "$OUTPUT_ROOT/libharfbuzz-subset.dylib" libfreetype @loader_path/libfreetype.dylib
-rewrite_dependency "$OUTPUT_ROOT/libharfbuzz-subset.dylib" libharfbuzz @loader_path/libharfbuzz.dylib
-rewrite_dependency "$OUTPUT_ROOT/libbabycheese-lottie-text.dylib" libfreetype @loader_path/libfreetype.dylib
-rewrite_dependency "$OUTPUT_ROOT/libbabycheese-lottie-text.dylib" libharfbuzz @loader_path/libharfbuzz.dylib
-rewrite_dependency "$OUTPUT_ROOT/libbabycheese-lottie-text.dylib" libharfbuzz-subset @loader_path/libharfbuzz-subset.dylib
-rewrite_dependency "$OUTPUT_ROOT/libbabycheese-lottie-text.dylib" libSheenBidi @loader_path/libsheenbidi.dylib
-
-for library in \
-  "$OUTPUT_ROOT/libfreetype.dylib" \
-  "$OUTPUT_ROOT/libharfbuzz.dylib" \
-  "$OUTPUT_ROOT/libharfbuzz-subset.dylib" \
-  "$OUTPUT_ROOT/libsheenbidi.dylib" \
-  "$OUTPUT_ROOT/libbabycheese-lottie-text.dylib" \
-  "$OUTPUT_ROOT/libthorvg.dylib"; do
+for library in "$OUTPUT_ROOT"/libbabycheese-lottie-*.dylib; do
   "$CODESIGN_BIN" --force --sign - --timestamp=none "$library"
 done
 
@@ -153,7 +173,7 @@ readonly THORVG_UNICODE_SMOKE="$PLATFORM_BUILD_ROOT/thorvg-unicode-text-smoke"
   "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
   -I "$THORVG_BUILD_SOURCE/src/bindings/capi" \
   "$SCRIPT_DIR/smoke~/thorvg_unicode_text_smoke.cpp" \
-  "$OUTPUT_ROOT/libthorvg.dylib" \
+  "$OUTPUT_ROOT/libbabycheese-lottie-thorvg.dylib" \
   -Wl,-rpath,"$OUTPUT_ROOT" \
   -o "$THORVG_UNICODE_SMOKE"
 "$THORVG_UNICODE_SMOKE"
@@ -166,7 +186,7 @@ readonly THORVG_GEOMETRY_SLOTS_SMOKE="$PLATFORM_BUILD_ROOT/thorvg-geometry-slots
   "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
   -I "$THORVG_BUILD_SOURCE/src/bindings/capi" \
   "$SCRIPT_DIR/smoke~/thorvg_geometry_slots_smoke.cpp" \
-  "$OUTPUT_ROOT/libthorvg.dylib" \
+  "$OUTPUT_ROOT/libbabycheese-lottie-thorvg.dylib" \
   -Wl,-rpath,"$OUTPUT_ROOT" \
   -o "$THORVG_GEOMETRY_SLOTS_SMOKE"
 "$THORVG_GEOMETRY_SLOTS_SMOKE"
@@ -179,7 +199,7 @@ readonly THORVG_MERGE_PATHS_SMOKE="$PLATFORM_BUILD_ROOT/thorvg-merge-paths-smoke
   "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
   -I "$THORVG_BUILD_SOURCE/src/bindings/capi" \
   "$SCRIPT_DIR/smoke~/thorvg_merge_paths_smoke.cpp" \
-  "$OUTPUT_ROOT/libthorvg.dylib" \
+  "$OUTPUT_ROOT/libbabycheese-lottie-thorvg.dylib" \
   -Wl,-rpath,"$OUTPUT_ROOT" \
   -o "$THORVG_MERGE_PATHS_SMOKE"
 "$THORVG_MERGE_PATHS_SMOKE"
@@ -192,7 +212,7 @@ readonly THORVG_CONCURRENT_CANVASES_SMOKE="$PLATFORM_BUILD_ROOT/thorvg-concurren
   "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
   -I "$THORVG_BUILD_SOURCE/src/bindings/capi" \
   "$SCRIPT_DIR/smoke~/thorvg_concurrent_canvases_smoke.cpp" \
-  "$OUTPUT_ROOT/libthorvg.dylib" \
+  "$OUTPUT_ROOT/libbabycheese-lottie-thorvg.dylib" \
   -Wl,-rpath,"$OUTPUT_ROOT" \
   -o "$THORVG_CONCURRENT_CANVASES_SMOKE"
 "$THORVG_CONCURRENT_CANVASES_SMOKE"

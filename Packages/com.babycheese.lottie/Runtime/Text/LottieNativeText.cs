@@ -113,6 +113,13 @@ namespace BabyCheese.Lottie
     /// </summary>
     public sealed class LottieNativeFont : IDisposable
     {
+        // The importer accepts text documents substantially smaller than these per-call ceilings.
+        // These limits also protect runtime shaping and native-reported allocation sizes.
+        internal const int MaximumShapedRunCount = 65536;
+        internal const int MaximumShapedGlyphCount = 262144;
+        internal const int MaximumOutlineCommandCount = 65536;
+        internal const int MaximumBidiMirrorCount = 65536;
+
         private readonly object nativeLock = new object();
         private IntPtr handle;
 
@@ -244,6 +251,11 @@ namespace BabyCheese.Lottie
             }
             if (!LottieUnicode.TryValidate(text, out diagnostic))
                 return false;
+            if (SplitsSurrogatePair(text, itemOffset, itemLength))
+            {
+                diagnostic = "The shaping range splits a UTF-16 surrogate pair.";
+                return false;
+            }
 
             byte[] languageUtf8 = string.IsNullOrWhiteSpace(language)
                 ? new byte[] { 0 }
@@ -278,9 +290,9 @@ namespace BabyCheese.Lottie
                         }
                         if (glyphCount == 0u)
                             return true;
-                        if (glyphCount > int.MaxValue)
+                        if (!HasSupportedShapedGlyphCount(glyphCount))
                         {
-                            diagnostic = "The shaped glyph count exceeds Unity's array limit.";
+                            diagnostic = "The shaped glyph count exceeds the supported limit.";
                             return false;
                         }
 
@@ -354,9 +366,9 @@ namespace BabyCheese.Lottie
                     }
                     if (commandCount == 0u)
                         return true;
-                    if (commandCount > int.MaxValue)
+                    if (!HasSupportedOutlineCommandCount(commandCount))
                     {
-                        diagnostic = "The glyph outline command count exceeds Unity's array limit.";
+                        diagnostic = "The glyph outline command count exceeds the supported limit.";
                         return false;
                     }
                     var nativeCommands = new LottieTextNativeOutlineCommand[(int)commandCount];
@@ -386,6 +398,41 @@ namespace BabyCheese.Lottie
                     return false;
                 }
             }
+        }
+
+        private static bool SplitsSurrogatePair(string text, int itemOffset, int itemLength)
+        {
+            if (itemOffset > 0 && itemOffset < text.Length &&
+                char.IsLowSurrogate(text[itemOffset]) &&
+                char.IsHighSurrogate(text[itemOffset - 1]))
+            {
+                return true;
+            }
+
+            int end = itemOffset + itemLength;
+            return end > 0 && end < text.Length &&
+                   char.IsHighSurrogate(text[end - 1]) &&
+                   char.IsLowSurrogate(text[end]);
+        }
+
+        internal static bool HasSupportedShapedGlyphCount(uint count)
+        {
+            return count <= MaximumShapedGlyphCount;
+        }
+
+        internal static bool HasSupportedShapedRunCount(uint count)
+        {
+            return count <= MaximumShapedRunCount;
+        }
+
+        internal static bool HasSupportedOutlineCommandCount(uint count)
+        {
+            return count <= MaximumOutlineCommandCount;
+        }
+
+        internal static bool HasSupportedBidiMirrorCount(uint count)
+        {
+            return count <= MaximumBidiMirrorCount;
         }
 
 #if UNITY_EDITOR
@@ -532,9 +579,12 @@ namespace BabyCheese.Lottie
                         null,
                         0u,
                         out uint runCount);
-                    if (!IsCountResult(runFirst))
+                    if (!IsCountResult(runFirst) ||
+                        !LottieNativeFont.HasSupportedShapedRunCount(runCount))
                     {
-                        diagnostic = LottieTextNative.Describe(runFirst, "resolve Unicode bidi runs");
+                        diagnostic = !IsCountResult(runFirst)
+                            ? LottieTextNative.Describe(runFirst, "resolve Unicode bidi runs")
+                            : "The bidirectional run count exceeds the supported limit.";
                         return false;
                     }
                     var nativeRuns = new LottieTextNativeBidiRun[checked((int)runCount)];
@@ -561,9 +611,12 @@ namespace BabyCheese.Lottie
                         null,
                         0u,
                         out uint mirrorCount);
-                    if (!IsCountResult(mirrorFirst))
+                    if (!IsCountResult(mirrorFirst) ||
+                        !LottieNativeFont.HasSupportedBidiMirrorCount(mirrorCount))
                     {
-                        diagnostic = LottieTextNative.Describe(mirrorFirst, "resolve Unicode bidi mirrors");
+                        diagnostic = !IsCountResult(mirrorFirst)
+                            ? LottieTextNative.Describe(mirrorFirst, "resolve Unicode bidi mirrors")
+                            : "The bidirectional mirror count exceeds the supported limit.";
                         return false;
                     }
                     var nativeMirrors = new LottieTextNativeMirror[checked((int)mirrorCount)];
@@ -628,9 +681,12 @@ namespace BabyCheese.Lottie
                         null,
                         0u,
                         out uint runCount);
-                    if (!IsCountResult(first))
+                    if (!IsCountResult(first) ||
+                        !LottieNativeFont.HasSupportedShapedRunCount(runCount))
                     {
-                        diagnostic = LottieTextNative.Describe(first, "resolve Unicode script runs");
+                        diagnostic = !IsCountResult(first)
+                            ? LottieTextNative.Describe(first, "resolve Unicode script runs")
+                            : "The script run count exceeds the supported limit.";
                         return false;
                     }
                     var nativeRuns = new LottieTextNativeScriptRun[checked((int)runCount)];

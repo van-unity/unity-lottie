@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added `audit-native.sh` with exact artifact/ABI/importer/isolation checks and a
+  synthetic collision smoke for generic ThorVG, text-dependency, and allocator
+  symbols.
+
+### Changed
+
+- Isolated native plugins into the 2/2/2/1 layout: two Baby Cheese artifacts for
+  macOS, each Android ABI, and WebGL, plus one combined iOS XCFramework.
+- Namespaced the native ABI as 25 `bc_lottie_tvg_*` exports (23 managed and two
+  integration-only) plus nine `bc_text_*` exports, with all other native symbols
+  hidden, internalized, or localized.
+- Lowered the macOS native minimum to 11.0 and made release rebuilds
+  source-pinned and exact-toolchain-asserted without claiming cross-host byte
+  reproducibility.
+- Verified two clean same-toolchain native rebuilds as byte-identical across
+  the 13-file 2/2/2/1 manifest, with the complete isolation/collision audit
+  passing after each rebuild.
+- Bumped the scripted importer to version 17. Project-local image/font
+  dependencies are now registered before lookup or file I/O, allowing creation
+  of an exact missing resource to reimport only its dependents. Existing
+  resources resolve through Unity GUIDs and require ordinal agreement with
+  their canonical asset-path casing.
+- Made `.json` importer selection parse and type-check the complete UTF-8 root;
+  unrelated, wrong-type, malformed, truncated, and invalid-UTF-8 files are not
+  claimed. Existing-JSON startup discovery now resumes in bounded batches of at
+  most 16 assets per editor update and yields after a 5 ms time slice once it
+  has made progress, marking completion only after the final batch.
+- Added map-scoped Unity custom dependencies for opted-in external system
+  fonts. Bounded content polling detects byte changes independently of file
+  length or timestamp and automatically reimports dependent Lottie assets.
+
 ## [0.5.0] - 2026-07-22
 
 ### Fixed

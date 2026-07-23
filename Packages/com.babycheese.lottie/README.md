@@ -396,9 +396,15 @@ restores/releases state ownership. Alpha zero disables the background visual.
 
 ### Containers and resources
 
-- Lottie-looking `.json` files are selected by strict UTF-8/schema inspection;
-  unrelated or malformed-looking JSON remains an ordinary `TextAsset` until it
-  satisfies the importer selector.
+- Lottie-looking `.json` files are selected only after the complete UTF-8 root
+  parses and contains a non-empty string `v`, finite numeric `fr`, `ip`, `op`,
+  `w`, and `h` values, and an array `layers`. Unrelated, wrong-type, malformed,
+  truncated, and invalid-UTF-8 JSON remains an ordinary `TextAsset`; an existing
+  Lottie importer override is released when the content no longer qualifies.
+  Startup discovery revisits existing `TextAsset` files on
+  `EditorApplication.update`, processing at most 16 assets per tick and yielding
+  after its 5 ms time slice once it has made progress. It resumes until the final
+  batch before marking the session scan complete.
 - `.tgs` requires gzip magic and bounded streaming decompression.
 - dotLottie v1 and v2 support multiple animations, manifest default/initial
   selection, embedded images, embedded fonts, themes, and strict v2 embedded
@@ -410,9 +416,15 @@ restores/releases state ownership. Alpha zero disables the background visual.
   evaluator and renderer-owned playback integration described above. Importing
   never executes them, and direct asset assignment never starts one implicitly.
 - Project-local image/font references and dotLottie resources are validated,
-  dependency-tracked, and embedded into the native render JSON. Unsafe paths,
-  missing declared resources, duplicate identifiers, and malformed manifests
-  fail with a precise JSON/resource location.
+  dependency-tracked, and embedded into the native render JSON. Once a
+  project-local path is safely normalized, its dependency is registered before
+  lookup or file I/O, so creating that exact missing asset automatically
+  reimports its dependent Lottie source while unrelated files do not. Existing
+  project resources resolve through their Unity GUID and canonical asset path;
+  requested path casing must match that canonical path ordinally on every host.
+  Unsafe paths, missing declared resources, casing mismatches, duplicate
+  identifiers, and malformed manifests fail with a precise JSON/resource
+  location.
 - Container limits are 64 MiB per decoded entry, 2,048 ZIP entries, 256 MiB
   aggregate decoded ZIP data, and a 512:1 compression-ratio ceiling.
 
@@ -606,19 +618,29 @@ presentation from 20.916 to 35.070 FPS. The explicitly tailored sample held
 and no interval over 20 ms. See [RUN_REPORT.md](RUN_REPORT.md) for matched
 configuration, frame-pacing, CPU, memory, thermal, and artifact evidence.
 
-Native artifacts are checked in for:
+Native artifacts use a package-isolated **2/2/2/1** layout:
 
-- macOS arm64/x86_64 universal editor/player;
-- Android arm64-v8a, armeabi-v7a, and x86_64;
-- WebGL/Emscripten; and
-- iOS arm64 device plus arm64/x86_64 simulator.
+- two macOS 11.0-or-newer arm64/x86_64 universal dylibs;
+- two Android shared libraries in each of arm64-v8a, armeabi-v7a, and x86_64;
+- two WebGL/Emscripten archives; and
+- one iOS XCFramework with arm64 device and arm64/x86_64 simulator slices.
 
-The native text ABI combines HarfBuzz, FreeType, HarfBuzz Subset, and SheenBidi.
-WebGL isolates its private FreeType graph, while the iOS aggregate namespaces
-all private FreeType, HarfBuzz, HarfBuzz Subset, and SheenBidi symbols so Unity's
-built-in text engine cannot satisfy package-internal calls across versions.
-See [NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md) for exact pins, artifacts,
-hashes, link behavior, and reproducible build commands.
+The ThorVG artifact exposes 25 namespaced `bc_lottie_tvg_*` functions: 23
+managed imports plus two integration-only raw-load/asset-resolver calls used by
+native smokes. The text artifact exposes nine `bc_text_*` functions and folds in
+HarfBuzz, FreeType, HarfBuzz Subset, and SheenBidi. Dynamic export allowlists,
+WebGL internalization, and iOS symbol localization keep generic dependency and
+allocator symbols private, so another Unity plugin can carry its own versions
+without interposition.
+
+Release builds pin their source revisions and assert the recorded Git, Meson,
+Ninja, pkg-config, patchelf, Xcode/SDK, Apple clang, Android NDK/clang,
+and Emscripten/LLVM versions. Xcode's bundled `nmedit` owns iOS Mach-O symbol
+isolation. This is a source-pinned, toolchain-asserted repeatability contract,
+not a cross-host byte-reproducibility promise. See
+[NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md) for exact versions, artifact
+names, link behavior, `audit-native.sh`, collision testing, and the
+Phase 7 certification boundary.
 
 ## Expressions and bindings
 
@@ -652,8 +674,13 @@ On supported import hosts, the text pipeline:
   keyframes and supported position/scale/rotation/opacity/fill/stroke/tracking
   animators.
 
-System fonts are opt-in import inputs only. Dynamic text uses developer-declared
-layer keys and retains broad fallback fonts needed for later strings.
+System fonts are opt-in, machine-local import inputs only and use absolute
+filesystem paths. An editor-only bounded poller checks one persistent font-map
+asset per one-second interval, fingerprints the configured font bytes, and
+updates a map-scoped Unity custom dependency when they change. Dependent Lottie
+assets then reimport automatically, including when replacement bytes preserve
+the file's length and timestamp. Dynamic text uses developer-declared layer
+keys and retains broad fallback fonts needed for later strings.
 
 Selective ranges are accepted only when the rewritten glyph stream preserves
 the authored character/word/line selector units. The exact constant,
@@ -759,11 +786,16 @@ The `World-Space Playback` sample can be imported through Package Manager.
 
 ## Verification status
 
-Package `0.5.0` verification used Unity `6000.3.10f1`. The audit-remediation
-candidate passed its focused source and clean packed-package gates before the
-version was updated; current integration totals and artifact identity are
-recorded in [RUN_REPORT.md](RUN_REPORT.md). The accepted Task 8
-correction ran 404 EditMode tests (389 passed, 15 intentional skips) and 105/105
+The package-isolated native artifact identities and repeat-build manifest are
+recorded in [NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md). The exact packed
+tarball hash and current local Phase 7 outcome belong in the repository
+audit-remediation ledger. The results below remain historical evidence for
+their recorded package revisions and hardware boundaries.
+
+Package `0.5.0` verification used Unity `6000.3.10f1`. Historical integration
+totals and device evidence are recorded in [RUN_REPORT.md](RUN_REPORT.md). The
+accepted Task 8 correction ran 404 EditMode tests (389 passed, 15 intentional
+skips) and 105/105
 Metal PlayMode tests; the focused UGUI PlayMode suite passed 16/16. Two clean,
 external new-user UGUI sample projects also passed: the fallback configuration
 uses `StandaloneInputModule`, and the Input System-only configuration uses
@@ -780,9 +812,9 @@ browser completion, a signing-disabled iOS DeviceSDK link, and public-API
 completion in an arm64 iOS Simulator build. These are platform-specific build
 and runtime checks, not a production-readiness certification.
 
-All current and historical suite totals, raw logs, hashes, device/browser
-context, performance measurements, unavailable-platform observations, and
-remaining manual UX/same-JSON official-player comparisons are preserved in
+Historical suite totals, raw logs, hashes, device/browser context, performance
+measurements, unavailable-platform observations, and remaining manual
+UX/same-JSON official-player comparisons are preserved in
 [RUN_REPORT.md](RUN_REPORT.md). In particular, Task 9 could not obtain fresh
 Android High runtime/API evidence because the audit device remained securely
 locked, and it could not perform live macOS UI Profiler/Frame Debugger

@@ -12,9 +12,12 @@ using UnityEngine;
 
 namespace BabyCheese.Lottie.Editor
 {
-    [ScriptedImporter(16, new[] { "tgs", "lottie" }, new[] { "json" })]
+    [ScriptedImporter(17, new[] { "tgs", "lottie" }, new[] { "json" })]
     internal sealed class LottieImporter : ScriptedImporter
     {
+        // One import may include several animation/theme variants; keep their expression
+        // sampling work bounded together instead of resetting the allowance per variant.
+        private const int MaximumExpressionSampleWork = 16384;
         [SerializeField, Tooltip(
             "Optional deterministic font mappings and dynamic-text declarations used while importing text layers.")]
         private LottieFontMapAsset fontMap;
@@ -597,6 +600,11 @@ namespace BabyCheese.Lottie.Editor
         {
             if (fontMap != null)
             {
+                if (fontMap.TryGetSystemFontCustomDependencyName(
+                        out string systemFontDependencyName))
+                {
+                    context.DependsOnCustomDependency(systemFontDependencyName);
+                }
                 string fontMapPath = AssetDatabase.GetAssetPath(fontMap);
                 if (!string.IsNullOrEmpty(fontMapPath))
                 {
@@ -647,6 +655,7 @@ namespace BabyCheese.Lottie.Editor
             var importedInOrder = new List<LottieAsset>(container.Animations.Count);
             var importedControllers =
                 new List<LottieAnimatorController>(container.StateMachines.Count);
+            var remainingExpressionSampleWork = MaximumExpressionSampleWork;
             try
             {
                 bool evaluateOptimization = optimizationMode != LottieOptimizationMode.Off ||
@@ -666,7 +675,8 @@ namespace BabyCheese.Lottie.Editor
                             context.assetPath,
                             container.Animations[animationIndex],
                             container,
-                            out string[] referencedImagePaths);
+                            out string[] referencedImagePaths,
+                            registerDependency: context.DependsOnSourceAsset);
                         for (var imageIndex = 0;
                              imageIndex < referencedImagePaths.Length;
                              imageIndex++)
@@ -697,7 +707,8 @@ namespace BabyCheese.Lottie.Editor
                             context.assetPath,
                             animation,
                             container,
-                            out string[] referencedImagePaths);
+                            out string[] referencedImagePaths,
+                            registerDependency: context.DependsOnSourceAsset);
                         for (var imageIndex = 0;
                              imageIndex < referencedImagePaths.Length;
                              imageIndex++)
@@ -831,6 +842,7 @@ namespace BabyCheese.Lottie.Editor
                         fontMap,
                         importedBindings,
                         0,
+                        ref remainingExpressionSampleWork,
                         out JObject root,
                         out LottieTextBakeResult textBake,
                         out byte[] propertyIr,
@@ -854,12 +866,15 @@ namespace BabyCheese.Lottie.Editor
                         out string subframeDiagnostic);
                     var bakedIr = LottieBakedIrWriter.Write(frames, morphIr);
                     LottieTheme[] themes = BakeThemes(
-                        animation.Id,
+                        animation,
+                        sourceRoot,
+                        container,
                         themeBake.Variants,
                         importedBindings,
                         propertyIr,
                         container.Fonts,
                         fontMap,
+                        ref remainingExpressionSampleWork,
                         out string themeDiagnostic);
                     capability = RouteRuntimeBindingsToNative(
                         capability,
@@ -1047,7 +1062,8 @@ namespace BabyCheese.Lottie.Editor
             LottieContainerAnimation animation,
             LottieContainerContent container,
             out string[] referencedImagePaths,
-            Func<float, string, bool> cancellation = null)
+            Func<float, string, bool> cancellation = null,
+            Action<string> registerDependency = null)
         {
             if (string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase))
             {
@@ -1056,7 +1072,8 @@ namespace BabyCheese.Lottie.Editor
                     animation.JsonUtf8,
                     assetPath,
                     out referencedImagePaths,
-                    cancellation);
+                    cancellation,
+                    registerDependency);
             }
 
             referencedImagePaths = Array.Empty<string>();
@@ -1102,6 +1119,7 @@ namespace BabyCheese.Lottie.Editor
             var plans = new LottieTextPlan[variantCount];
             var propertySchemas = new byte[variantCount][];
             var bindings = new List<LottieBinding>();
+            var remainingExpressionSampleWork = MaximumExpressionSampleWork;
 
             PrepareRenderableVariant(
                 animation.Id,
@@ -1111,6 +1129,7 @@ namespace BabyCheese.Lottie.Editor
                 fontMap,
                 bindings,
                 0,
+                ref remainingExpressionSampleWork,
                 out managedRoots[0],
                 out LottieTextBakeResult defaultText,
                 out propertySchemas[0],
@@ -1130,14 +1149,24 @@ namespace BabyCheese.Lottie.Editor
                 float variantStart = 0.4f + 0.5f * index / themeBake.Variants.Count;
                 float variantEnd = 0.4f + 0.5f * (index + 1) /
                     themeBake.Variants.Count;
+                ThrowIfOptimizationPreparationCancelled(
+                    cancellation,
+                    variantStart,
+                    "Preparing the next themed importer render variant");
+                JObject themedRoot = LottieThemeBaker.BakeVariant(
+                    animation,
+                    sourceRoot,
+                    container,
+                    variant.Id);
                 PrepareRenderableVariant(
                     animation.Id,
                     variant.Id,
-                    variant.Root,
+                    themedRoot,
                     container.Fonts,
                     fontMap,
                     bindings,
                     firstVariantBinding,
+                    ref remainingExpressionSampleWork,
                     out managedRoots[destination],
                     out LottieTextBakeResult textBake,
                     out propertySchemas[destination],
@@ -1494,12 +1523,15 @@ namespace BabyCheese.Lottie.Editor
         }
 
         private static LottieTheme[] BakeThemes(
-            string animationId,
+            LottieContainerAnimation animation,
+            JObject sourceRoot,
+            LottieContainerContent container,
             IReadOnlyList<LottieThemeBakeVariant> variants,
             List<LottieBinding> importedBindings,
             byte[] baselinePropertyIr,
             IReadOnlyList<LottieContainerResource> embeddedFonts,
             LottieFontMapAsset fontMap,
+            ref int remainingExpressionSampleWork,
             out string diagnostic)
         {
             if (variants.Count == 0)
@@ -1515,13 +1547,14 @@ namespace BabyCheese.Lottie.Editor
                 LottieThemeBakeVariant variant = variants[index];
                 int firstVariantBinding = importedBindings.Count;
                 PrepareRenderableVariant(
-                    animationId,
+                    animation.Id,
                     variant.Id,
-                    variant.Root,
+                    LottieThemeBaker.BakeVariant(animation, sourceRoot, container, variant.Id),
                     embeddedFonts,
                     fontMap,
                     importedBindings,
                     firstVariantBinding,
+                    ref remainingExpressionSampleWork,
                     out JObject managedRoot,
                     out LottieTextBakeResult textBake,
                     out byte[] propertyIr,
@@ -1577,6 +1610,7 @@ namespace BabyCheese.Lottie.Editor
             LottieFontMapAsset fontMap,
             List<LottieBinding> importedBindings,
             int firstBinding,
+            ref int remainingExpressionSampleWork,
             out JObject managedRoot,
             out LottieTextBakeResult textBake,
             out byte[] propertyIr,
@@ -1591,6 +1625,7 @@ namespace BabyCheese.Lottie.Editor
                 animationId,
                 sourceRoot,
                 importedBindings,
+                ref remainingExpressionSampleWork,
                 out managedRoot,
                 out expressionDiagnostic,
                 (progress, stage) => cancellation != null && cancellation(
@@ -1662,6 +1697,7 @@ namespace BabyCheese.Lottie.Editor
             string animationId,
             JObject sourceRoot,
             List<LottieBinding> importedBindings,
+            ref int remainingExpressionSampleWork,
             out JObject managedRoot,
             out string diagnostic,
             Func<float, string, bool> cancellation = null)
@@ -1674,6 +1710,7 @@ namespace BabyCheese.Lottie.Editor
             LottieExpressionBakeResult result = LottieExpressionBaker.Bake(
                 sourceRoot,
                 metadata,
+                ref remainingExpressionSampleWork,
                 cancellation);
             JObject nativeRoot = result.Composition;
             AddBindings(nativeRoot, result.Bindings, result.Diagnostics, importedBindings);
@@ -2348,24 +2385,81 @@ namespace BabyCheese.Lottie.Editor
 
     internal sealed class LottieJsonImporterSelector : AssetPostprocessor
     {
-        private const string ExistingJsonScanSessionKey =
-            "BabyCheese.Lottie.JsonImporterSelector.ExistingJsonScan.16";
+        internal const string ExistingJsonScanSessionKey =
+            "BabyCheese.Lottie.JsonImporterSelector.ExistingJsonScan.17";
+        internal const int ExistingJsonScanBatchSize = 16;
+        private const double ExistingJsonScanTimeSliceSeconds = 0.005d;
+        private static string[] existingJsonGuids;
+        private static int existingJsonIndex;
 
         [InitializeOnLoadMethod]
-        private static void ScheduleExistingJsonScan()
+        internal static void ScheduleExistingJsonScan()
         {
             if (SessionState.GetBool(ExistingJsonScanSessionKey, false))
                 return;
-            EditorApplication.delayCall -= ScanExistingJsonAssets;
-            EditorApplication.delayCall += ScanExistingJsonAssets;
+            EditorApplication.update -= ScanExistingJsonAssets;
+            EditorApplication.update += ScanExistingJsonAssets;
         }
 
         private static void ScanExistingJsonAssets()
         {
-            var textAssetGuids = AssetDatabase.FindAssets("t:TextAsset", new[] { "Assets" });
-            for (var i = 0; i < textAssetGuids.Length; i++)
-                UpdateImporterOverride(AssetDatabase.GUIDToAssetPath(textAssetGuids[i]));
+            if (SessionState.GetBool(ExistingJsonScanSessionKey, false))
+            {
+                EditorApplication.update -= ScanExistingJsonAssets;
+                return;
+            }
+            if (EditorApplication.isCompiling || EditorApplication.isUpdating)
+                return;
+
+            if (existingJsonGuids == null)
+            {
+                BeginExistingJsonScan(
+                    AssetDatabase.FindAssets("t:TextAsset", new[] { "Assets" }));
+                return;
+            }
+
+            ProcessExistingJsonScanBatch(
+                EditorApplication.timeSinceStartup + ExistingJsonScanTimeSliceSeconds);
+        }
+
+        internal static void BeginExistingJsonScan(string[] textAssetGuids)
+        {
+            existingJsonGuids = textAssetGuids ?? Array.Empty<string>();
+            existingJsonIndex = 0;
+        }
+
+        internal static int ProcessExistingJsonScanBatch(double deadline)
+        {
+            if (existingJsonGuids == null)
+                return 0;
+
+            int startIndex = existingJsonIndex;
+            int endIndex = Math.Min(
+                existingJsonGuids.Length,
+                startIndex + ExistingJsonScanBatchSize);
+            while (existingJsonIndex < endIndex)
+            {
+                string guid = existingJsonGuids[existingJsonIndex++];
+                UpdateImporterOverride(AssetDatabase.GUIDToAssetPath(guid));
+                if (existingJsonIndex < endIndex &&
+                    EditorApplication.timeSinceStartup >= deadline)
+                {
+                    break;
+                }
+            }
+
+            int processed = existingJsonIndex - startIndex;
+            if (existingJsonIndex >= existingJsonGuids.Length)
+                CompleteExistingJsonScan();
+            return processed;
+        }
+
+        private static void CompleteExistingJsonScan()
+        {
+            existingJsonGuids = null;
+            existingJsonIndex = 0;
             SessionState.SetBool(ExistingJsonScanSessionKey, true);
+            EditorApplication.update -= ScanExistingJsonAssets;
         }
 
         private static void OnPostprocessAllAssets(

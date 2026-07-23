@@ -52,7 +52,7 @@ namespace BabyCheese.Lottie.Tests
             JObject defaultRoot = LottieThemeBaker.ResolveSlots(
                 (JObject)result.DefaultRoot.DeepClone());
             JObject nightRoot = LottieThemeBaker.ResolveSlots(
-                (JObject)result.Variants[0].Root.DeepClone());
+                LottieThemeBaker.BakeVariant(animation, source, content, result.Variants[0].Id));
 
             CollectionAssert.AreEqual(
                 new[] { 1d, 0d, 0d, 1d },
@@ -89,7 +89,11 @@ namespace BabyCheese.Lottie.Tests
                 Array.Empty<LottieContainerResource>());
 
             FormatException error = Assert.Throws<FormatException>(() =>
-                LottieThemeBaker.Bake(animation, JObject.Parse(AnimationJson()), content));
+                LottieThemeBaker.BakeVariant(
+                    animation,
+                    JObject.Parse(AnimationJson()),
+                    content,
+                    "broken"));
 
             StringAssert.Contains("unknown or malformed Lottie slot", error.Message);
         }

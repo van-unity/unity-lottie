@@ -37,19 +37,76 @@ namespace BabyCheese.Lottie.Tests
             FormatException malformed = Assert.Throws<FormatException>(() =>
                 LottieContainer.Read("json", Encoding.UTF8.GetBytes("{\"v\":")));
             StringAssert.Contains("malformed JSON", malformed.Message);
+        }
+
+        [Test]
+        public void JsonSnifferRequiresCompleteTypedLottieRoot()
+        {
+            Assert.That(
+                LottieContainer.LooksLikeLottieJson(
+                    Encoding.UTF8.GetBytes(ValidAnimationJson("Sniffed"))),
+                Is.True);
+
+            string[] requiredProperties = { "v", "fr", "ip", "op", "w", "h", "layers" };
+            JToken[] wrongTypes =
+            {
+                new JValue(5.12),
+                new JValue("30"),
+                new JValue(false),
+                new JObject(),
+                new JArray(),
+                JValue.CreateNull(),
+                new JObject()
+            };
+            for (var index = 0; index < requiredProperties.Length; index++)
+            {
+                JObject root = JObject.Parse(ValidAnimationJson("Wrong Type"));
+                root[requiredProperties[index]] = wrongTypes[index];
+
+                Assert.That(
+                    LottieContainer.LooksLikeLottieJson(
+                        Encoding.UTF8.GetBytes(root.ToString(Newtonsoft.Json.Formatting.None))),
+                    Is.False,
+                    $"Property '{requiredProperties[index]}' had the wrong JSON type.");
+            }
 
             Assert.That(
                 LottieContainer.LooksLikeLottieJson(
-                    Encoding.UTF8.GetBytes("{\"v\":\"5.12\",\"fr\":30,\"ip\":0,\"layers\":[]}")),
-                Is.True);
-            Assert.That(
-                LottieContainer.LooksLikeLottieJson(
-                    Encoding.UTF8.GetBytes("{\"v\":\"5.12\",\"fr\":30,\"ip\":")),
-                Is.True);
+                    Encoding.UTF8.GetBytes(
+                        "{\"v\":\"5.12\",\"fr\":30,\"ip\":0,\"layers\":[]}")),
+                Is.False,
+                "A partial Lottie signature must not be claimed.");
             Assert.That(
                 LottieContainer.LooksLikeLottieJson(
                     Encoding.UTF8.GetBytes("{\"unrelated\":true,\"layers\":[]}")),
                 Is.False);
+        }
+
+        [Test]
+        public void JsonSnifferRejectsMalformedAndInvalidUtf8()
+        {
+            Assert.That(
+                LottieContainer.LooksLikeLottieJson(
+                    Encoding.UTF8.GetBytes(
+                        "{\"v\":\"5.12\",\"fr\":30,\"ip\":0,\"op\":60,\"w\":64," +
+                        "\"h\":64,\"layers\":[]")),
+                Is.False,
+                "Truncated JSON must not be claimed.");
+            Assert.That(
+                LottieContainer.LooksLikeLottieJson(
+                    Encoding.UTF8.GetBytes(ValidAnimationJson("First") + "{}")),
+                Is.False,
+                "Multiple JSON root values must not be claimed.");
+
+            byte[] invalidUtf8 = Encoding.UTF8.GetBytes(ValidAnimationJson("Invalid UTF-8"));
+            int invalidByteIndex = Array.IndexOf(invalidUtf8, (byte)'I');
+            Assert.That(invalidByteIndex, Is.GreaterThanOrEqualTo(0));
+            invalidUtf8[invalidByteIndex] = 0xff;
+
+            Assert.That(
+                LottieContainer.LooksLikeLottieJson(invalidUtf8),
+                Is.False,
+                "Invalid UTF-8 must not be claimed.");
         }
 
         [Test]

@@ -10,7 +10,7 @@ ScriptedImporter:
   script: {fileID: 11500000, guid: 67ecbffae3df94e5b81224205fd878f1, type: 3}
   fontMap: {instanceID: 0}
   nativeRenderScale: 0.25
-  optimizationMode: 1
+  optimizationMode: 2
   optimizationVerificationMode: 0
   pathSimplificationTolerance: 0.5
   keyframeReductionTolerance: 0.1
@@ -20,13 +20,13 @@ ScriptedImporter:
   maximumPerChannelError: 0
   maximumChangedPixelPercentage: 0
   optimizationInputHash: 45554c15440ed99923f2be87cc9c98be3ec37d8072c0993adbeba3cabbc29b1b
-  optimizationProofSettingsHash: 786118b2d606bbe5df0725d818a4db85820a81c857a12554592620180a677b45
+  optimizationProofSettingsHash: 0bcdbfe0278568d1710cd5127d3d549d52eb7823dfa35e358db01b7520ab04e8
   optimizationDependencyFingerprint: 7d6192c60a4184bb7ea499a01509fa454c84c188d6168556849a456df32010cb
   optimizationReport:
     sourceHash: 45554c15440ed99923f2be87cc9c98be3ec37d8072c0993adbeba3cabbc29b1b
-    settingsHash: 76d0634919741b759530e6066fa278cf726bee27e214202389231ede24640029
+    settingsHash: 079e823d5ef83a2d4f2749d46b9c689b9c1e8300cc80ee9550093d7b0a29f019
     optimizerVersion: 1.0.0
-    mode: 1
+    mode: 2
     status: 2
     verificationMode: 0
     verificationStrength: 2
@@ -59,7 +59,12 @@ ScriptedImporter:
     - Removed 1 proven specification-default or empty root members
     skippedOptimizations:
     - No exact constant properties met the safe-collapse requirements.
+    - No numeric keyframes were removable within the selected tolerance.
+    - Path simplification skipped because path topology or members were not uniformly
+      understood.
     warnings:
+    - At least one path was preserved because its animated topology, tangents, or
+      members could not be proven compatible across every snapshot.
     - 'Native output was verified at canonical 1x and active 0.25x; the source is
       not managed-eligible using deterministic samples including markers, keyframes,
       holds, and topology boundaries. No pixel differences were observed in the sampled

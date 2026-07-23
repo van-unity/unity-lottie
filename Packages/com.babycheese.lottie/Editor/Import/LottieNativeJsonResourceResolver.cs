@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using UnityEditor;
 
 namespace BabyCheese.Lottie.Editor
 {
@@ -12,6 +13,10 @@ namespace BabyCheese.Lottie.Editor
     {
         private const long MaximumProjectResourceBytes = 32L * 1024L * 1024L;
         private const long MaximumProjectResourceAggregateBytes = 64L * 1024L * 1024L;
+        // A 64 MiB source can legitimately grow when distinct resources are base64 encoded
+        // and an authored asset repeats a resource reference. 192 MiB preserves that case
+        // while still bounding hostile JSON strings and escaping expansion.
+        private const long MaximumResolvedJsonBytes = 192L * 1024L * 1024L;
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
         internal static byte[] Resolve(
@@ -45,7 +50,9 @@ namespace BabyCheese.Lottie.Editor
             JObject root = ParseAnimation(animationId, animationJsonUtf8);
             ThrowIfCancelled(cancellation, 0.2f, "Resolving archive image resources");
             var referencedPaths = new HashSet<string>(StringComparer.Ordinal);
+            var resolvedResourcePaths = new HashSet<string>(StringComparer.Ordinal);
             var visitedTokens = 0;
+            long resolvedResourceBytes = 0L;
             NormalizeAssetArrays(
                 root,
                 animationId,
@@ -53,13 +60,15 @@ namespace BabyCheese.Lottie.Editor
                 referencedPaths,
                 cancellation,
                 ref visitedTokens,
-                0.2f);
+                0.2f,
+                resolvedResourcePaths,
+                ref resolvedResourceBytes);
 
             referencedImagePaths = new string[referencedPaths.Count];
             referencedPaths.CopyTo(referencedImagePaths);
             Array.Sort(referencedImagePaths, StringComparer.Ordinal);
             ThrowIfCancelled(cancellation, 0.95f, "Encoding resolved animation resources");
-            byte[] resolved = SerializeCanonical(root);
+            byte[] resolved = SerializeCanonical(root, animationId);
             ThrowIfCancelled(cancellation, 1f, "Animation resources are resolved");
             return resolved;
         }
@@ -69,7 +78,8 @@ namespace BabyCheese.Lottie.Editor
             byte[] animationJsonUtf8,
             string sourceAssetPath,
             out string[] referencedAssetPaths,
-            Func<float, string, bool> cancellation = null)
+            Func<float, string, bool> cancellation = null,
+            Action<string> registerDependency = null)
         {
             if (string.IsNullOrWhiteSpace(animationId))
                 throw new ArgumentException("Animation id must be non-empty.", nameof(animationId));
@@ -95,8 +105,10 @@ namespace BabyCheese.Lottie.Editor
             var referencedPaths = new HashSet<string>(StringComparer.Ordinal);
             var retainedImages = new Dictionary<string, LottieContainerResource>(
                 StringComparer.Ordinal);
+            var resolvedResourcePaths = new HashSet<string>(StringComparer.Ordinal);
             var visitedTokens = 0;
             long projectResourceBytes = 0L;
+            long resolvedResourceBytes = 0L;
             CollectProjectImages(
                 root,
                 animationId,
@@ -104,14 +116,16 @@ namespace BabyCheese.Lottie.Editor
                 retainedImages,
                 cancellation,
                 ref visitedTokens,
-                ref projectResourceBytes);
+                ref projectResourceBytes,
+                registerDependency);
             EmbedProjectFonts(
                 root,
                 animationId,
                 sourceDirectory,
                 referencedPaths,
                 cancellation,
-                ref projectResourceBytes);
+                ref projectResourceBytes,
+                registerDependency);
 
             var images = new List<LottieContainerResource>(retainedImages.Values);
             images.Sort(CompareResources);
@@ -123,7 +137,9 @@ namespace BabyCheese.Lottie.Editor
                 referencedPaths,
                 cancellation,
                 ref visitedTokens,
-                0.6f);
+                0.6f,
+                resolvedResourcePaths,
+                ref resolvedResourceBytes);
 
             referencedAssetPaths = new string[referencedPaths.Count];
             var referencedIndex = 0;
@@ -134,7 +150,7 @@ namespace BabyCheese.Lottie.Editor
             }
             Array.Sort(referencedAssetPaths, StringComparer.Ordinal);
             ThrowIfCancelled(cancellation, 0.95f, "Encoding project-local resources");
-            byte[] resolved = SerializeCanonical(root);
+            byte[] resolved = SerializeCanonical(root, animationId);
             ThrowIfCancelled(cancellation, 1f, "Project-local resources are resolved");
             return resolved;
         }
@@ -146,7 +162,8 @@ namespace BabyCheese.Lottie.Editor
             Dictionary<string, LottieContainerResource> retainedImages,
             Func<float, string, bool> cancellation,
             ref int visitedTokens,
-            ref long projectResourceBytes)
+            ref long projectResourceBytes,
+            Action<string> registerDependency)
         {
             visitedTokens++;
             if ((visitedTokens & 255) == 0)
@@ -174,7 +191,8 @@ namespace BabyCheese.Lottie.Editor
                                     sourceDirectory,
                                     retainedImages,
                                     cancellation,
-                                    ref projectResourceBytes);
+                                    ref projectResourceBytes,
+                                    registerDependency);
                             }
                             CollectProjectImages(
                                 assets[assetIndex],
@@ -183,7 +201,8 @@ namespace BabyCheese.Lottie.Editor
                                 retainedImages,
                                 cancellation,
                                 ref visitedTokens,
-                                ref projectResourceBytes);
+                                ref projectResourceBytes,
+                                registerDependency);
                         }
                     }
                     else
@@ -195,7 +214,8 @@ namespace BabyCheese.Lottie.Editor
                             retainedImages,
                             cancellation,
                             ref visitedTokens,
-                            ref projectResourceBytes);
+                            ref projectResourceBytes,
+                            registerDependency);
                     }
                 }
                 return;
@@ -213,7 +233,8 @@ namespace BabyCheese.Lottie.Editor
                     retainedImages,
                     cancellation,
                     ref visitedTokens,
-                    ref projectResourceBytes);
+                    ref projectResourceBytes,
+                    registerDependency);
             }
         }
 
@@ -223,7 +244,8 @@ namespace BabyCheese.Lottie.Editor
             string sourceDirectory,
             Dictionary<string, LottieContainerResource> retainedImages,
             Func<float, string, bool> cancellation,
-            ref long projectResourceBytes)
+            ref long projectResourceBytes,
+            Action<string> registerDependency)
         {
             JToken pathToken = asset["p"];
             if (pathToken.Type != JTokenType.String ||
@@ -268,10 +290,17 @@ namespace BabyCheese.Lottie.Editor
                     JsonPath(pathToken),
                     $"project-local image reference '{combined}' uses an unsafe path.");
             }
+            string requestedProjectPath = sourceDirectory + "/" + canonicalPath;
+            registerDependency?.Invoke(requestedProjectPath);
             if (retainedImages.ContainsKey(canonicalPath))
                 return;
 
-            string projectPath = sourceDirectory + "/" + canonicalPath;
+            string projectPath = ResolveProjectAssetPath(
+                requestedProjectPath,
+                animationId,
+                JsonPath(pathToken),
+                "image",
+                combined);
             byte[] bytes;
             try
             {
@@ -319,7 +348,8 @@ namespace BabyCheese.Lottie.Editor
             string sourceDirectory,
             HashSet<string> referencedPaths,
             Func<float, string, bool> cancellation,
-            ref long projectResourceBytes)
+            ref long projectResourceBytes,
+            Action<string> registerDependency)
         {
             if (root["fonts"]?["list"] is not JArray fonts)
                 return;
@@ -355,7 +385,8 @@ namespace BabyCheese.Lottie.Editor
                         $"project-local font reference '{path}' uses an unsafe path.");
                 }
 
-                string projectPath = sourceDirectory + "/" + canonicalPath;
+                string requestedProjectPath = sourceDirectory + "/" + canonicalPath;
+                registerDependency?.Invoke(requestedProjectPath);
                 string mimeType = FontMimeType(canonicalPath);
                 if (mimeType == null)
                 {
@@ -364,6 +395,12 @@ namespace BabyCheese.Lottie.Editor
                         JsonPath(pathToken),
                         $"project-local font reference '{path}' must use .ttf, .otf, .ttc, .otc, .woff, or .woff2.");
                 }
+                string projectPath = ResolveProjectAssetPath(
+                    requestedProjectPath,
+                    animationId,
+                    JsonPath(pathToken),
+                    "font",
+                    path);
                 byte[] bytes;
                 try
                 {
@@ -415,6 +452,44 @@ namespace BabyCheese.Lottie.Editor
                 ".woff2" => "font/woff2",
                 _ => null
             };
+        }
+
+        private static string ResolveProjectAssetPath(
+            string requestedPath,
+            string animationId,
+            string jsonPath,
+            string resourceKind,
+            string authoredPath)
+        {
+            string guid = AssetDatabase.AssetPathToGUID(requestedPath);
+            if (string.IsNullOrEmpty(guid))
+            {
+                throw At(
+                    animationId,
+                    jsonPath,
+                    $"project-local {resourceKind} reference '{authoredPath}' did not resolve " +
+                    $"to a Unity asset at requested path '{requestedPath}'.");
+            }
+
+            string canonicalPath = AssetDatabase.GUIDToAssetPath(guid)?.Replace('\\', '/');
+            if (string.IsNullOrEmpty(canonicalPath))
+            {
+                throw At(
+                    animationId,
+                    jsonPath,
+                    $"project-local {resourceKind} reference '{authoredPath}' at requested " +
+                    $"path '{requestedPath}' resolved to GUID '{guid}', but that GUID has no asset path.");
+            }
+            if (!string.Equals(requestedPath, canonicalPath, StringComparison.Ordinal))
+            {
+                throw At(
+                    animationId,
+                    jsonPath,
+                    $"project-local {resourceKind} reference '{authoredPath}' requested Unity " +
+                    $"asset path '{requestedPath}', but its canonical path is '{canonicalPath}'; " +
+                    "path casing must match exactly.");
+            }
+            return canonicalPath;
         }
 
         private static JObject ParseAnimation(string animationId, byte[] jsonUtf8)
@@ -475,7 +550,9 @@ namespace BabyCheese.Lottie.Editor
             HashSet<string> referencedPaths,
             Func<float, string, bool> cancellation,
             ref int visitedTokens,
-            float progress)
+            float progress,
+            HashSet<string> resolvedResourcePaths,
+            ref long resolvedResourceBytes)
         {
             visitedTokens++;
             if ((visitedTokens & 255) == 0)
@@ -499,7 +576,9 @@ namespace BabyCheese.Lottie.Editor
                             images,
                             referencedPaths,
                             cancellation,
-                            progress);
+                            progress,
+                            resolvedResourcePaths,
+                            ref resolvedResourceBytes);
                     }
 
                     NormalizeAssetArrays(
@@ -509,7 +588,9 @@ namespace BabyCheese.Lottie.Editor
                         referencedPaths,
                         cancellation,
                         ref visitedTokens,
-                        progress);
+                        progress,
+                        resolvedResourcePaths,
+                        ref resolvedResourceBytes);
                 }
                 return;
             }
@@ -525,7 +606,9 @@ namespace BabyCheese.Lottie.Editor
                         referencedPaths,
                         cancellation,
                         ref visitedTokens,
-                        progress);
+                        progress,
+                        resolvedResourcePaths,
+                        ref resolvedResourceBytes);
                 }
             }
         }
@@ -536,7 +619,9 @@ namespace BabyCheese.Lottie.Editor
             IReadOnlyList<LottieContainerResource> images,
             HashSet<string> referencedPaths,
             Func<float, string, bool> cancellation,
-            float progress)
+            float progress,
+            HashSet<string> resolvedResourcePaths,
+            ref long resolvedResourceBytes)
         {
             for (var index = 0; index < assets.Count; index++)
             {
@@ -592,6 +677,13 @@ namespace BabyCheese.Lottie.Editor
                     file,
                     images);
                 string mimeType = InferMimeType(animationId, jsonPath, image);
+                ConsumeResolvedResourceBudget(
+                    animationId,
+                    jsonPath,
+                    image.Path,
+                    image.Bytes.LongLength,
+                    resolvedResourcePaths,
+                    ref resolvedResourceBytes);
                 string dataUri = "data:" + mimeType + ";base64," +
                                  Convert.ToBase64String(image.Bytes);
                 ThrowIfCancelled(
@@ -1046,11 +1138,30 @@ namespace BabyCheese.Lottie.Editor
             }
         }
 
-        private static byte[] SerializeCanonical(JToken token)
+        private static void ConsumeResolvedResourceBudget(
+            string animationId,
+            string jsonPath,
+            string resourcePath,
+            long resourceBytes,
+            HashSet<string> consumedPaths,
+            ref long consumedBytes)
+        {
+            if (!consumedPaths.Add(resourcePath))
+                return;
+            if (resourceBytes > MaximumProjectResourceAggregateBytes - consumedBytes)
+            {
+                throw At(
+                    animationId,
+                    jsonPath,
+                    $"resolved resource payload exceeds the {MaximumProjectResourceAggregateBytes} byte aggregate limit.");
+            }
+            consumedBytes += resourceBytes;
+        }
+
+        private static byte[] SerializeCanonical(JToken token, string animationId)
         {
             JToken canonical = Canonicalize(token);
-            var builder = new StringBuilder();
-            using (var textWriter = new StringWriter(builder, CultureInfo.InvariantCulture))
+            using (var textWriter = new BoundedStringWriter(MaximumResolvedJsonBytes))
             using (var jsonWriter = new JsonTextWriter(textWriter)
             {
                 CloseOutput = false,
@@ -1061,8 +1172,48 @@ namespace BabyCheese.Lottie.Editor
             {
                 canonical.WriteTo(jsonWriter);
                 jsonWriter.Flush();
+                return StrictUtf8.GetBytes(textWriter.ToString());
             }
-            return StrictUtf8.GetBytes(builder.ToString());
+        }
+
+        private sealed class BoundedStringWriter : StringWriter
+        {
+            private readonly long maximumCharacters;
+            private long charactersWritten;
+
+            internal BoundedStringWriter(long maximumCharacters)
+                : base(CultureInfo.InvariantCulture)
+            {
+                this.maximumCharacters = maximumCharacters;
+            }
+
+            public override void Write(char value)
+            {
+                Reserve(1);
+                base.Write(value);
+            }
+
+            public override void Write(string value)
+            {
+                Reserve(value?.Length ?? 0);
+                base.Write(value);
+            }
+
+            public override void Write(char[] buffer, int index, int count)
+            {
+                Reserve(count);
+                base.Write(buffer, index, count);
+            }
+
+            private void Reserve(int count)
+            {
+                if (count > maximumCharacters - charactersWritten)
+                {
+                    throw new FormatException(
+                        $"Lottie animation canonical JSON exceeds the {maximumCharacters} byte output limit.");
+                }
+                charactersWritten += count;
+            }
         }
 
         private static JToken Canonicalize(JToken token)

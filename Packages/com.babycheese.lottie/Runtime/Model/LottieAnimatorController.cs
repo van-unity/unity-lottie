@@ -2049,6 +2049,7 @@ namespace BabyCheese.Lottie
         internal void ResetPlaybackForState(LottieAnimatorState state)
         {
             completedLoops = 0;
+            effectivePlaybackSpeed = 1d;
             LottieAnimatorPlaybackMode mode = state != null && state.HasPlaybackMode
                 ? state.PlaybackMode
                 : LottieAnimatorPlaybackMode.Forward;

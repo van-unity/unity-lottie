@@ -348,6 +348,44 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void StateEntrySpeedDoesNotLeakAcrossMissingInvalidOrTweenedStates()
+        {
+            LottieAnimatorController controller = Import(
+                "{\"initial\":\"fast\",\"states\":[" +
+                "{\"name\":\"fast\",\"type\":\"PlaybackState\",\"animation\":\"one\",\"speed\":2,\"transitions\":[]}," +
+                "{\"name\":\"missing\",\"type\":\"PlaybackState\",\"animation\":\"one\",\"transitions\":[]}," +
+                "{\"name\":\"invalid\",\"type\":\"PlaybackState\",\"animation\":\"one\",\"speed\":0,\"transitions\":[]}]}");
+            var runtime = new LottieAnimatorRuntime(controller);
+            LottieAnimatorState fast = controller.FindStateByName("fast");
+            LottieAnimatorState missing = controller.FindStateByName("missing");
+            LottieAnimatorState invalid = controller.FindStateByName("invalid");
+
+            runtime.ResetForStart();
+            Assert.That(runtime.EffectivePlaybackSpeed, Is.EqualTo(2d));
+            runtime.SetCurrentState(missing);
+            runtime.ResetPlaybackForState(missing);
+            Assert.That(runtime.EffectivePlaybackSpeed, Is.EqualTo(1d));
+            runtime.SetCurrentState(fast);
+            runtime.ResetPlaybackForState(fast);
+            Assert.That(runtime.EffectivePlaybackSpeed, Is.EqualTo(2d));
+            runtime.SetCurrentState(invalid);
+            runtime.ResetPlaybackForState(invalid);
+            Assert.That(runtime.EffectivePlaybackSpeed, Is.EqualTo(1d));
+
+            runtime.SetCurrentState(fast);
+            runtime.ResetPlaybackForState(fast);
+            var transition = new LottieAnimatorTransition("fast-missing", "fast", "missing");
+            transition.SetDotLottieV2Data(
+                LottieAnimatorTransitionKind.Tweened,
+                1d,
+                new[] { 0d, 0d, 1d, 1d },
+                Array.Empty<LottieAnimatorCondition>());
+            Assert.That(runtime.BeginTween(missing, transition, 0f, 1f, true), Is.True);
+            Assert.That(runtime.CompleteTween(), Is.SameAs(missing));
+            Assert.That(runtime.EffectivePlaybackSpeed, Is.EqualTo(1d));
+        }
+
+        [Test]
         public void GlobalStateCanBeInitialAndDestinationWithoutLosingItsLifetime()
         {
             LottieAnimatorController controller = Import(

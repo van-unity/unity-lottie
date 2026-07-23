@@ -405,12 +405,20 @@ namespace BabyCheese.Lottie
         {
             if (selectedEmbeddedController == null && string.IsNullOrEmpty(embeddedStateMachineId))
                 return;
+            stateMachineGeneration++;
+            ulong generation = stateMachineGeneration;
+            if (IsDotLottieV2Runtime &&
+                animatorRuntime.Status != LottieStateMachineStatus.Stopped)
+            {
+                StopDotLottieStateMachine(true);
+                if (generation != stateMachineGeneration)
+                    return;
+            }
             bool wasActive = controller == null;
             selectedEmbeddedController = null;
             embeddedStateMachineId = string.Empty;
             LottieAsset source = embeddedControllerSourceAsset;
             embeddedControllerSourceAsset = null;
-            stateMachineGeneration++;
             ResetPointerRouting();
             ResetStateBackground();
             if (!wasActive)
@@ -581,6 +589,7 @@ namespace BabyCheese.Lottie
         {
             stateMachineGeneration++;
             if (!EnsureAnimatorRuntime() || !IsDotLottieV2Runtime ||
+                animatorRuntime.Status == LottieStateMachineStatus.Stopped ||
                 type == LottieAnimatorInteractionType.OnComplete ||
                 type == LottieAnimatorInteractionType.OnLoopComplete ||
                 float.IsNaN(compositionPoint.x) || float.IsInfinity(compositionPoint.x) ||
@@ -2014,11 +2023,18 @@ namespace BabyCheese.Lottie
                 return true;
 
             bool becomesActive = controller == null;
-            bool shouldPlay = animatorRuntime != null ? animatorRunning : playing;
+            stateMachineGeneration++;
+            ulong generation = stateMachineGeneration;
+            if (becomesActive && IsDotLottieV2Runtime &&
+                animatorRuntime.Status != LottieStateMachineStatus.Stopped)
+            {
+                StopDotLottieStateMachine(true);
+                if (generation != stateMachineGeneration)
+                    return false;
+            }
             selectedEmbeddedController = selected;
             embeddedControllerSourceAsset = source;
             embeddedStateMachineId = selected.MachineId ?? string.Empty;
-            stateMachineGeneration++;
             ResetPointerRouting();
             ResetStateBackground();
             if (!becomesActive)
@@ -2030,7 +2046,7 @@ namespace BabyCheese.Lottie
             ClearAnimatorFailureCaches();
             SetPlaybackAsset(source, true);
             if (Application.isPlaying && isActiveAndEnabled)
-                return InitializeAnimator(shouldPlay || playOnEnable);
+                return InitializeAnimator(false);
             return true;
         }
 

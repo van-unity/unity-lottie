@@ -200,6 +200,11 @@ namespace BabyCheese.Lottie.Editor
         private const long MaximumArchiveEntryBytes = 64L * 1024L * 1024L;
         private const long MaximumArchiveDecodedBytes = 256L * 1024L * 1024L;
         private const int MaximumCompressionRatio = 512;
+        // Current package fixtures use single-digit animation/theme counts. These limits
+        // retain ample authored headroom while preventing multiplicative import work.
+        private const int MaximumManifestAnimations = 64;
+        private const int MaximumThemesPerAnimation = 32;
+        private const int MaximumImporterVariants = 256;
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
         internal static LottieContainerContent Read(
@@ -282,102 +287,26 @@ namespace BabyCheese.Lottie.Editor
                 sourceBytes.LongLength > MaximumSourceBytes)
                 return false;
 
-            var signatureCount = 0;
-            var hasVersion = false;
-            var hasFrameRate = false;
-            var hasInFrame = false;
-            var hasOutFrame = false;
-            var hasLayers = false;
             try
             {
-                using (var input = new MemoryStream(sourceBytes, false))
-                using (var decoded = new StreamReader(input, StrictUtf8, true, 4096, false))
-                using (var reader = new JsonTextReader(decoded) { MaxDepth = 64 })
-                {
-                    while (reader.Read())
-                    {
-                        if (reader.TokenType != JsonToken.PropertyName || reader.Depth != 1)
-                            continue;
-                        string property = (string)reader.Value;
-                        switch (property)
-                        {
-                            case "v":
-                                if (!hasVersion)
-                                {
-                                    hasVersion = true;
-                                    signatureCount++;
-                                }
-                                break;
-                            case "fr":
-                                if (!hasFrameRate)
-                                {
-                                    hasFrameRate = true;
-                                    signatureCount++;
-                                }
-                                break;
-                            case "ip":
-                                if (!hasInFrame)
-                                {
-                                    hasInFrame = true;
-                                    signatureCount++;
-                                }
-                                break;
-                            case "op":
-                                if (!hasOutFrame)
-                                {
-                                    hasOutFrame = true;
-                                    signatureCount++;
-                                }
-                                break;
-                            case "layers":
-                                if (!hasLayers)
-                                {
-                                    hasLayers = true;
-                                    signatureCount++;
-                                }
-                                break;
-                        }
-                        if (signatureCount >= 4 ||
-                            hasLayers && hasVersion && hasFrameRate && signatureCount >= 3)
-                        {
-                            return true;
-                        }
-                    }
-                }
+                JObject root = ParseObject(
+                    sourceBytes,
+                    "Lottie JSON",
+                    null,
+                    0f,
+                    1f);
+                RequireString(root, "v", "Lottie JSON");
+                RequireNumber(root, "fr", "Lottie JSON");
+                RequireNumber(root, "ip", "Lottie JSON");
+                RequireNumber(root, "op", "Lottie JSON");
+                RequireNumber(root, "w", "Lottie JSON");
+                RequireNumber(root, "h", "Lottie JSON");
+                return root["layers"] is JArray;
             }
-            catch (Exception exception) when (
-                exception is JsonReaderException || exception is DecoderFallbackException)
+            catch (FormatException)
             {
-                return signatureCount >= 4 ||
-                       hasVersion && hasFrameRate &&
-                       (signatureCount >= 3 ||
-                        ContainsAscii(sourceBytes, "\"ip\"") ||
-                        ContainsAscii(sourceBytes, "\"op\"") ||
-                        ContainsAscii(sourceBytes, "\"layers\""));
+                return false;
             }
-            return hasVersion && hasFrameRate &&
-                   (signatureCount >= 3 ||
-                    ContainsAscii(sourceBytes, "\"ip\"") ||
-                    ContainsAscii(sourceBytes, "\"op\"") ||
-                    ContainsAscii(sourceBytes, "\"layers\""));
-        }
-
-        private static bool ContainsAscii(byte[] bytes, string value)
-        {
-            for (var offset = 0; offset <= bytes.Length - value.Length; offset++)
-            {
-                var matches = true;
-                for (var index = 0; index < value.Length; index++)
-                {
-                    if (bytes[offset + index] == value[index])
-                        continue;
-                    matches = false;
-                    break;
-                }
-                if (matches)
-                    return true;
-            }
-            return false;
         }
 
         private static string NormalizeExtension(string extension)
@@ -559,6 +488,11 @@ namespace BabyCheese.Lottie.Editor
                 throw new FormatException(
                     "dotLottie manifest property 'animations' must be a non-empty array.");
             }
+            if (descriptors.Count > MaximumManifestAnimations)
+            {
+                throw new FormatException(
+                    $"dotLottie manifest contains more than {MaximumManifestAnimations} animations.");
+            }
 
             string animationDirectory = version == "1" ? "animations/" : "a/";
             string imageDirectory = version == "1" ? "images/" : "i/";
@@ -576,6 +510,7 @@ namespace BabyCheese.Lottie.Editor
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var animationEntryPaths = new HashSet<string>(StringComparer.Ordinal);
             var animations = new LottieContainerAnimation[descriptors.Count];
+            var importerVariants = 0;
             for (int index = 0; index < descriptors.Count; index++)
             {
                 float animationStart = 0.25f + 0.35f * index / descriptors.Count;
@@ -625,6 +560,17 @@ namespace BabyCheese.Lottie.Editor
                     index,
                     id,
                     themePathsById);
+                if (themeIds.Length > MaximumThemesPerAnimation)
+                {
+                    throw new FormatException(
+                        $"dotLottie manifest animation '{id}' has more than {MaximumThemesPerAnimation} themes.");
+                }
+                if (importerVariants > MaximumImporterVariants - (themeIds.Length + 1))
+                {
+                    throw new FormatException(
+                        $"dotLottie manifest requires more than {MaximumImporterVariants} importer variants.");
+                }
+                importerVariants += themeIds.Length + 1;
                 string initialThemeId = ReadInitialThemeId(descriptor, index, id, themeIds);
                 for (var themeIndex = 0; themeIndex < themeIds.Length; themeIndex++)
                     AddResourceReference(themeReferences, themePathsById[themeIds[themeIndex]], id);
@@ -791,7 +737,6 @@ namespace BabyCheese.Lottie.Editor
                     throw new FormatException(
                         $"dotLottie manifest contains duplicate state-machine id '{id}'.");
                 }
-
                 string displayName = null;
                 JToken nameToken = descriptor["name"];
                 if (nameToken != null && nameToken.Type != JTokenType.Null)
@@ -967,6 +912,7 @@ namespace BabyCheese.Lottie.Editor
             }
 
             var ids = new HashSet<string>(StringComparer.Ordinal);
+            var orderedIds = new List<string>();
             for (var index = 0; index < themeTokens.Count; index++)
             {
                 JToken idToken = themeTokens[index];
@@ -996,12 +942,10 @@ namespace BabyCheese.Lottie.Editor
                         $"dotLottie manifest animation '{animationId}' references theme '{id}', " +
                         "which is not declared in manifest property 'themes'.");
                 }
+                orderedIds.Add(id);
             }
 
-            var sortedIds = new string[ids.Count];
-            ids.CopyTo(sortedIds);
-            Array.Sort(sortedIds, StringComparer.Ordinal);
-            return sortedIds;
+            return orderedIds.ToArray();
         }
 
         private static string ReadInitialThemeId(
@@ -1022,7 +966,16 @@ namespace BabyCheese.Lottie.Editor
             }
 
             string initialThemeId = initialThemeToken.Value<string>();
-            if (Array.BinarySearch(themeIds, initialThemeId, StringComparer.Ordinal) < 0)
+            var isCompatible = false;
+            for (var index = 0; index < themeIds.Length; index++)
+            {
+                if (string.Equals(themeIds[index], initialThemeId, StringComparison.Ordinal))
+                {
+                    isCompatible = true;
+                    break;
+                }
+            }
+            if (!isCompatible)
             {
                 throw new FormatException(
                     $"dotLottie manifest animation '{animationId}' initial theme '{initialThemeId}' " +

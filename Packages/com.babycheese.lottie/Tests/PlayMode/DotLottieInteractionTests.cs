@@ -534,6 +534,85 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [UnityTest]
+        public IEnumerator SemanticEventsAfterStopOrFinalDoNotRunInteractionActions()
+        {
+            LottieAsset motion = DotLottieEmbeddedPlaybackTests.CreateMotion("semantic-ingress");
+            var flag = new LottieAnimatorParameter(
+                "flag", "flag", LottieAnimatorParameterType.Boolean);
+            flag.SetDefault(false);
+            LottieAnimatorState idle = DotLottieEmbeddedPlaybackTests.PlaybackState(
+                "idle", motion, false, 0, false, LottieAnimatorPlaybackMode.Forward,
+                Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+            LottieAnimatorState final = FinalPlaybackState("final", motion);
+            var setFlag = new LottieAnimatorAction(
+                LottieAnimatorActionType.SetBoolean,
+                "flag",
+                true,
+                new LottieAnimatorOperand(
+                    LottieAnimatorOperandKind.BooleanLiteral,
+                    0d,
+                    string.Empty,
+                    true,
+                    string.Empty),
+                null,
+                string.Empty);
+            LottieAnimatorController controller = DotLottieEmbeddedPlaybackTests.Controller(
+                "semantic-ingress-machine",
+                "idle",
+                new[] { idle, final },
+                new[] { flag },
+                Array.Empty<LottieAnimatorTransition>(),
+                new[]
+                {
+                    new LottieAnimatorInteraction(
+                        LottieAnimatorInteractionType.PointerDown,
+                        false,
+                        string.Empty,
+                        string.Empty,
+                        new[]
+                        {
+                            setFlag,
+                            DotLottieEmbeddedPlaybackTests.CustomEventAction("unexpected"),
+                            OpenUrlAction("unexpected")
+                        })
+                });
+            LottieRenderer renderer = DotLottieEmbeddedPlaybackTests.CreateRenderer(
+                controller,
+                "semantic ingress renderer",
+                false);
+            var customEvents = new List<string>();
+            var requests = new List<LottieOpenUrlRequest>();
+            try
+            {
+                Assert.That(renderer.ConfigureOpenUrlPolicy(
+                    false,
+                    new[] { "https://example.com/*" },
+                    out string failure), Is.True, failure);
+                renderer.StateMachineCustomEvent += customEvents.Add;
+                renderer.OpenUrlRequested += requests.Add;
+                Assert.That(renderer.StartStateMachine(), Is.True);
+                renderer.StopStateMachine();
+                Assert.That(renderer.PostStateMachineEvent(
+                    LottieAnimatorInteractionType.PointerDown, Vector2.zero), Is.False);
+
+                Assert.That(renderer.StartStateMachine(), Is.True);
+                Assert.That(renderer.OverrideState("final"), Is.True);
+                Assert.That(renderer.StateMachineStatus, Is.EqualTo(LottieStateMachineStatus.Stopped));
+                Assert.That(renderer.PostStateMachineEvent(
+                    LottieAnimatorInteractionType.PointerDown, Vector2.zero), Is.False);
+                Assert.That(renderer.TryGetBooleanInput("flag", out bool value), Is.True);
+                Assert.That(value, Is.False);
+                Assert.That(customEvents, Is.Empty);
+                Assert.That(requests, Is.Empty);
+            }
+            finally
+            {
+                DotLottieEmbeddedPlaybackTests.Destroy(renderer, controller, motion);
+            }
+            yield return null;
+        }
+
+        [UnityTest]
         public IEnumerator ControllerRevisionInvalidatesCapturedPointerSnapshots()
         {
             LottieAsset motion = DotLottieEmbeddedPlaybackTests.CreateMotion("pointer-revision");

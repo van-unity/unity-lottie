@@ -848,15 +848,18 @@ namespace BabyCheese.Lottie.Tests
             var gameObject = new GameObject("embedded renderer");
             gameObject.SetActive(false);
             var renderer = gameObject.AddComponent<LottieRenderer>();
-            renderer.PlayOnEnable = false;
+            renderer.PlayOnEnable = true;
             renderer.BackendPreference = LottieBackendPreference.Managed;
             renderer.Asset = motion;
             gameObject.SetActive(true);
             try
             {
                 Assert.That(renderer.ActiveStateMachineId, Is.Empty);
+                Assert.That(renderer.IsPlaying, Is.True);
                 Assert.That(renderer.LoadInitialEmbeddedStateMachine(), Is.True);
                 Assert.That(renderer.ActiveStateMachineId, Is.EqualTo("embedded-machine"));
+                Assert.That(renderer.StateMachineStatus, Is.EqualTo(LottieStateMachineStatus.Stopped));
+                Assert.That(renderer.IsPlaying, Is.False);
 
                 renderer.Controller = explicitController;
                 Assert.That(renderer.ActiveStateMachineId, Is.EqualTo("explicit-machine"));
@@ -873,6 +876,87 @@ namespace BabyCheese.Lottie.Tests
                 Object.Destroy(gameObject);
                 Object.Destroy(embedded);
                 Object.Destroy(explicitController);
+                Object.Destroy(motion);
+            }
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator EmbeddedReplacementAndClearStopOnceAndHonorReentrantSelection()
+        {
+            LottieAsset motion = CreateMotion("embedded-stop");
+            LottieAnimatorController first = Controller(
+                "first-machine",
+                "first",
+                new[]
+                {
+                    PlaybackState(
+                        "first", motion, false, 0, false, LottieAnimatorPlaybackMode.Forward,
+                        Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>())
+                },
+                Array.Empty<LottieAnimatorParameter>(),
+                Array.Empty<LottieAnimatorTransition>());
+            LottieAnimatorController second = Controller(
+                "second-machine",
+                "second",
+                new[]
+                {
+                    PlaybackState(
+                        "second", motion, false, 0, false, LottieAnimatorPlaybackMode.Forward,
+                        Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>())
+                },
+                Array.Empty<LottieAnimatorParameter>(),
+                Array.Empty<LottieAnimatorTransition>());
+            motion.SetEmbeddedControllers(new[] { first, second }, first);
+            var gameObject = new GameObject("embedded stop renderer");
+            gameObject.SetActive(false);
+            var renderer = gameObject.AddComponent<LottieRenderer>();
+            renderer.BackendPreference = LottieBackendPreference.Managed;
+            renderer.Asset = motion;
+            gameObject.SetActive(true);
+            var events = new List<string>();
+            try
+            {
+                renderer.StateMachineStopped += OnStopped;
+                Assert.That(renderer.SelectEmbeddedStateMachine("first-machine"), Is.True);
+                Assert.That(renderer.StartStateMachine(), Is.True);
+                Assert.That(renderer.SelectEmbeddedStateMachine("second-machine"), Is.True);
+                Assert.That(events, Is.EqualTo(new[] { "stop:first-machine" }));
+                Assert.That(renderer.ActiveStateMachineId, Is.EqualTo("second-machine"));
+                Assert.That(renderer.StateMachineStatus, Is.EqualTo(LottieStateMachineStatus.Stopped));
+
+                Assert.That(renderer.StartStateMachine(), Is.True);
+                renderer.StateMachineStopped += Reenter;
+                events.Clear();
+                renderer.ClearEmbeddedStateMachine();
+                Assert.That(events, Is.EqualTo(new[] { "stop:second-machine", "reenter" }));
+                Assert.That(renderer.ActiveStateMachineId, Is.EqualTo("first-machine"));
+                Assert.That(renderer.StateMachineStatus, Is.EqualTo(LottieStateMachineStatus.Stopped));
+
+                renderer.StateMachineStopped -= Reenter;
+                Assert.That(renderer.StartStateMachine(), Is.True);
+                events.Clear();
+                renderer.ClearEmbeddedStateMachine();
+                Assert.That(events, Is.EqualTo(new[] { "stop:first-machine" }));
+                Assert.That(renderer.ActiveStateMachineId, Is.Empty);
+                Assert.That(renderer.StateMachineStatus, Is.EqualTo(LottieStateMachineStatus.Stopped));
+
+                void OnStopped()
+                {
+                    events.Add("stop:" + renderer.ActiveStateMachineId);
+                }
+
+                void Reenter()
+                {
+                    events.Add("reenter");
+                    Assert.That(renderer.SelectEmbeddedStateMachine("first-machine"), Is.True);
+                }
+            }
+            finally
+            {
+                Object.Destroy(gameObject);
+                Object.Destroy(first);
+                Object.Destroy(second);
                 Object.Destroy(motion);
             }
             yield return null;

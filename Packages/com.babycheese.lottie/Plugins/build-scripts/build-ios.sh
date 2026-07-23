@@ -6,68 +6,45 @@ readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=build-common.sh
 source "$SCRIPT_DIR/build-common.sh"
 
-resolve_ios_llvm_objcopy() {
-  local override="${LLVM_OBJCOPY:-}"
-  local resolved=""
-  local unity_root=""
-  local candidate=""
-
-  if [[ -n "$override" ]]; then
-    if [[ "$override" == */* ]]; then
-      [[ -x "$override" ]] || die "LLVM_OBJCOPY points to a non-executable path: $override"
-      printf '%s\n' "$override"
-      return
-    fi
-
-    resolved="$(command -v -- "$override" || true)"
-    [[ -n "$resolved" ]] || die "LLVM_OBJCOPY names '$override', but it is not on PATH"
-    printf '%s\n' "$resolved"
-    return
-  fi
-
-  resolved="$(command -v llvm-objcopy || true)"
-  if [[ -n "$resolved" ]]; then
-    printf '%s\n' "$resolved"
-    return
-  fi
-
-  unity_root="$(resolve_unity_install_root)"
-  for candidate in \
-    "$unity_root"/PlaybackEngines/AndroidPlayer/NDK/toolchains/llvm/prebuilt/*/bin/llvm-objcopy \
-    "$unity_root"/PlaybackEngines/WebGLSupport/BuildTools/Emscripten/llvm/llvm-objcopy; do
-    if [[ -x "$candidate" ]]; then
-      printf '%s\n' "$candidate"
-      return
-    fi
-  done
-
-  die "llvm-objcopy was not found. Install LLVM, set LLVM_OBJCOPY, or install Unity Android/WebGL Build Support."
-}
-
 require_macos_host
 assert_all_sources
 resolve_build_tools
 
 readonly IOS_DEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET:-13.0}"
 [[ "$IOS_DEPLOYMENT_TARGET" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "Invalid IOS_DEPLOYMENT_TARGET: $IOS_DEPLOYMENT_TARGET"
+[[ "$IOS_DEPLOYMENT_TARGET" == 13.0 ]] ||
+  die "Release artifacts must target iOS 13.0, got $IOS_DEPLOYMENT_TARGET"
+readonly IOS_SIMULATOR_DEPLOYMENT_TARGET="${IOS_SIMULATOR_DEPLOYMENT_TARGET:-14.0}"
+[[ "$IOS_SIMULATOR_DEPLOYMENT_TARGET" =~ ^[0-9]+([.][0-9]+)?$ ]] ||
+  die "Invalid IOS_SIMULATOR_DEPLOYMENT_TARGET: $IOS_SIMULATOR_DEPLOYMENT_TARGET"
+[[ "$IOS_SIMULATOR_DEPLOYMENT_TARGET" == 14.0 ]] ||
+  die "Release artifacts must target iOS Simulator 14.0, got $IOS_SIMULATOR_DEPLOYMENT_TARGET"
 
 XCRUN_BIN="$(resolve_executable XCRUN xcrun 'Install Xcode command-line tools or set XCRUN.')"
 XCODEBUILD_BIN="$(resolve_executable XCODEBUILD xcodebuild 'Install Xcode or set XCODEBUILD.')"
 LIPO_BIN="$(resolve_executable LIPO lipo 'Install Xcode command-line tools or set LIPO.')"
 LIBTOOL_BIN="$(resolve_executable LIBTOOL libtool 'Install Xcode command-line tools or set LIBTOOL.')"
 PLUTIL_BIN="$(resolve_executable PLUTIL plutil 'Install Xcode command-line tools or set PLUTIL.')"
-LLVM_OBJCOPY_BIN="$(resolve_ios_llvm_objcopy)"
-readonly XCRUN_BIN XCODEBUILD_BIN LIPO_BIN LIBTOOL_BIN PLUTIL_BIN LLVM_OBJCOPY_BIN
+readonly XCRUN_BIN XCODEBUILD_BIN LIPO_BIN LIBTOOL_BIN PLUTIL_BIN
 
 readonly CLANG_BIN="$("$XCRUN_BIN" --sdk iphoneos --find clang)"
 readonly CLANGXX_BIN="$("$XCRUN_BIN" --sdk iphoneos --find clang++)"
 readonly AR_BIN="$("$XCRUN_BIN" --sdk iphoneos --find ar)"
 readonly NM_BIN="$("$XCRUN_BIN" --sdk iphoneos --find nm)"
+readonly NMEDIT_BIN="$("$XCRUN_BIN" --sdk iphoneos --find nmedit)"
 readonly RANLIB_BIN="$("$XCRUN_BIN" --sdk iphoneos --find ranlib)"
 readonly STRIP_BIN="$("$XCRUN_BIN" --sdk iphoneos --find strip)"
 readonly PLATFORM_BUILD_ROOT="$BUILD_ROOT/ios"
 readonly OUTPUT_ROOT="$PLUGINS_ROOT/iOS"
 readonly XCFRAMEWORK_STAGING="$PLATFORM_BUILD_ROOT/xcframework-staging"
+readonly XCODE_VERSION="$("$XCODEBUILD_BIN" -version | awk '/^Xcode / { print $2; exit }')"
+readonly XCODE_BUILD_VERSION="$("$XCODEBUILD_BIN" -version | awk '/^Build version / { print $3; exit }')"
+readonly IOS_SDK_VERSION="$("$XCRUN_BIN" --sdk iphoneos --show-sdk-version)"
+readonly CLANG_VERSION="$("$CLANG_BIN" --version | awk 'NR == 1 { print $4 }')"
+assert_exact_version Xcode "$XCODE_VERSION" 26.4
+assert_exact_version "Xcode build" "$XCODE_BUILD_VERSION" 17E192
+assert_exact_version "iOS SDK" "$IOS_SDK_VERSION" 26.4
+assert_exact_version "Apple clang" "$CLANG_VERSION" 21.0.0
 
 reset_build_directory "$PLATFORM_BUILD_ROOT"
 mkdir -p -- "$OUTPUT_ROOT" "$XCFRAMEWORK_STAGING"
@@ -79,6 +56,7 @@ build_variant() {
   local arch="$3"
   local cpu_family="$4"
   local minimum_flag="$5"
+  local minimum_version="$6"
   local variant_root="$PLATFORM_BUILD_ROOT/$variant"
   local prefix="$variant_root/prefix"
   local cross_file="$variant_root/cross.ini"
@@ -105,13 +83,13 @@ needs_exe_wrapper = true
 pkg_config_libdir = '$prefix/lib/pkgconfig'
 
 [built-in options]
-c_args = ['-arch', '$arch', '-isysroot', '$sdk_path', '$minimum_flag=$IOS_DEPLOYMENT_TARGET']
-cpp_args = ['-arch', '$arch', '-isysroot', '$sdk_path', '$minimum_flag=$IOS_DEPLOYMENT_TARGET']
-c_link_args = ['-arch', '$arch', '-isysroot', '$sdk_path', '$minimum_flag=$IOS_DEPLOYMENT_TARGET']
-cpp_link_args = ['-arch', '$arch', '-isysroot', '$sdk_path', '$minimum_flag=$IOS_DEPLOYMENT_TARGET']
+c_args = ['-arch', '$arch', '-isysroot', '$sdk_path', '$minimum_flag=$minimum_version']
+cpp_args = ['-arch', '$arch', '-isysroot', '$sdk_path', '$minimum_flag=$minimum_version']
+c_link_args = ['-arch', '$arch', '-isysroot', '$sdk_path', '$minimum_flag=$minimum_version']
+cpp_link_args = ['-arch', '$arch', '-isysroot', '$sdk_path', '$minimum_flag=$minimum_version']
 EOF
 
-  # The archive must remain readable by llvm-objcopy for private text-symbol isolation.
+  # The archive must remain ordinary Mach-O so Xcode nmedit can isolate private symbols.
   build_all_libraries "$variant_root" "$cross_file" static true false false
 }
 
@@ -119,28 +97,31 @@ create_aggregate_archive() {
   local variant="$1"
   local output="$2"
   local prefix="$PLATFORM_BUILD_ROOT/$variant/prefix"
-  local isolation_root="$PLATFORM_BUILD_ROOT/$variant/text-isolation"
-  local isolation_lib="$isolation_root/lib"
-  local dependency_symbols="$isolation_root/dependency-symbols.txt"
-  local symbol_map="$isolation_root/symbol-map.txt"
-  local expected_private_symbols="$isolation_root/expected-private-symbols.txt"
-  local aggregate_defined="$isolation_root/aggregate-defined.txt"
-  local aggregate_undefined="$isolation_root/aggregate-undefined.txt"
-  local unprefixed_definitions="$isolation_root/unprefixed-definitions.txt"
-  local unprefixed_references="$isolation_root/unprefixed-references.txt"
-  local missing_private_definitions="$isolation_root/missing-private-definitions.txt"
-  local unresolved_private_references="$isolation_root/unresolved-private-references.txt"
-  local freetype="$isolation_lib/libfreetype.a"
-  local harfbuzz="$isolation_lib/libharfbuzz.a"
-  local harfbuzz_subset="$isolation_lib/libharfbuzz-subset.a"
-  local sheenbidi="$isolation_lib/libSheenBidi.a"
-  local text_native="$isolation_lib/libbabycheese-lottie-text.a"
-  local thorvg="$isolation_lib/libthorvg-1.a"
+  local isolation_root="$PLATFORM_BUILD_ROOT/$variant/native-isolation"
+  local linked_object="$isolation_root/babycheese-lottie-native.o"
+  local allowed_symbols="$isolation_root/allowed-symbols.txt"
+  local defined_symbols="$isolation_root/defined-symbols.txt"
+  local private_symbols="$isolation_root/private-symbols.txt"
+  local exported_symbols="$isolation_root/exported-symbols.txt"
+  local expected_symbols="$isolation_root/expected-symbols.txt"
+  local sdk=""
+  local sdk_path=""
+  local platform=""
+  local minimum_version=""
+  local arch=""
+  local ld_bin=""
   local archive=""
-  local symbol=""
+  local thorvg="$prefix/lib/libthorvg-1.a"
+  local text_native="$prefix/lib/libbabycheese-lottie-text.a"
+  local libraries=(
+    "$prefix/lib/libharfbuzz-subset.a"
+    "$prefix/lib/libharfbuzz.a"
+    "$prefix/lib/libfreetype.a"
+    "$prefix/lib/libSheenBidi.a"
+  )
 
   rm -rf -- "$isolation_root"
-  mkdir -p -- "$isolation_lib"
+  mkdir -p -- "$isolation_root"
   for archive in \
     libfreetype.a \
     libharfbuzz.a \
@@ -149,79 +130,59 @@ create_aggregate_archive() {
     libbabycheese-lottie-text.a \
     libthorvg-1.a; do
     require_artifact "$prefix/lib/$archive"
-    cp -- "$prefix/lib/$archive" "$isolation_lib/$archive"
   done
 
-  for archive in "$freetype" "$harfbuzz" "$harfbuzz_subset" "$sheenbidi"; do
-    "$NM_BIN" -gjU "$archive" 2>/dev/null | awk '/^_/ { print }'
-  done | LC_ALL=C sort -u >"$dependency_symbols"
-  [[ -s "$dependency_symbols" ]] || die "iOS $variant text dependency symbol discovery produced an empty map"
-  awk '{ print $0 " _bc_lottie_text_private" $0 }' "$dependency_symbols" >"$symbol_map"
-  awk '{ print "_bc_lottie_text_private" $0 }' "$dependency_symbols" >"$expected_private_symbols"
+  case "$variant" in
+    device-arm64)
+      sdk=iphoneos
+      platform=ios
+      minimum_version="$IOS_DEPLOYMENT_TARGET"
+      arch=arm64
+      ;;
+    simulator-arm64)
+      sdk=iphonesimulator
+      platform=ios-simulator
+      minimum_version="$IOS_SIMULATOR_DEPLOYMENT_TARGET"
+      arch=arm64
+      ;;
+    simulator-x86_64)
+      sdk=iphonesimulator
+      platform=ios-simulator
+      minimum_version="$IOS_SIMULATOR_DEPLOYMENT_TARGET"
+      arch=x86_64
+      ;;
+    *)
+      die "Unknown iOS aggregate variant: $variant"
+      ;;
+  esac
+  sdk_path="$("$XCRUN_BIN" --sdk "$sdk" --show-sdk-path)"
+  ld_bin="$("$XCRUN_BIN" --sdk "$sdk" --find ld)"
 
-  # Unity's generated iOS player already contains its own FreeType and HarfBuzz. Rewrite every
-  # private text-dependency definition and reference in our aggregate constituents so the linker
-  # cannot combine opaque objects from Unity's versions with this package's pinned versions.
-  for archive in "$freetype" "$harfbuzz" "$harfbuzz_subset" "$sheenbidi" "$text_native" "$thorvg"; do
-    "$LLVM_OBJCOPY_BIN" --redefine-syms="$symbol_map" "$archive"
-    "$RANLIB_BIN" -D "$archive"
-  done
+  write_native_abi_symbols | sed 's/^/_/' | LC_ALL=C sort -u >"$allowed_symbols"
+  cp -- "$allowed_symbols" "$expected_symbols"
+  "$ld_bin" \
+    -r \
+    -arch "$arch" \
+    -syslibroot "$sdk_path" \
+    -platform_version "$platform" "$minimum_version" "$IOS_SDK_VERSION" \
+    -force_load "$thorvg" \
+    -force_load "$text_native" \
+    "${libraries[@]}" \
+    -o "$linked_object"
+  "$NM_BIN" -gjU "$linked_object" 2>/dev/null |
+    awk '/^_/ { print }' | LC_ALL=C sort -u >"$defined_symbols"
+  comm -23 "$defined_symbols" "$allowed_symbols" >"$private_symbols"
+  [[ -s "$private_symbols" ]] ||
+    die "iOS $variant aggregate did not contain private implementation symbols"
+  "$NMEDIT_BIN" -s "$allowed_symbols" "$linked_object"
 
   mkdir -p -- "$(dirname -- "$output")"
-  "$LIBTOOL_BIN" -static -D -o "$output" \
-    "$thorvg" "$text_native" "$harfbuzz_subset" "$harfbuzz" "$freetype" "$sheenbidi"
-
+  "$LIBTOOL_BIN" -static -D -o "$output" "$linked_object"
+  "$RANLIB_BIN" -D "$output"
   "$NM_BIN" -gjU "$output" 2>/dev/null |
-    awk '/^_/ { print }' | LC_ALL=C sort -u >"$aggregate_defined"
-  "$NM_BIN" -gju "$output" 2>/dev/null |
-    awk '/^_/ { print }' | LC_ALL=C sort -u >"$aggregate_undefined"
-  comm -12 "$dependency_symbols" "$aggregate_defined" >"$unprefixed_definitions"
-  comm -12 "$dependency_symbols" "$aggregate_undefined" >"$unprefixed_references"
-  comm -23 "$expected_private_symbols" "$aggregate_defined" >"$missing_private_definitions"
-  awk '/^_bc_lottie_text_private_/' "$aggregate_undefined" |
-    comm -23 - "$aggregate_defined" >"$unresolved_private_references"
-  [[ ! -s "$unprefixed_definitions" ]] ||
-    die "iOS $variant aggregate still defines unprefixed text dependency symbols"
-  [[ ! -s "$unprefixed_references" ]] ||
-    die "iOS $variant aggregate still references unprefixed text dependency symbols"
-  [[ ! -s "$missing_private_definitions" ]] ||
-    die "iOS $variant aggregate is missing isolated text dependency definitions"
-  [[ ! -s "$unresolved_private_references" ]] ||
-    die "iOS $variant aggregate has unresolved isolated text dependency references"
-
-  for symbol in \
-    tvg_engine_init \
-    tvg_engine_term \
-    tvg_swcanvas_create \
-    tvg_swcanvas_set_target \
-    tvg_canvas_add \
-    tvg_canvas_update \
-    tvg_canvas_draw \
-    tvg_canvas_sync \
-    tvg_canvas_destroy \
-    tvg_lottie_animation_new \
-    tvg_lottie_animation_gen_slot \
-    tvg_lottie_animation_apply_slot \
-    tvg_lottie_animation_del_slot \
-    tvg_animation_set_frame \
-    tvg_animation_get_picture \
-    tvg_animation_get_total_frame \
-    tvg_animation_get_duration \
-    tvg_animation_del \
-    tvg_picture_load_data \
-    tvg_picture_set_size \
-    bc_text_font_create \
-    bc_text_font_destroy \
-    bc_text_font_has_glyph \
-    bc_text_font_shape \
-    bc_text_font_get_outline \
-    bc_text_font_subset \
-    bc_text_bidi_runs \
-    bc_text_script_runs \
-    bc_text_bidi_mirrors; do
-    grep -Fxq "_$symbol" "$aggregate_defined" ||
-      die "iOS $variant aggregate is missing required export $symbol"
-  done
+    awk '/^_/ { print }' | LC_ALL=C sort -u >"$exported_symbols"
+  cmp "$expected_symbols" "$exported_symbols" ||
+    die "iOS $variant aggregate exports do not match the 34-entry package ABI"
 }
 
 create_xcframework() {
@@ -275,9 +236,9 @@ create_xcframework() {
   "$PLUTIL_BIN" -lint "$output/Info.plist" >/dev/null
 }
 
-build_variant device-arm64 iphoneos arm64 aarch64 -miphoneos-version-min
-build_variant simulator-arm64 iphonesimulator arm64 aarch64 -mios-simulator-version-min
-build_variant simulator-x86_64 iphonesimulator x86_64 x86_64 -mios-simulator-version-min
+build_variant device-arm64 iphoneos arm64 aarch64 -miphoneos-version-min "$IOS_DEPLOYMENT_TARGET"
+build_variant simulator-arm64 iphonesimulator arm64 aarch64 -mios-simulator-version-min "$IOS_SIMULATOR_DEPLOYMENT_TARGET"
+build_variant simulator-x86_64 iphonesimulator x86_64 x86_64 -mios-simulator-version-min "$IOS_SIMULATOR_DEPLOYMENT_TARGET"
 
 create_xcframework
 

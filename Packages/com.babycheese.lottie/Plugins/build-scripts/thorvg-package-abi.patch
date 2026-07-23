@@ -1,0 +1,53 @@
+diff --git a/src/bindings/capi/thorvg_capi.h b/src/bindings/capi/thorvg_capi.h
+index 939af97..677f939 100644
+--- a/src/bindings/capi/thorvg_capi.h
++++ b/src/bindings/capi/thorvg_capi.h
+@@ -29,7 +29,11 @@
+         #endif
+     #endif
+ #else
+-    #define TVG_API
++    #if (defined(__GNUC__) && __GNUC__ >= 4) || defined(__INTEL_COMPILER)
++        #define TVG_API __attribute__ ((visibility("default")))
++    #else
++        #define TVG_API
++    #endif
+ #endif
+ 
+ #ifdef TVG_DEPRECATED
+@@ -43,6 +43,35 @@
+ extern "C" {
+ #endif
+ 
++// Keep the Unity plugin ABI package-owned. All ThorVG implementation symbols
++// remain private to the final artifact; only these consumed C entry points are
++// renamed for managed P/Invoke.
++#define tvg_engine_init bc_lottie_tvg_engine_init
++#define tvg_engine_term bc_lottie_tvg_engine_term
++#define tvg_swcanvas_create bc_lottie_tvg_swcanvas_create
++#define tvg_swcanvas_set_target bc_lottie_tvg_swcanvas_set_target
++#define tvg_canvas_add bc_lottie_tvg_canvas_add
++#define tvg_canvas_update bc_lottie_tvg_canvas_update
++#define tvg_canvas_draw bc_lottie_tvg_canvas_draw
++#define tvg_canvas_sync bc_lottie_tvg_canvas_sync
++#define tvg_canvas_destroy bc_lottie_tvg_canvas_destroy
++#define tvg_lottie_animation_new bc_lottie_tvg_lottie_animation_new
++#define tvg_lottie_animation_gen_slot bc_lottie_tvg_lottie_animation_gen_slot
++#define tvg_lottie_animation_apply_slot bc_lottie_tvg_lottie_animation_apply_slot
++#define tvg_lottie_animation_del_slot bc_lottie_tvg_lottie_animation_del_slot
++#define tvg_animation_set_frame bc_lottie_tvg_animation_set_frame
++#define tvg_animation_get_picture bc_lottie_tvg_animation_get_picture
++#define tvg_animation_get_total_frame bc_lottie_tvg_animation_get_total_frame
++#define tvg_animation_get_duration bc_lottie_tvg_animation_get_duration
++#define tvg_animation_del bc_lottie_tvg_animation_del
++#define tvg_picture_load_data bc_lottie_tvg_picture_load_data
++#define tvg_picture_load_raw bc_lottie_tvg_picture_load_raw
++#define tvg_picture_set_asset_resolver bc_lottie_tvg_picture_set_asset_resolver
++#define tvg_picture_set_size bc_lottie_tvg_picture_set_size
++#define tvg_accessor_generate_id bc_lottie_tvg_accessor_generate_id
++#define tvg_picture_get_paint bc_lottie_tvg_picture_get_paint
++#define tvg_paint_get_obb bc_lottie_tvg_paint_get_obb
++
+ /**
+  * @defgroup ThorVG_CAPI ThorVG_CAPI
+  * @brief ThorVG C language binding APIs.

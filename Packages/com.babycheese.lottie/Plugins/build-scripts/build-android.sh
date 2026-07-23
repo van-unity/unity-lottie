@@ -11,12 +11,16 @@ resolve_build_tools
 
 PATCHELF_BIN="$(resolve_executable PATCHELF patchelf 'Install it with `brew install patchelf` or set PATCHELF.')"
 readonly PATCHELF_BIN
-log "patchelf: $PATCHELF_BIN ($("$PATCHELF_BIN" --version))"
+readonly PATCHELF_VERSION="$("$PATCHELF_BIN" --version | awk '{ print $2 }')"
+assert_exact_version patchelf "$PATCHELF_VERSION" 0.19.1
+log "patchelf: $PATCHELF_BIN ($PATCHELF_VERSION)"
 
 readonly UNITY_INSTALL_ROOT="$(resolve_unity_install_root)"
 readonly ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-$UNITY_INSTALL_ROOT/PlaybackEngines/AndroidPlayer/NDK}"
 readonly ANDROID_API="${ANDROID_API:-23}"
 [[ -f "$ANDROID_NDK_ROOT/source.properties" ]] || die "Unity Android NDK not found at $ANDROID_NDK_ROOT. Install Android Build Support or set ANDROID_NDK_ROOT."
+readonly ANDROID_NDK_VERSION="$(awk -F'= ' '/^Pkg.Revision/ { print $2; exit }' "$ANDROID_NDK_ROOT/source.properties")"
+assert_exact_version "Android NDK" "$ANDROID_NDK_VERSION" 27.2.12479018
 [[ "$ANDROID_API" =~ ^[0-9]+$ ]] || die "ANDROID_API must be an integer: $ANDROID_API"
 (( ANDROID_API >= 21 )) || die "ANDROID_API must be at least 21 for the required 64-bit ABIs"
 
@@ -43,33 +47,8 @@ readonly OUTPUT_ROOT="$PLUGINS_ROOT/Android"
 [[ -x "$LLVM_AR" && -x "$LLVM_STRIP" ]] || die "Unity NDK LLVM archive/strip tools are incomplete under $NDK_TOOLCHAIN"
 
 reset_build_directory "$PLATFORM_BUILD_ROOT"
-prepare_thorvg_source "$PLATFORM_BUILD_ROOT/thorvg-source"
+prepare_static_thorvg_source "$PLATFORM_BUILD_ROOT/thorvg-source"
 mkdir -p -- "$OUTPUT_ROOT"
-
-rewrite_needed_family() {
-  local library="$1"
-  local dependency_stem="$2"
-  local replacement="$3"
-  local needed=""
-
-  while IFS= read -r needed; do
-    case "$needed" in
-      "$dependency_stem".so|"$dependency_stem".so.*)
-        "$PATCHELF_BIN" --replace-needed "$needed" "$replacement" "$library"
-        ;;
-    esac
-  done < <("$PATCHELF_BIN" --print-needed "$library")
-}
-
-normalize_android_library() {
-  local library="$1"
-  local soname="$2"
-
-  "$PATCHELF_BIN" --set-soname "$soname" "$library"
-  if "$PATCHELF_BIN" --print-needed "$library" | grep -Eq '^lib(freetype|harfbuzz)(-subset)?[.]so[.]|^libSheenBidi[.]so($|[.])'; then
-    die "$library still references a versioned or non-packaged project library after ELF normalization"
-  fi
-}
 
 build_abi() {
   local abi="$1"
@@ -83,6 +62,7 @@ build_abi() {
   local cxx="$NDK_TOOLCHAIN/bin/${clang_triple}${ANDROID_API}-clang++"
   local output_directory="$OUTPUT_ROOT/$abi"
   local simd_support=false
+  local clang_version=""
 
   if [[ "$abi" == arm64-v8a ]]; then
     simd_support=true
@@ -115,7 +95,9 @@ c_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384']
 cpp_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384']
 EOF
 
-  build_all_libraries "$variant_root" "$cross_file" shared true "$simd_support" true
+  clang_version="$("$cc" --version | sed -n '1s/.*clang version \([0-9][^ ]*\).*/\1/p')"
+  assert_exact_version "Android clang" "$clang_version" 18.0.3
+  build_all_libraries "$variant_root" "$cross_file" static true "$simd_support" true
 
   if [[ "$simd_support" == true ]]; then
     grep -qF '#define THORVG_NEON_VECTOR_SUPPORT 1' "$variant_root/thorvg/config.h" ||
@@ -124,36 +106,71 @@ EOF
     die "Android $abi unexpectedly enabled ThorVG NEON SIMD"
   fi
 
-  find "$output_directory" -maxdepth 1 -type f \
-    \( -name 'libfreetype.so.*' -o -name 'libharfbuzz.so.*' -o -name 'libharfbuzz-subset.so.*' -o -name 'libSheenBidi.so.*' -o -name 'libbabycheese-lottie-text.so.*' -o -name 'libthorvg-1.so.*' \) \
-    ! -name '*.meta' \
-    -delete
-  copy_artifact "$prefix/lib/libfreetype.so" "$output_directory/libfreetype.so" 755
-  copy_artifact "$prefix/lib/libharfbuzz.so" "$output_directory/libharfbuzz.so" 755
-  copy_artifact "$prefix/lib/libharfbuzz-subset.so" "$output_directory/libharfbuzz-subset.so" 755
-  copy_artifact "$prefix/lib/libSheenBidi.so" "$output_directory/libsheenbidi.so" 755
-  copy_artifact "$prefix/lib/libbabycheese-lottie-text.so" "$output_directory/libbabycheese-lottie-text.so" 755
-  copy_artifact "$prefix/lib/libthorvg-1.so" "$output_directory/libthorvg.so" 755
+  find "$output_directory" -maxdepth 1 -type f -name '*.so' ! -name '*.meta' -delete
+  rm -f -- "$output_directory/thorvg.exports" "$output_directory/text.exports"
+  link_package_library "$cxx" "$prefix" "$output_directory" thorvg
+  link_package_library "$cxx" "$prefix" "$output_directory" text
+}
 
-  rewrite_needed_family "$output_directory/libharfbuzz.so" libfreetype libfreetype.so
-  rewrite_needed_family "$output_directory/libharfbuzz-subset.so" libfreetype libfreetype.so
-  rewrite_needed_family "$output_directory/libharfbuzz-subset.so" libharfbuzz libharfbuzz.so
-  rewrite_needed_family "$output_directory/libbabycheese-lottie-text.so" libfreetype libfreetype.so
-  rewrite_needed_family "$output_directory/libbabycheese-lottie-text.so" libharfbuzz libharfbuzz.so
-  rewrite_needed_family "$output_directory/libbabycheese-lottie-text.so" libharfbuzz-subset libharfbuzz-subset.so
-  rewrite_needed_family "$output_directory/libbabycheese-lottie-text.so" libSheenBidi libsheenbidi.so
-  normalize_android_library "$output_directory/libfreetype.so" libfreetype.so
-  normalize_android_library "$output_directory/libharfbuzz.so" libharfbuzz.so
-  normalize_android_library "$output_directory/libharfbuzz-subset.so" libharfbuzz-subset.so
-  normalize_android_library "$output_directory/libsheenbidi.so" libsheenbidi.so
-  normalize_android_library "$output_directory/libbabycheese-lottie-text.so" libbabycheese-lottie-text.so
-  normalize_android_library "$output_directory/libthorvg.so" libthorvg.so
-  "$LLVM_STRIP" --strip-unneeded "$output_directory/libfreetype.so"
-  "$LLVM_STRIP" --strip-unneeded "$output_directory/libharfbuzz.so"
-  "$LLVM_STRIP" --strip-unneeded "$output_directory/libharfbuzz-subset.so"
-  "$LLVM_STRIP" --strip-unneeded "$output_directory/libsheenbidi.so"
-  "$LLVM_STRIP" --strip-unneeded "$output_directory/libbabycheese-lottie-text.so"
-  "$LLVM_STRIP" --strip-unneeded "$output_directory/libthorvg.so"
+link_package_library() {
+  local cxx="$1"
+  local prefix="$2"
+  local output_directory="$3"
+  local component="$4"
+  local output_name="libbabycheese-lottie-$component.so"
+  local output="$output_directory/$output_name"
+  local version_script="$prefix/$component.exports"
+  local archive=""
+  local archives=(-lm -ldl)
+  local force_archives=()
+
+  if [[ "$component" == thorvg ]]; then
+    force_archives+=("$prefix/lib/libthorvg-1.a")
+  else
+    force_archives+=("$prefix/lib/libbabycheese-lottie-text.a")
+    for archive in \
+      libharfbuzz-subset.a \
+      libharfbuzz.a \
+      libfreetype.a \
+      libSheenBidi.a; do
+      archives+=("$prefix/lib/$archive")
+    done
+  fi
+
+  {
+    printf '{ global:\n'
+    if [[ "$component" == thorvg ]]; then
+      write_thorvg_abi_symbols
+    else
+      write_text_abi_symbols
+    fi
+    printf 'local: *; };\n'
+  } | sed '/^bc_/s/$/;/' >"$version_script"
+
+  for archive in "${force_archives[@]}"; do
+    require_artifact "$archive"
+  done
+  for archive in "${archives[@]}"; do
+    [[ "$archive" == -* ]] || require_artifact "$archive"
+  done
+  "$cxx" \
+    -shared \
+    -static-libstdc++ \
+    -Wl,--build-id=none \
+    "-Wl,-soname,$output_name" \
+    "-Wl,--version-script=$version_script" \
+    -Wl,-z,max-page-size=16384 \
+    -Wl,-z,common-page-size=16384 \
+    -Wl,--whole-archive \
+    "${force_archives[@]}" \
+    -Wl,--no-whole-archive \
+    -Wl,--start-group \
+    "${archives[@]}" \
+    -Wl,--end-group \
+    -o "$output"
+  "$LLVM_STRIP" --strip-unneeded "$output"
+  [[ "$("$PATCHELF_BIN" --print-soname "$output")" == "$output_name" ]] ||
+    die "$output does not have the expected Android SONAME"
 }
 
 build_abi arm64-v8a aarch64-linux-android aarch64 aarch64

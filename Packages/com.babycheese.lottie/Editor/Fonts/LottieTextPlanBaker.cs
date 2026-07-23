@@ -34,6 +34,13 @@ namespace BabyCheese.Lottie.Editor
     internal static class LottieTextPlanBaker
     {
         private const int DefaultPixelSize = 100;
+        // Current fixtures have only a handful of documents and short strings. These ceilings
+        // leave generous import headroom while bounding every managed text-derived allocation.
+        internal const int MaximumTextDocumentKeyframes = 4096;
+        internal const int MaximumDocumentUtf16Length = 65536;
+        internal const int MaximumAggregateTextUtf16Length = 262144;
+        internal const int MaximumAggregateShapedRuns = 65536;
+        internal const int MaximumAggregateShapedGlyphs = 262144;
 
         internal static LottieTextBakeResult Bake(
             string animationId,
@@ -49,6 +56,8 @@ namespace BabyCheese.Lottie.Editor
             embeddedFonts ??= Array.Empty<LottieContainerResource>();
             runtimeBindings ??= Array.Empty<LottieBinding>();
             string resolvedAnimationId = animationId ?? string.Empty;
+            var textDocumentCount = 0;
+            var aggregateTextUtf16Length = 0;
             ThrowIfCancelled(cancellation, 0f, "Cloning imported text data");
             var renderRoot = (JObject)sourceRoot.DeepClone();
             ThrowIfCancelled(cancellation, 0.03f, "Scanning imported text layers");
@@ -104,7 +113,12 @@ namespace BabyCheese.Lottie.Editor
                         fallbackDiagnostics,
                         ref structurallyComplete,
                         ref dynamicKey);
-                    ParseDocuments(layer, fallbackDiagnostics, ref structurallyComplete);
+                    ParseDocuments(
+                        layer,
+                        ref textDocumentCount,
+                        ref aggregateTextUtf16Length,
+                        fallbackDiagnostics,
+                        ref structurallyComplete);
                     ParseAnimators(layer.Json["t"]?["a"], fallbackDiagnostics, layerName);
                 }
                 ValidateRuntimeTextBindings(
@@ -267,6 +281,8 @@ namespace BabyCheese.Lottie.Editor
 
                 var usage = new Dictionary<ResolvedFont, FontUsage>();
                 var layerPlans = new List<LottieTextLayerPlan>();
+                var shapedRunCount = 0;
+                var shapedGlyphCount = 0;
                 var mappedRuntimeTextBindings = new HashSet<string>(StringComparer.Ordinal);
                 var syntheticCharacters = renderRoot["chars"] as JArray ?? new JArray();
                 if (renderRoot["chars"] == null)
@@ -321,6 +337,8 @@ namespace BabyCheese.Lottie.Editor
 
                     List<DocumentSource> documents = ParseDocuments(
                         layer,
+                        ref textDocumentCount,
+                        ref aggregateTextUtf16Length,
                         diagnostics,
                         ref complete);
                     LottieTextAnimatorPlan[] animators = ParseAnimators(
@@ -399,6 +417,26 @@ namespace BabyCheese.Lottie.Editor
                             cancellation,
                             documentProgress,
                             $"Shaped text document {documentIndex + 1} of {documents.Count}");
+
+                        if (!TryReserveShapedText(
+                                runs,
+                                ref shapedRunCount,
+                                ref shapedGlyphCount,
+                                out string boundsDiagnostic))
+                        {
+                            diagnostics.Add(
+                                $"Text layer '{layerName}' frame {document.Frame.ToString(CultureInfo.InvariantCulture)} " +
+                                $"could not be shaped: {boundsDiagnostic}");
+                            complete = false;
+                            bakedDocuments.Add(new BakedDocument(
+                                document,
+                                document.ToPlan(
+                                    Array.Empty<LottieTextBakedRun>(),
+                                    primary.Id,
+                                    runtimeTextMarker),
+                                Array.Empty<ShapedRun>()));
+                            continue;
+                        }
 
                         var shaped = new ShapedRun[runs.Length];
                         var planRuns = new LottieTextBakedRun[runs.Length];
@@ -884,6 +922,8 @@ namespace BabyCheese.Lottie.Editor
 
         private static List<DocumentSource> ParseDocuments(
             LayerSource layer,
+            ref int textDocumentCount,
+            ref int aggregateTextUtf16Length,
             List<string> diagnostics,
             ref bool complete)
         {
@@ -891,6 +931,16 @@ namespace BabyCheese.Lottie.Editor
             JToken keys = layer.Json["t"]?["d"]?["k"];
             if (keys is JArray keyframes)
             {
+                if (keyframes.Count > MaximumTextDocumentKeyframes ||
+                    textDocumentCount > MaximumTextDocumentKeyframes - keyframes.Count)
+                {
+                    diagnostics.Add(
+                        $"Text layer '{ReadString(layer.Json["nm"])}' exceeds the supported " +
+                        "text document keyframe limit.");
+                    complete = false;
+                    return result;
+                }
+                textDocumentCount += keyframes.Count;
                 for (var index = 0; index < keyframes.Count; index++)
                 {
                     if (keyframes[index] is not JObject keyframe)
@@ -912,15 +962,40 @@ namespace BabyCheese.Lottie.Editor
                         complete = false;
                         continue;
                     }
-                    result.Add(ParseDocument(
-                        ReadFloat(keyframe["t"], 0f),
-                        document));
+                    if (!TryParseBoundedDocument(
+                            layer,
+                            ReadFloat(keyframe["t"], 0f),
+                            document,
+                            ref aggregateTextUtf16Length,
+                            diagnostics,
+                            ref complete,
+                            out DocumentSource parsed))
+                    {
+                        continue;
+                    }
+                    result.Add(parsed);
                 }
             }
             else if (keys is JObject staticKey)
             {
                 JObject document = staticKey["s"] as JObject ?? staticKey;
-                result.Add(ParseDocument(0f, document));
+                if (textDocumentCount >= MaximumTextDocumentKeyframes)
+                {
+                    diagnostics.Add("The imported animation exceeds the supported text document keyframe limit.");
+                    complete = false;
+                }
+                else if (TryParseBoundedDocument(
+                             layer,
+                             0f,
+                             document,
+                             ref aggregateTextUtf16Length,
+                             diagnostics,
+                             ref complete,
+                             out DocumentSource parsed))
+                {
+                    result.Add(parsed);
+                }
+                textDocumentCount++;
             }
             else
             {
@@ -930,6 +1005,68 @@ namespace BabyCheese.Lottie.Editor
             }
             result.Sort((left, right) => left.Frame.CompareTo(right.Frame));
             return result;
+        }
+
+        private static bool TryParseBoundedDocument(
+            LayerSource layer,
+            float frame,
+            JObject document,
+            ref int aggregateTextUtf16Length,
+            List<string> diagnostics,
+            ref bool complete,
+            out DocumentSource parsed)
+        {
+            string text = ReadString(document["t"]);
+            parsed = default;
+            if (text.Length > MaximumDocumentUtf16Length)
+            {
+                diagnostics.Add(
+                    $"Text layer '{ReadString(layer.Json["nm"])}' frame " +
+                    $"{frame.ToString(CultureInfo.InvariantCulture)} exceeds the per-document UTF-16 limit.");
+                complete = false;
+                return false;
+            }
+            if (aggregateTextUtf16Length > MaximumAggregateTextUtf16Length - text.Length)
+            {
+                diagnostics.Add("The imported animation exceeds the aggregate text UTF-16 limit.");
+                complete = false;
+                return false;
+            }
+
+            aggregateTextUtf16Length += text.Length;
+            parsed = ParseDocument(frame, document);
+            return true;
+        }
+
+        private static bool TryReserveShapedText(
+            LottieShapedRun[] runs,
+            ref int shapedRunCount,
+            ref int shapedGlyphCount,
+            out string diagnostic)
+        {
+            diagnostic = string.Empty;
+            if (runs.Length > MaximumAggregateShapedRuns - shapedRunCount)
+            {
+                diagnostic = "The aggregate shaped-run limit was exceeded.";
+                return false;
+            }
+
+            var glyphs = 0;
+            for (var index = 0; index < runs.Length; index++)
+            {
+                int count = runs[index].Glyphs.Length;
+                if (count > MaximumAggregateShapedGlyphs - glyphs ||
+                    glyphs > MaximumAggregateShapedGlyphs - shapedGlyphCount - count)
+                {
+                    diagnostic = "The aggregate shaped-glyph limit was exceeded.";
+                    return false;
+                }
+                glyphs += count;
+            }
+
+            shapedRunCount += runs.Length;
+            shapedGlyphCount += glyphs;
+            return true;
         }
 
         private static DocumentSource ParseDocument(float frame, JObject document)
