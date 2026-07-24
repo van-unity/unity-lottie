@@ -107,9 +107,19 @@ namespace BabyCheese.Lottie
             int previousFrame = slotFrameIndices[slot];
             if (previousFrame >= 0)
                 frameSlots.Remove(previousFrame);
+            // The slot owns no frame while rebuilding: a BuildFrame throw must
+            // not leave a stale index that could later unmap a live frame, and
+            // meshes created before the throw must stay owned for Dispose.
+            slotFrameIndices[slot] = -1;
             Mesh[] meshes = slotMeshes[slot];
-            meshCount = BuildFrame(frameIndex, name, ref meshes);
-            slotMeshes[slot] = meshes;
+            try
+            {
+                meshCount = BuildFrame(frameIndex, name, ref meshes);
+            }
+            finally
+            {
+                slotMeshes[slot] = meshes;
+            }
             slotMeshCounts[slot] = meshCount;
             slotFrameIndices[slot] = frameIndex;
             slotReferenceCounts[slot] = 1;

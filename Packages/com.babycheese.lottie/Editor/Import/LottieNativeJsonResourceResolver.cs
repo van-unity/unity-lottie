@@ -50,7 +50,7 @@ namespace BabyCheese.Lottie.Editor
             JObject root = ParseAnimation(animationId, animationJsonUtf8);
             ThrowIfCancelled(cancellation, 0.2f, "Resolving archive image resources");
             var referencedPaths = new HashSet<string>(StringComparer.Ordinal);
-            var resolvedResourcePaths = new HashSet<string>(StringComparer.Ordinal);
+            var resolvedResources = new Dictionary<string, string>(StringComparer.Ordinal);
             var visitedTokens = 0;
             long resolvedResourceBytes = 0L;
             NormalizeAssetArrays(
@@ -61,7 +61,7 @@ namespace BabyCheese.Lottie.Editor
                 cancellation,
                 ref visitedTokens,
                 0.2f,
-                resolvedResourcePaths,
+                resolvedResources,
                 ref resolvedResourceBytes);
 
             referencedImagePaths = new string[referencedPaths.Count];
@@ -105,7 +105,7 @@ namespace BabyCheese.Lottie.Editor
             var referencedPaths = new HashSet<string>(StringComparer.Ordinal);
             var retainedImages = new Dictionary<string, LottieContainerResource>(
                 StringComparer.Ordinal);
-            var resolvedResourcePaths = new HashSet<string>(StringComparer.Ordinal);
+            var resolvedResources = new Dictionary<string, string>(StringComparer.Ordinal);
             var visitedTokens = 0;
             long projectResourceBytes = 0L;
             long resolvedResourceBytes = 0L;
@@ -138,7 +138,7 @@ namespace BabyCheese.Lottie.Editor
                 cancellation,
                 ref visitedTokens,
                 0.6f,
-                resolvedResourcePaths,
+                resolvedResources,
                 ref resolvedResourceBytes);
 
             referencedAssetPaths = new string[referencedPaths.Count];
@@ -551,7 +551,7 @@ namespace BabyCheese.Lottie.Editor
             Func<float, string, bool> cancellation,
             ref int visitedTokens,
             float progress,
-            HashSet<string> resolvedResourcePaths,
+            Dictionary<string, string> resolvedResources,
             ref long resolvedResourceBytes)
         {
             visitedTokens++;
@@ -577,7 +577,7 @@ namespace BabyCheese.Lottie.Editor
                             referencedPaths,
                             cancellation,
                             progress,
-                            resolvedResourcePaths,
+                            resolvedResources,
                             ref resolvedResourceBytes);
                     }
 
@@ -589,7 +589,7 @@ namespace BabyCheese.Lottie.Editor
                         cancellation,
                         ref visitedTokens,
                         progress,
-                        resolvedResourcePaths,
+                        resolvedResources,
                         ref resolvedResourceBytes);
                 }
                 return;
@@ -607,7 +607,7 @@ namespace BabyCheese.Lottie.Editor
                         cancellation,
                         ref visitedTokens,
                         progress,
-                        resolvedResourcePaths,
+                        resolvedResources,
                         ref resolvedResourceBytes);
                 }
             }
@@ -620,7 +620,7 @@ namespace BabyCheese.Lottie.Editor
             HashSet<string> referencedPaths,
             Func<float, string, bool> cancellation,
             float progress,
-            HashSet<string> resolvedResourcePaths,
+            Dictionary<string, string> resolvedResources,
             ref long resolvedResourceBytes)
         {
             for (var index = 0; index < assets.Count; index++)
@@ -676,16 +676,24 @@ namespace BabyCheese.Lottie.Editor
                     location,
                     file,
                     images);
-                string mimeType = InferMimeType(animationId, jsonPath, image);
-                ConsumeResolvedResourceBudget(
-                    animationId,
-                    jsonPath,
-                    image.Path,
-                    image.Bytes.LongLength,
-                    resolvedResourcePaths,
-                    ref resolvedResourceBytes);
-                string dataUri = "data:" + mimeType + ";base64," +
-                                 Convert.ToBase64String(image.Bytes);
+                // Duplicate references share one encoded payload so reference
+                // count cannot multiply live memory past the aggregate budget.
+                if (!resolvedResources.TryGetValue(image.Path, out string dataUri))
+                {
+                    string mimeType = InferMimeType(animationId, jsonPath, image);
+                    ConsumeResolvedResourceBudget(
+                        animationId,
+                        jsonPath,
+                        image.Bytes.LongLength,
+                        ref resolvedResourceBytes);
+                    ThrowIfCancelled(
+                        cancellation,
+                        progress,
+                        $"Encoding image resource '{image.Path}'");
+                    dataUri = "data:" + mimeType + ";base64," +
+                              Convert.ToBase64String(image.Bytes);
+                    resolvedResources.Add(image.Path, dataUri);
+                }
                 ThrowIfCancelled(
                     cancellation,
                     progress,
@@ -1141,13 +1149,9 @@ namespace BabyCheese.Lottie.Editor
         private static void ConsumeResolvedResourceBudget(
             string animationId,
             string jsonPath,
-            string resourcePath,
             long resourceBytes,
-            HashSet<string> consumedPaths,
             ref long consumedBytes)
         {
-            if (!consumedPaths.Add(resourcePath))
-                return;
             if (resourceBytes > MaximumProjectResourceAggregateBytes - consumedBytes)
             {
                 throw At(

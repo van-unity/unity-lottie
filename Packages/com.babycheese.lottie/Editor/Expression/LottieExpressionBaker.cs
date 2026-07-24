@@ -177,7 +177,8 @@ namespace BabyCheese.Lottie.Editor
         DependencyCycle,
         EvaluationFailure,
         OutputTypeMismatch,
-        MissingFallback
+        MissingFallback,
+        SampleBudgetExhausted
     }
 
     internal readonly struct LottieExpressionBinding
@@ -418,6 +419,8 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
         private int currentEvaluationIndex;
         private int totalExpressionCharacters;
         private int totalExpressionNodes;
+        private int remainingBakeSamples = MaximumTotalSamples;
+        private int remainingImporterSamples;
 
         private LottieExpressionBaker(
             JObject composition,
@@ -464,20 +467,7 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
         private LottieExpressionBakeResult BakeExpressions(ref int remainingSampleWork)
         {
             Discover(composition, "$");
-            long totalSamples = (long)frameCount * expressions.Count;
-            if (totalSamples > MaximumTotalSamples)
-            {
-                throw new FormatException(
-                    $"Expression baking requires {totalSamples} frame samples, exceeding the " +
-                    $"{MaximumTotalSamples} aggregate sample limit.");
-            }
-            if (totalSamples > remainingSampleWork)
-            {
-                throw new FormatException(
-                    $"Expression baking requires {totalSamples} frame samples, exceeding the " +
-                    "remaining importer expression-work limit.");
-            }
-            remainingSampleWork -= (int)totalSamples;
+            remainingImporterSamples = remainingSampleWork;
             ReportCancellation(0.1f, "Discovered imported expressions");
             for (var i = 0; i < expressions.Count; i++)
             {
@@ -494,6 +484,7 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
                     "Sampling imported expressions");
                 Evaluate(expressions[i], 0);
             }
+            remainingSampleWork = remainingImporterSamples;
 
             var bindings = new List<LottieExpressionBinding>();
             var diagnostics = new List<LottieExpressionDiagnostic>();
@@ -747,6 +738,21 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
             }
             if (record.State != ExpressionState.Pending)
                 return;
+
+            for (var statementIndex = 0; statementIndex < script.Body.Count; statementIndex++)
+            {
+                Statement statement = script.Body[statementIndex];
+                // Top-level lexical bindings persist on a reused engine and throw
+                // "already declared" on the second sample, so these records sample
+                // on a fresh engine per frame.
+                if (statement is ClassDeclaration ||
+                    (statement is VariableDeclaration lexical &&
+                     lexical.Kind != VariableDeclarationKind.Var))
+                {
+                    record.RequiresIsolatedEngine = true;
+                    break;
+                }
+            }
 
             try
             {
@@ -1456,8 +1462,20 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
             ReportCancellation(
                 Progress(0.3f, 0.85f, currentEvaluationIndex, Math.Max(1, expressions.Count)),
                 "Starting expression sampling");
+            if (frameCount > remainingBakeSamples || frameCount > remainingImporterSamples)
+            {
+                Bind(
+                    record,
+                    LottieExpressionDiagnosticCode.SampleBudgetExhausted,
+                    $"Sampling this expression requires {frameCount} frame samples, exceeding the " +
+                    "remaining import sampling budget; the expression was emitted as a runtime binding.",
+                    null);
+                return;
+            }
+            remainingBakeSamples -= frameCount;
+            remainingImporterSamples -= frameCount;
             var samples = new JToken[frameCount];
-            using var engine = CreateEngine();
+            using var sharedEngine = record.RequiresIsolatedEngine ? null : CreateEngine();
             for (var sampleIndex = 0; sampleIndex < frameCount; sampleIndex++)
             {
                 if ((sampleIndex & 7) == 0 || sampleIndex == frameCount - 1)
@@ -1534,6 +1552,8 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
                 JsValue evaluated;
                 try
                 {
+                    using var isolatedEngine = record.RequiresIsolatedEngine ? CreateEngine() : null;
+                    Engine engine = isolatedEngine ?? sharedEngine;
                     engine.SetValue("time", sourceFrame / metadata.FrameRate);
                     engine.SetValue("frame", sourceFrame);
                     engine.SetValue("__noiseBase", unchecked((int)StableHash(metadata.AnimationId + ":" + record.Path)));
@@ -2349,6 +2369,7 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
             internal string FailureMessage { get; set; }
             internal double? FailureFrame { get; set; }
             internal Prepared<Script> PreparedExpression { get; set; }
+            internal bool RequiresIsolatedEngine { get; set; }
 
             internal ExpressionRecord(PropertyNode propertyNode, string expression)
             {

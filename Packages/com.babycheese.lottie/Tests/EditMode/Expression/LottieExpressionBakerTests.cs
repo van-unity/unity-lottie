@@ -43,6 +43,27 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void Bake_TopLevelLexicalDeclarations_BakeAcrossMultipleSamples()
+        {
+            var source = JObject.Parse(
+                @"{""p"":{""a"":0,""k"":0,""x"":""const scaled = frame * 2; let offset = 1; scaled + offset""}}");
+
+            var result = LottieExpressionBaker.Bake(
+                source,
+                Metadata("lexical", 30d, 0d, 3d));
+
+            Assert.That(result.BakedCount, Is.EqualTo(1));
+            Assert.That(result.BindingCount, Is.Zero);
+            Assert.That(result.Diagnostics[0].Code, Is.EqualTo(LottieExpressionDiagnosticCode.Baked));
+
+            var keyframes = (JArray)result.Composition["p"]["k"];
+            Assert.That(keyframes.Count, Is.EqualTo(3));
+            Assert.That(keyframes[0]["s"][0].Value<double>(), Is.EqualTo(1d));
+            Assert.That(keyframes[1]["s"][0].Value<double>(), Is.EqualTo(3d));
+            Assert.That(keyframes[2]["s"][0].Value<double>(), Is.EqualTo(5d));
+        }
+
+        [Test]
         public void Bake_CancellationInterruptsSourceFrameSamplingWithoutMutatingInput()
         {
             var source = JObject.Parse(
@@ -72,21 +93,30 @@ namespace BabyCheese.Lottie.Tests
                 "{\"p\":{\"a\":0,\"k\":0,\"x\":\"frame\"}}");
             var remainingWork = 8192;
 
-            LottieExpressionBaker.Bake(
+            LottieExpressionBakeResult first = LottieExpressionBaker.Bake(
                 source,
                 Metadata("first", 30d, 0d, 4096d),
                 ref remainingWork);
-            LottieExpressionBaker.Bake(
+            LottieExpressionBakeResult second = LottieExpressionBaker.Bake(
                 source,
                 Metadata("second", 30d, 0d, 4096d),
                 ref remainingWork);
 
-            FormatException error = Assert.Throws<FormatException>(() =>
-                LottieExpressionBaker.Bake(
-                    source,
-                    Metadata("third", 30d, 0d, 1d),
-                    ref remainingWork));
-            StringAssert.Contains("remaining importer expression-work limit", error.Message);
+            Assert.That(first.BakedCount, Is.EqualTo(1));
+            Assert.That(second.BakedCount, Is.EqualTo(1));
+            Assert.That(remainingWork, Is.Zero);
+
+            LottieExpressionBakeResult exhausted = LottieExpressionBaker.Bake(
+                source,
+                Metadata("third", 30d, 0d, 1d),
+                ref remainingWork);
+
+            Assert.That(exhausted.BakedCount, Is.Zero);
+            Assert.That(exhausted.BindingCount, Is.EqualTo(1));
+            Assert.That(
+                exhausted.Diagnostics[0].Code,
+                Is.EqualTo(LottieExpressionDiagnosticCode.SampleBudgetExhausted));
+            Assert.That(remainingWork, Is.Zero);
         }
 
         [Test]
@@ -598,16 +628,64 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
-        public void Bake_AggregateSampleAndDependencyBudgetsFailBeforeEvaluation()
+        public void Bake_OverBudgetSamplingDegradesToRuntimeBindingInsteadOfFailing()
         {
             var sampled = JObject.Parse(
                 @"{""p"":{""a"":0,""k"":0,""x"":""frame""}}");
-            FormatException sampleError = Assert.Throws<FormatException>(() =>
-                LottieExpressionBaker.Bake(
-                    sampled,
-                    Metadata("sample-budget", 30d, 0d, 4097d)));
-            StringAssert.Contains("4096 aggregate sample limit", sampleError.Message);
+            LottieExpressionBakeResult result = LottieExpressionBaker.Bake(
+                sampled,
+                Metadata("sample-budget", 30d, 0d, 4097d));
 
+            Assert.That(result.BakedCount, Is.Zero);
+            Assert.That(result.BindingCount, Is.EqualTo(1));
+            Assert.That(
+                result.Diagnostics[0].Code,
+                Is.EqualTo(LottieExpressionDiagnosticCode.SampleBudgetExhausted));
+            StringAssert.Contains(
+                "remaining import sampling budget",
+                result.Diagnostics[0].Message);
+        }
+
+        [Test]
+        public void Bake_ChargesSamplingBudgetOnlyForExpressionsThatActuallySample()
+        {
+            // Ten demoted expressions would have charged 10x4096 samples up front;
+            // only the one legitimate expression may consume the budget.
+            var source = new JObject();
+            for (var index = 0; index < 10; index++)
+            {
+                source["u" + index.ToString(CultureInfo.InvariantCulture)] = new JObject
+                {
+                    ["a"] = 0,
+                    ["k"] = 0,
+                    ["x"] = "this is not an expression"
+                };
+            }
+            source["legit"] = new JObject
+            {
+                ["a"] = 0,
+                ["k"] = 0,
+                ["x"] = "frame"
+            };
+
+            LottieExpressionBakeResult result = LottieExpressionBaker.Bake(
+                source,
+                Metadata("charged-work", 30d, 0d, 4096d));
+
+            Assert.That(result.BakedCount, Is.EqualTo(1));
+            Assert.That(result.BindingCount, Is.EqualTo(10));
+            foreach (LottieExpressionDiagnostic diagnostic in result.Diagnostics)
+            {
+                Assert.That(
+                    diagnostic.Code,
+                    Is.Not.EqualTo(LottieExpressionDiagnosticCode.SampleBudgetExhausted),
+                    diagnostic.Message);
+            }
+        }
+
+        [Test]
+        public void Bake_DependencyDepthBudgetFailsBeforeEvaluation()
+        {
             var dependencies = new JObject();
             for (var index = 0; index < 65; index++)
             {

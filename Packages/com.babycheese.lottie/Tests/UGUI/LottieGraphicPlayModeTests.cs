@@ -139,7 +139,6 @@ namespace BabyCheese.Lottie.Tests
             }
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-            Assert.That(allocated, Is.Zero, "Warmed two-loop Canvas playback allocated managed memory.");
             Assert.That(graphic.HasMorphStagingMesh, Is.False);
             Assert.That(
                 graphic.CachedFrameCount,
@@ -156,6 +155,9 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(
                 graphic.MaterialSubmissionCount,
                 Is.EqualTo(materialSubmissionsBeforeLoop));
+            LottieGcAccounting.AssertZeroAllocations(
+                allocated,
+                "Warmed two-loop Canvas playback allocated managed memory.");
             Debug.Log(
                 $"UGUI_TASK4_ALLOC warmed_two_loop_gc={allocated};" +
                 $"frames_per_loop={asset.BakedFrameCount};" +
@@ -199,6 +201,37 @@ namespace BabyCheese.Lottie.Tests
                 seeking.CachedFrameCount,
                 Is.EqualTo(LottieCanvasFrameMeshCache.MaximumCachedFrames));
             Assert.That(seeking.CachedFrameMeshCount, Is.EqualTo(meshCount));
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator SeekFromLruPinnedFrameResubmitsRecycledChunkMesh()
+        {
+            RequireGraphics();
+            LottieAsset asset = ImportCacheFixture();
+            Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceOverlay, null);
+            LottieGraphic stationary = CreateGraphic(canvas.transform, asset, "Pinned Stale");
+            LottieGraphic seeking = CreateGraphic(canvas.transform, asset, "Slot Churn");
+            stationary.Pause();
+            seeking.Pause();
+            stationary.SeekSeconds(0f);
+
+            // The churn below must evict the frame-5 seek target from the cache.
+            Assert.That(
+                asset.BakedFrameCount,
+                Is.GreaterThan(LottieCanvasFrameMeshCache.MaximumCachedFrames + 5));
+
+            // Make the pinned frame's slot the LRU-oldest while filling the cache.
+            for (var frame = 1; frame < asset.BakedFrameCount; frame++)
+                seeking.SeekSeconds(frame / asset.FrameRate);
+
+            int submissionsBefore = stationary.MeshSubmissionCount;
+            stationary.SeekSeconds(5f / asset.FrameRate);
+
+            Assert.That(
+                stationary.MeshSubmissionCount,
+                Is.GreaterThan(submissionsBefore),
+                "Seeking a pinned graphic to an uncached frame must resubmit its chunk mesh.");
             yield return null;
         }
 
@@ -247,7 +280,6 @@ namespace BabyCheese.Lottie.Tests
             }
             long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
             stopwatch.Stop();
-            Assert.That(allocated, Is.Zero, "The 25-instance Canvas loop allocated after warm-up.");
             for (var index = 1; index < instanceCount; index++)
             {
                 Assert.That(firstChunks[index].DirectMesh, Is.SameAs(firstChunks[0].DirectMesh));
@@ -296,6 +328,9 @@ namespace BabyCheese.Lottie.Tests
                 UnityStats.setPassCalls,
                 Is.LessThanOrEqualTo(7),
                 "Independent timing introduced a SetPass without distinct GPU state.");
+            LottieGcAccounting.AssertZeroAllocations(
+                allocated,
+                "The 25-instance Canvas loop allocated after warm-up.");
             Debug.Log(
                 $"UGUI_TASK7_MANAGED25 instances={instanceCount};gc={allocated};" +
                 $"loop_ms={stopwatch.Elapsed.TotalMilliseconds:F3};" +
@@ -350,9 +385,11 @@ namespace BabyCheese.Lottie.Tests
             long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
             Canvas.ForceUpdateCanvases();
             int materialCountAfter = Resources.FindObjectsOfTypeAll<Material>().Length;
-            Assert.That(allocated, Is.Zero, "Repeated masked playback allocated after warm-up.");
             Assert.That(chunk.materialForRendering, Is.SameAs(first));
             Assert.That(materialCountAfter, Is.EqualTo(materialCountBefore));
+            LottieGcAccounting.AssertZeroAllocations(
+                allocated,
+                "Repeated masked playback allocated after warm-up.");
             Debug.Log(
                 $"UGUI_TASK7_MASK gc={allocated};material_growth=" +
                 $"{materialCountAfter - materialCountBefore}");
@@ -623,7 +660,9 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(graphic.LayoutDirtyCount, Is.EqualTo(layoutDirtiesBefore));
             Assert.That(graphic.MaterialSubmissionCount, Is.EqualTo(materialSubmissionsBefore));
             Assert.That(graphic.TextureSubmissionCount, Is.EqualTo(textureSubmissionsBefore));
-            Assert.That(allocated, Is.Zero, "Warmed native Canvas playback allocated managed memory.");
+            LottieGcAccounting.AssertZeroAllocations(
+                allocated,
+                "Warmed native Canvas playback allocated managed memory.");
             Debug.Log(
                 $"UGUI_TASK5_NATIVE uploads={changedFrames};bytes={uploadedBytes};" +
                 $"mesh_dirty_delta={graphic.MeshSubmissionCount - submissionsBefore};gc={allocated}");

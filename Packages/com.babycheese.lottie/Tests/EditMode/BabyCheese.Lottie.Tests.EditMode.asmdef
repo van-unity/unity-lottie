@@ -5,6 +5,7 @@
     "BabyCheese.Lottie.Runtime",
     "BabyCheese.Lottie.UGUI",
     "BabyCheese.Lottie.Editor",
+    "BabyCheese.Lottie.Tests.Support",
     "Unity.Collections",
     "Unity.Mathematics"
   ],

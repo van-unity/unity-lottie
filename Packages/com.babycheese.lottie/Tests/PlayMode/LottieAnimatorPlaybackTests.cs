@@ -226,9 +226,11 @@ namespace BabyCheese.Lottie.Tests
                 long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
                 Assert.That(renderer.CurrentState, Is.SameAs(idle));
-                Assert.That(allocated, Is.Zero);
                 Assert.That(renderer.SetTrigger("Missing"), Is.False);
                 Assert.That(renderer.ResetTrigger("Missing"), Is.False);
+                LottieGcAccounting.AssertZeroAllocations(
+                    allocated,
+                    "Warmed animator advancement allocated managed memory.");
             }
             finally
             {

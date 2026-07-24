@@ -326,8 +326,10 @@ namespace BabyCheese.Lottie.Tests
             }
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-            Assert.That(allocated, Is.Zero);
-            Debug.Log("UGUI_TASK6_POINTER_GC events=2048;allocated_bytes=0");
+            LottieGcAccounting.AssertZeroAllocations(
+                allocated,
+                "Warmed pointer-move routing allocated managed memory.");
+            Debug.Log($"UGUI_TASK6_POINTER_GC events=2048;allocated_bytes={allocated}");
         }
 
         private LottieGraphic CreateGraphic(

@@ -98,8 +98,10 @@ namespace BabyCheese.Lottie.Tests
             float result = ExerciseMath(128);
 
             long allocated = System.GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.That(allocated, Is.Zero);
             Assert.That(float.IsNaN(result), Is.False);
+            LottieGcAccounting.AssertZeroAllocations(
+                allocated,
+                "The warmed math core allocated managed memory.");
         }
 
         private static float ExerciseMath(int iterations)

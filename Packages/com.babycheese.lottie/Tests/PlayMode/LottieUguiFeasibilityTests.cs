@@ -195,14 +195,20 @@ namespace BabyCheese.Lottie.Tests
             long cachedUploadPerNewFrame = perFrameBytes;
             long dynamicUploadPerFrame = perFrameBytes * InstanceCount;
 
-            Assert.That(aggregateResult.AllocatedBytes, Is.Zero);
-            Assert.That(cachedResult.AllocatedBytes, Is.Zero);
-            Assert.That(dynamicResult.AllocatedBytes, Is.Zero);
             Assert.That(aggregateMaterials.Length, Is.EqualTo(InstanceCount));
             Assert.That(cachedFrames.Length, Is.EqualTo(FrameCount));
             Assert.That(dynamicMeshes.Length, Is.EqualTo(InstanceCount));
             Assert.That(dynamicBytes, Is.LessThan(aggregateBytes));
             Assert.That(cachedUploadPerNewFrame, Is.LessThan(dynamicUploadPerFrame));
+            LottieGcAccounting.AssertZeroAllocations(
+                aggregateResult.AllocatedBytes,
+                "The warmed aggregate feasibility loop allocated managed memory.");
+            LottieGcAccounting.AssertZeroAllocations(
+                cachedResult.AllocatedBytes,
+                "The warmed cached feasibility loop allocated managed memory.");
+            LottieGcAccounting.AssertZeroAllocations(
+                dynamicResult.AllocatedBytes,
+                "The warmed dynamic feasibility loop allocated managed memory.");
 
             Debug.Log(
                 "UGUI_TASK1_MEASUREMENT " +

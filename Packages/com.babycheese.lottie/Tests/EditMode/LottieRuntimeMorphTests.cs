@@ -137,14 +137,14 @@ namespace BabyCheese.Lottie.Tests
                 long before = GC.GetAllocatedBytesForCurrentThread();
                 for (var index = 0; index < 64; index++)
                     renderer.SeekFrame(10.25f + (index & 1) * 0.5f);
-                Assert.That(
-                    GC.GetAllocatedBytesForCurrentThread() - before,
-                    Is.Zero,
-                    "Runtime path interpolation, tessellation, repaint, or mesh upload allocated managed memory.");
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
                 Assert.That(renderer.MeshFilter.sharedMesh, Is.SameAs(dynamicMesh));
 
                 AssertDynamicBoundsMatchesBakedFrame(asset, renderer, 10f, 0);
                 AssertDynamicBoundsMatchesBakedFrame(asset, renderer, 11f, 1);
+                LottieGcAccounting.AssertZeroAllocations(
+                    allocated,
+                    "Runtime path interpolation, tessellation, repaint, or mesh upload allocated managed memory.");
             }
             finally
             {
@@ -190,10 +190,6 @@ namespace BabyCheese.Lottie.Tests
                 long vertexByteDelta = graphic.VertexUploadBytes - vertexBytesBefore;
                 int indexUploadDelta = graphic.IndexUploadCount - indexUploadsBefore;
                 int submissionDelta = graphic.MeshSubmissionCount - submissionsBefore;
-                Assert.That(
-                    allocated,
-                    Is.Zero,
-                    "Canvas morph evaluation, conversion, and SetMesh allocated managed memory.");
                 Assert.That(vertexUploadDelta, Is.EqualTo(64));
                 Assert.That(
                     vertexByteDelta,
@@ -206,6 +202,9 @@ namespace BabyCheese.Lottie.Tests
                     submissionDelta,
                     Is.EqualTo(64),
                     "Each changed dynamic buffer must be submitted to CanvasRenderer exactly once.");
+                LottieGcAccounting.AssertZeroAllocations(
+                    allocated,
+                    "Canvas morph evaluation, conversion, and SetMesh allocated managed memory.");
                 Debug.Log(
                     $"UGUI_TASK7_MORPH changes=64;vertex_uploads={vertexUploadDelta};" +
                     $"vertex_bytes={vertexByteDelta};index_uploads={indexUploadDelta};" +

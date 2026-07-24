@@ -864,7 +864,9 @@ namespace BabyCheese.Lottie.Tests
                 }
                 long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-                Assert.That(allocated, Is.Zero);
+                LottieGcAccounting.AssertZeroAllocations(
+                    allocated,
+                    "Warmed state-machine pointer routing allocated managed memory.");
             }
             finally
             {

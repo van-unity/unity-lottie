@@ -580,7 +580,9 @@ namespace BabyCheese.Lottie.Tests
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
             Assert.That(selected, Is.False);
-            Assert.That(allocated, Is.Zero);
+            LottieGcAccounting.AssertZeroAllocations(
+                allocated,
+                "Warmed stationary transition selection allocated managed memory.");
         }
 
         private LottieAnimatorController CreateValidController()

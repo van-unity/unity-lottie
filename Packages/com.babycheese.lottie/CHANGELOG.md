@@ -2,6 +2,44 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Expression sampling budgets now charge only expressions that actually sample,
+  and an over-budget expression degrades to a runtime binding with a
+  `SampleBudgetExhausted` diagnostic instead of failing the whole import.
+- Expressions with top-level `let`/`const`/`class` declarations sample on an
+  isolated engine per frame, so they bake instead of degrading to runtime
+  bindings after the first sample.
+- Duplicate image references resolve to one shared base64 payload, so reference
+  count can no longer multiply live import memory past the aggregate resource
+  budget. Resource encoding now reports an "Encoding image resource" progress
+  stage per unique payload.
+- Canvas presentation acquires the new frame's cached meshes before releasing
+  the displayed frame, so a graphic pinned on a least-recently-used frame can
+  no longer keep rendering stale geometry after seeking while other instances
+  churn the shared cache, and a failed acquire leaves the previous frame
+  displayed and reference-counted.
+- A canvas frame-mesh cache slot that fails to rebuild is left empty and
+  consistent instead of retaining a stale frame mapping that could later unmap
+  a live frame or orphan meshes.
+- Zero-GC test assertions no longer pass vacuously on runtimes where
+  `GC.GetAllocatedBytesForCurrentThread` is non-functional (the Unity 6000.3
+  editor Mono runtime on macOS reports 0 unconditionally). Every zero-allocation
+  assertion now self-checks the accounting with a deliberate 1 MB probe and
+  reports Ignored when it is dead, a new EditMode positive-control test reports
+  Ignored with an explicit unproven-accounting message in such environments
+  (failing only when the guard and a direct measurement disagree), and the
+  standalone performance player fails its run instead of reporting a
+  meaningless `gc=0`.
+
+### Known behavior
+
+- When the per-container expression sampling budget exhausts mid-import, later
+  animations or theme variants demote their remaining expressions to runtime
+  bindings while earlier ones baked; themes of one animation can therefore
+  differ in baked coverage. The demotion is reported per expression as a
+  `SampleBudgetExhausted` diagnostic.
+
 ### Added
 
 - Added `audit-native.sh` with exact artifact/ABI/importer/isolation checks and a

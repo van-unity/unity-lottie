@@ -473,6 +473,12 @@ namespace BabyCheese.Lottie.Tests
 
         private void BeginMeasurement()
         {
+            if (!LottieGcAccounting.IsAvailable)
+            {
+                Fail(
+                    "GC allocation accounting is unavailable in this runtime; " +
+                    "the zero-allocation gate cannot be verified and reported gc values are meaningless.");
+            }
             phaseFrame = 0;
             sampleCount = 0;
             countersBefore = CaptureCounters();

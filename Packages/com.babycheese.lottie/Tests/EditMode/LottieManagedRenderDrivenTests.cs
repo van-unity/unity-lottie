@@ -106,16 +106,16 @@ namespace BabyCheese.Lottie.Tests
                 long before = GC.GetAllocatedBytesForCurrentThread();
                 for (var iteration = 0; iteration < 64; iteration++)
                     renderer.SeekFrame(10f + (iteration & 1) * 0.75f);
-                Assert.That(
-                    GC.GetAllocatedBytesForCurrentThread() - before,
-                    Is.Zero,
-                    "Exact LPIR-driven layer updates allocated managed memory.");
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
                 Assert.That(renderer.ResetBinding(binding.Id), Is.True);
                 renderer.MeshRenderer.GetPropertyBlock(properties);
                 style = properties.GetVector("_LottieLayerStyle_0");
                 Assert.That(style.x, Is.EqualTo(1f).Within(0.0001f));
                 Assert.That(style.z, Is.Zero.Within(0.0001f));
+                LottieGcAccounting.AssertZeroAllocations(
+                    allocated,
+                    "Exact LPIR-driven layer updates allocated managed memory.");
             }
             finally
             {
@@ -368,10 +368,7 @@ namespace BabyCheese.Lottie.Tests
                     for (var index = 0; index < renderers.Length; index++)
                         renderers[index].SeekFrame(frame);
                 }
-                Assert.That(
-                    GC.GetAllocatedBytesForCurrentThread() - before,
-                    Is.Zero,
-                    "Twenty-five shared gradient instances allocated during steady frame evaluation.");
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
                 for (var index = 0; index < objects.Length - 1; index++)
                 {
@@ -387,6 +384,9 @@ namespace BabyCheese.Lottie.Tests
                 Assert.That(sharedMesh == null, Is.True, "The shared mesh survived its final lease.");
                 Assert.That(sharedMaterial == null, Is.True, "The gradient material survived its final lease.");
                 Assert.That(sharedAtlas == null, Is.True, "The gradient atlas survived its final lease.");
+                LottieGcAccounting.AssertZeroAllocations(
+                    allocated,
+                    "Twenty-five shared gradient instances allocated during steady frame evaluation.");
             }
             finally
             {

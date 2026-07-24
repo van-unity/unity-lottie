@@ -50,9 +50,11 @@ namespace BabyCheese.Lottie.Tests
             var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
             Assert.That(renderer.IsPlaying, Is.True);
-            Assert.That(allocated, Is.Zero, "Steady-state frame changes allocated managed memory.");
 
             Object.Destroy(gameObject);
+            LottieGcAccounting.AssertZeroAllocations(
+                allocated,
+                "Steady-state frame changes allocated managed memory.");
             yield return null;
         }
 
@@ -81,9 +83,11 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(renderer.IsPlaying, Is.True);
             Assert.That(renderer.ActiveRenderPath, Is.EqualTo(RenderPath.Mesh));
             Assert.That(renderer.VertexCount, Is.GreaterThan(0));
-            Assert.That(allocated, Is.Zero);
 
             Object.Destroy(gameObject);
+            LottieGcAccounting.AssertZeroAllocations(
+                allocated,
+                "Forced-managed steady-state playback allocated managed memory.");
             yield return null;
         }
 
@@ -125,11 +129,13 @@ namespace BabyCheese.Lottie.Tests
             var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             stopwatch.Stop();
 
-            Assert.That(allocated, Is.Zero, "The 25-instance steady-state path allocated managed memory.");
             Assert.That(stopwatch.ElapsedMilliseconds, Is.LessThan(500));
             for (var i = 0; i < renderers.Length; i++)
                 Object.Destroy(renderers[i].gameObject);
             Object.Destroy(managedAsset);
+            LottieGcAccounting.AssertZeroAllocations(
+                allocated,
+                "The 25-instance steady-state path allocated managed memory.");
             yield return null;
         }
 
@@ -183,10 +189,13 @@ namespace BabyCheese.Lottie.Tests
             renderer.Advance(1f / asset.FrameRate);
             long before = GC.GetAllocatedBytesForCurrentThread();
             renderer.Advance(1f / asset.FrameRate);
-            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+            long steadyAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
             Object.Destroy(gameObject);
             Object.Destroy(asset);
+            LottieGcAccounting.AssertZeroAllocations(
+                steadyAllocated,
+                "A warmed single-frame advance allocated managed memory.");
             yield return null;
         }
 
@@ -334,10 +343,13 @@ namespace BabyCheese.Lottie.Tests
             renderer.Advance(1f / asset.FrameRate);
             long before = GC.GetAllocatedBytesForCurrentThread();
             renderer.Advance(1f / asset.FrameRate);
-            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+            long steadyAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
             Object.Destroy(gameObject);
             Object.Destroy(asset);
+            LottieGcAccounting.AssertZeroAllocations(
+                steadyAllocated,
+                "A warmed single-frame advance allocated managed memory.");
             yield return null;
         }
 

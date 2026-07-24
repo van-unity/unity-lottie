@@ -1,0 +1,11 @@
+{
+  "name": "BabyCheese.Lottie.Tests.Support",
+  "rootNamespace": "BabyCheese.Lottie.Tests",
+  "references": [],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "autoReferenced": false,
+  "overrideReferences": false,
+  "noEngineReferences": true
+}

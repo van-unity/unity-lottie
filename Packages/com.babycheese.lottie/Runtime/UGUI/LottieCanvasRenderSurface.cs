@@ -284,13 +284,15 @@ namespace BabyCheese.Lottie.UGUI
             geometryArena.TryGetRenderDrivenEligibility(out eligibility);
             if (displayedFrame != frameIndex)
             {
-                ReleaseDisplayedFrame();
-                displayedFrame = -1;
+                // Acquire before releasing so the displayed frame stays
+                // referenced and its slot can never be recycled into meshes
+                // still submitted to the CanvasRenderers.
                 staticMeshes = geometryArena.GetOrCreateCanvasFrameMeshes(
                     frameIndex,
                     eligibility,
                     canvasMeshName,
                     out staticMeshCount);
+                ReleaseDisplayedFrame();
                 displayedFrame = frameIndex;
             }
             var renderDrivenUpdated = false;

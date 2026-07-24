@@ -313,7 +313,9 @@ namespace BabyCheese.Lottie.Tests
                 runtime.TrySelectDotLottieTransition(out _, out _, out _);
             long after = GC.GetAllocatedBytesForCurrentThread();
 
-            Assert.That(after - before, Is.Zero);
+            LottieGcAccounting.AssertZeroAllocations(
+                after - before,
+                "Warmed dotLottie transition selection allocated managed memory.");
         }
 
         [Test]

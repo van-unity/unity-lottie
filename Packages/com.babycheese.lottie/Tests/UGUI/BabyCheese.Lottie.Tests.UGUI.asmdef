@@ -4,6 +4,7 @@
   "references": [
     "BabyCheese.Lottie.Runtime",
     "BabyCheese.Lottie.UGUI",
+    "BabyCheese.Lottie.Tests.Support",
     "UnityEngine.UI"
   ],
   "optionalUnityReferences": [

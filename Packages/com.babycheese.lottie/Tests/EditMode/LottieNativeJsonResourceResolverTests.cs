@@ -753,6 +753,74 @@ namespace BabyCheese.Lottie.Tests
             StringAssert.Contains("aggregate limit", error.Message);
         }
 
+        [Test]
+        public void DuplicateImageReferencesReuseOneEncodedPayload()
+        {
+            const int resourceBytes = 4 * 1024 * 1024;
+            const int referenceCount = 8;
+            var uniqueEntries = new StringBuilder("{\"assets\":[");
+            var sharedEntries = new StringBuilder("{\"assets\":[");
+            for (var index = 0; index < referenceCount; index++)
+            {
+                if (index > 0)
+                {
+                    uniqueEntries.Append(',');
+                    sharedEntries.Append(',');
+                }
+                uniqueEntries.Append("{\"id\":\"a").Append(index)
+                    .Append("\",\"p\":\"img").Append(index).Append(".png\"}");
+                sharedEntries.Append("{\"id\":\"a").Append(index)
+                    .Append("\",\"p\":\"img0.png\"}");
+            }
+            uniqueEntries.Append("]}");
+            sharedEntries.Append("]}");
+
+            var uniqueImages = new LottieContainerResource[referenceCount];
+            for (var index = 0; index < referenceCount; index++)
+            {
+                uniqueImages[index] = Resource(
+                    "img" + index,
+                    "i/img" + index + ".png",
+                    PngBytes(resourceBytes),
+                    "hero");
+            }
+
+            var uniqueEncodes = 0;
+            string uniqueJson = uniqueEntries.ToString();
+            byte[] uniqueResolved = LottieNativeJsonResourceResolver.Resolve(
+                "hero",
+                Utf8(uniqueJson),
+                Content("hero", Utf8(uniqueJson), uniqueImages),
+                out _,
+                (progress, stage) =>
+                {
+                    if (stage.StartsWith("Encoding image resource", StringComparison.Ordinal))
+                        uniqueEncodes++;
+                    return false;
+                });
+
+            var sharedEncodes = 0;
+            string sharedJson = sharedEntries.ToString();
+            byte[] sharedResolved = LottieNativeJsonResourceResolver.Resolve(
+                "hero",
+                Utf8(sharedJson),
+                Content("hero", Utf8(sharedJson), uniqueImages[0]),
+                out _,
+                (progress, stage) =>
+                {
+                    if (stage.StartsWith("Encoding image resource", StringComparison.Ordinal))
+                        sharedEncodes++;
+                    return false;
+                });
+
+            // Both runs embed eight identically sized payloads, but the duplicate
+            // references must reuse one encode so reference count cannot multiply
+            // live base64 memory.
+            Assert.That(uniqueEncodes, Is.EqualTo(referenceCount));
+            Assert.That(sharedEncodes, Is.EqualTo(1));
+            Assert.That(sharedResolved.Length, Is.EqualTo(uniqueResolved.Length));
+        }
+
         private static LottieContainerContent Content(
             string animationId,
             byte[] jsonUtf8,

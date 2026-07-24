@@ -223,9 +223,8 @@ namespace BabyCheese.Lottie.Tests
                 long before = GC.GetAllocatedBytesForCurrentThread();
                 for (var iteration = 0; iteration < 64; iteration++)
                     renderer.SeekFrame(10f + (iteration & 1) * 0.75f);
-                Assert.That(
+                LottieGcAccounting.AssertZeroAllocations(
                     GC.GetAllocatedBytesForCurrentThread() - before,
-                    Is.Zero,
                     "The graphics-enabled LPIR-driven steady-state path allocated managed memory.");
             }
             finally
