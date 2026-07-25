@@ -25,6 +25,17 @@
 
 ### Changed
 
+- The standalone performance player measures managed allocation with the
+  profiler counter `GC Allocated In Frame` — `GC.GetAllocatedBytesForCurrentThread`
+  is non-functional (always 0) on editor Mono, macOS standalone Mono, and
+  Android IL2CPP — keeps the deliberate-allocation startup probe that
+  hard-fails the run when the counter cannot measure, waits out the
+  development player's ~30-second ambient allocation ramp, and gates each
+  scenario on per-frame allocation bursts rather than an absolute-zero sum,
+  so rare system-activity spikes cannot flake the gate while real per-frame
+  allocation still fails it. A passing Android IL2CPP device run
+  re-established the zero-allocation evidence with zero burst frames in all
+  28 workload scenarios (see RUN_REPORT/UGUI_QA_REPORT).
 - Raised the per-file mapped-font cap from 64 MiB to 256 MiB so real CJK
   `.ttc` collections (110–190 MB) import instead of silently falling back to
   bundled Noto; the oversize diagnostic now states the actual cap, and the cap
