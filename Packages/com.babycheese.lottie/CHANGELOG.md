@@ -1,5 +1,43 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Optimization verification and comparison preparation now drain one expression
+  sample budget per prepared side (source, candidate) across the whole
+  container in import order — matching what importing that container actually
+  bakes — instead of granting every animation a fresh budget, which could show
+  a verified render with more baked expression coverage than the imported
+  asset.
+
+### Known behavior
+
+- The managed mesh bake bounds (10,000 baked source frames and 1,000,000
+  alpha-matte triangle comparisons per animation) fail the import with an
+  explicit diagnostic instead of degrading to native-only rendering: the baked
+  mesh IR requires at least one complete frame and the runtime managed path
+  has no partial-IR mode. The bounds and workarounds are documented in the
+  README.
+- Mapped font files must carry an sfnt-family signature (TrueType,
+  CFF-in-OpenType `OTTO`, or `ttcf` collection); bare CFF and PostScript
+  Type 1 files are deliberately rejected, now documented in the README.
+
+### Changed
+
+- Raised the per-file mapped-font cap from 64 MiB to 256 MiB so real CJK
+  `.ttc` collections (110–190 MB) import instead of silently falling back to
+  bundled Noto; the oversize diagnostic now states the actual cap, and the cap
+  is documented in the README.
+- System-font polling now stats each opted-in font once per second and streams
+  and hashes it only when the file length or last-write time changed, serving a
+  cached hash otherwise; a byte change that preserves both length and timestamp
+  is detected only once either moves (supersedes 0.6.0's timestamp-independent
+  content polling). Polling pauses during play mode, and a domain reload no
+  longer forces an asset database refresh per tracked map — a refresh is
+  scheduled only when a font map's registered dependency hash actually changes,
+  or on its first registration in an editor session.
+
 ## [0.6.0] - 2026-07-25
 
 ### Fixed

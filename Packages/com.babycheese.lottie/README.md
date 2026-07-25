@@ -427,6 +427,12 @@ restores/releases state ownership. Alpha zero disables the background visual.
   location.
 - Container limits are 64 MiB per decoded entry, 2,048 ZIP entries, 256 MiB
   aggregate decoded ZIP data, and a 512:1 compression-ratio ceiling.
+- Managed mesh baking is bounded to 10,000 baked source frames and 1,000,000
+  alpha-matte triangle comparisons per animation. Content over either bound
+  fails import with an explicit diagnostic rather than degrading, because the
+  baked mesh IR requires at least one complete frame and the runtime managed
+  path has no partial-IR mode. Shorten or split the animation, or reduce matte
+  complexity, to import such content.
 
 The importer parses a typed Newtonsoft model for compositions, all standard
 layer discriminators, transforms, masks, mattes, effects, text, assets,
@@ -676,11 +682,18 @@ On supported import hosts, the text pipeline:
 
 System fonts are opt-in, machine-local import inputs only and use absolute
 filesystem paths. An editor-only bounded poller checks one persistent font-map
-asset per one-second interval, fingerprints the configured font bytes, and
-updates a map-scoped Unity custom dependency when they change. Dependent Lottie
-assets then reimport automatically, including when replacement bytes preserve
-the file's length and timestamp. Dynamic text uses developer-declared layer
-keys and retains broad fallback fonts needed for later strings.
+asset per one-second interval outside play mode, stats the configured font
+files, and re-fingerprints a font's bytes only when its length or last-write
+time changed; a replacement that preserves both is picked up once either moves.
+On a fingerprint change the poller updates a map-scoped Unity custom dependency
+and dependent Lottie assets reimport automatically. Every mapped font
+(asset-backed or system) is capped at 256 MiB per file; a larger font is
+rejected with a per-font import diagnostic and that text falls back to bundled
+Noto. Mapped font files must start with an sfnt-family signature — TrueType
+(`0x00010000` or `true`), CFF-in-OpenType (`OTTO`), or a TrueType Collection
+(`ttcf`). Bare CFF and PostScript Type 1 files are deliberately rejected at
+the signature check; wrap such fonts in an OpenType container to map them. Dynamic text uses developer-declared layer keys and retains broad
+fallback fonts needed for later strings.
 
 Selective ranges are accepted only when the rewritten glyph stream preserves
 the authored character/word/line selector units. The exact constant,
