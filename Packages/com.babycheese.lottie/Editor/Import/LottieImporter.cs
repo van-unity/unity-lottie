@@ -17,7 +17,7 @@ namespace BabyCheese.Lottie.Editor
     {
         // One import may include several animation/theme variants; keep their expression
         // sampling work bounded together instead of resetting the allowance per variant.
-        private const int MaximumExpressionSampleWork = 16384;
+        internal const int MaximumExpressionSampleWork = 16384;
         [SerializeField, Tooltip(
             "Optional deterministic font mappings and dynamic-text declarations used while importing text layers.")]
         private LottieFontMapAsset fontMap;
@@ -1095,6 +1095,29 @@ namespace BabyCheese.Lottie.Editor
             out Dictionary<string, LottieOptimizationVerificationInput> themeInputs,
             Func<float, string, bool> cancellation = null)
         {
+            // A fresh budget matches a real import only for a single-animation container.
+            // Whole-container preparation must thread one budget per prepared side through
+            // the ref overload in container order, exactly as OnImportAsset consumes it.
+            var remainingExpressionSampleWork = MaximumExpressionSampleWork;
+            PrepareOptimizationVerificationInputs(
+                animation,
+                sourceRoot,
+                container,
+                ref remainingExpressionSampleWork,
+                out defaultInput,
+                out themeInputs,
+                cancellation);
+        }
+
+        internal void PrepareOptimizationVerificationInputs(
+            LottieContainerAnimation animation,
+            JObject sourceRoot,
+            LottieContainerContent container,
+            ref int remainingExpressionSampleWork,
+            out LottieOptimizationVerificationInput defaultInput,
+            out Dictionary<string, LottieOptimizationVerificationInput> themeInputs,
+            Func<float, string, bool> cancellation = null)
+        {
             if (sourceRoot == null)
                 throw new ArgumentNullException(nameof(sourceRoot));
             if (container == null)
@@ -1119,7 +1142,6 @@ namespace BabyCheese.Lottie.Editor
             var plans = new LottieTextPlan[variantCount];
             var propertySchemas = new byte[variantCount][];
             var bindings = new List<LottieBinding>();
-            var remainingExpressionSampleWork = MaximumExpressionSampleWork;
 
             PrepareRenderableVariant(
                 animation.Id,

@@ -64,7 +64,6 @@ namespace BabyCheese.Lottie.Editor
             for (var themeIndex = 0; themeIndex < animation.ThemeIds.Count; themeIndex++)
             {
                 string themeId = animation.ThemeIds[themeIndex];
-                LottieContainerResource theme = FindTheme(container.Themes, themeId);
                 FindTheme(container.Themes, themeId);
                 variants[themeIndex] = new LottieThemeBakeVariant(themeId);
             }

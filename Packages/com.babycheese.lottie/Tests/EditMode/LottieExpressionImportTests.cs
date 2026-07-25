@@ -1,6 +1,8 @@
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
+using BabyCheese.Lottie.Editor;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -102,6 +104,55 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(asset.IsValid, Is.False);
             StringAssert.Contains("runtime JSON binding", asset.ImportDiagnostic);
             StringAssert.Contains("no validated raw-JSON binding API", asset.ImportDiagnostic);
+        }
+
+        [Test]
+        public void VerificationPreparationDrainsTheCallerThreadedExpressionBudget()
+        {
+            LottieAsset asset = Import("[time * 30, 16]");
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            var importer = (LottieImporter)AssetImporter.GetAtPath(ProbePath);
+            Assert.That(importer, Is.Not.Null);
+            LottieContainerContent container = LottieContainer.Read(
+                ".tgs",
+                File.ReadAllBytes(ProbePath));
+            Assert.That(container.Animations.Count, Is.EqualTo(1));
+            LottieContainerAnimation animation = container.Animations[0];
+            byte[] resolvedJson = LottieImporter.ResolveOptimizationInput(
+                ".tgs",
+                ProbePath,
+                animation,
+                container,
+                out _);
+
+            var exhaustedBudget = 0;
+            importer.PrepareOptimizationVerificationInputs(
+                animation,
+                JObject.Parse(Encoding.UTF8.GetString(resolvedJson)),
+                container,
+                ref exhaustedBudget,
+                out LottieOptimizationVerificationInput demoted,
+                out Dictionary<string, LottieOptimizationVerificationInput> _);
+            Assert.That(
+                demoted.Bindings.Length,
+                Is.EqualTo(1),
+                "An exhausted caller budget must demote the expression to a runtime " +
+                "binding, matching what a real import with a drained container budget does.");
+
+            var sharedBudget = LottieImporter.MaximumExpressionSampleWork;
+            importer.PrepareOptimizationVerificationInputs(
+                animation,
+                JObject.Parse(Encoding.UTF8.GetString(resolvedJson)),
+                container,
+                ref sharedBudget,
+                out LottieOptimizationVerificationInput baked,
+                out Dictionary<string, LottieOptimizationVerificationInput> _);
+            Assert.That(baked.Bindings.Length, Is.Zero, "A funded budget must bake.");
+            Assert.That(
+                sharedBudget,
+                Is.LessThan(LottieImporter.MaximumExpressionSampleWork),
+                "Preparation must drain the caller's shared budget so later animations " +
+                "in the container see the same remaining budget as a real import.");
         }
 
         private static LottieAsset Import(string expression)

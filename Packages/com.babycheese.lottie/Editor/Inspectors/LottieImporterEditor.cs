@@ -1178,6 +1178,10 @@ namespace BabyCheese.Lottie.Editor
                     normalizedChannelError);
                 var verified = new LottieOptimizationResult[results.Length];
                 bool verificationCancelled = false;
+                // One expression sample budget per prepared side, consumed across the
+                // whole container in import order, mirroring OnImportAsset.
+                var sourceExpressionBudget = LottieImporter.MaximumExpressionSampleWork;
+                var candidateExpressionBudget = LottieImporter.MaximumExpressionSampleWork;
                 for (var index = 0; index < results.Length; index++)
                 {
                     LottieOptimizationResult result = results[index];
@@ -1196,6 +1200,7 @@ namespace BabyCheese.Lottie.Editor
                             animation,
                             sourceRoot,
                             container,
+                            ref sourceExpressionBudget,
                             out sourceDefault,
                             out sourceThemes,
                             (progress, stage) =>
@@ -1213,6 +1218,7 @@ namespace BabyCheese.Lottie.Editor
                             animation,
                             candidateRoot,
                             container,
+                            ref candidateExpressionBudget,
                             out candidateDefault,
                             out candidateThemes,
                             (progress, stage) =>
@@ -1538,22 +1544,21 @@ namespace BabyCheese.Lottie.Editor
                     new Dictionary<string, LottieOptimizationVerificationInput>[animationCount];
                 var candidateThemeRoots =
                     new Dictionary<string, LottieOptimizationVerificationInput>[animationCount];
-                for (var displayIndex = 0;
-                     displayIndex < animationCount;
-                     displayIndex++)
+                // Prepare in container (import) order so the shared per-side expression
+                // sample budgets drain exactly as OnImportAsset drains its own; results
+                // land in display order (default animation first).
+                var sourceExpressionBudget = LottieImporter.MaximumExpressionSampleWork;
+                var candidateExpressionBudget = LottieImporter.MaximumExpressionSampleWork;
+                for (var sourceIndex = 0;
+                     sourceIndex < animationCount;
+                     sourceIndex++)
                 {
-                    int sourceIndex;
-                    if (displayIndex == 0)
-                    {
-                        sourceIndex = defaultIndex;
-                    }
-                    else
-                    {
-                        int nonDefaultIndex = displayIndex - 1;
-                        sourceIndex = nonDefaultIndex >= defaultIndex
-                            ? nonDefaultIndex + 1
-                            : nonDefaultIndex;
-                    }
+                    int displayIndex = sourceIndex == defaultIndex
+                        ? 0
+                        : sourceIndex < defaultIndex
+                            ? sourceIndex + 1
+                            : sourceIndex;
+                    int progressIndex = sourceIndex;
 
                     LottieContainerAnimation animation =
                         container.Animations[sourceIndex];
@@ -1565,23 +1570,25 @@ namespace BabyCheese.Lottie.Editor
                         animation,
                         sourceRoot,
                         container,
+                        ref sourceExpressionBudget,
                         out sourceRoots[displayIndex],
                         out sourceThemeRoots[displayIndex],
                         (progress, stage) => EditorUtility.DisplayCancelableProgressBar(
                             "Preparing Lottie comparison",
                             stage,
-                            (displayIndex * 2f + Mathf.Clamp01(progress)) /
+                            (progressIndex * 2f + Mathf.Clamp01(progress)) /
                             (animationCount * 2f)));
                     importer.PrepareOptimizationVerificationInputs(
                         animation,
                         candidateRoot,
                         container,
+                        ref candidateExpressionBudget,
                         out candidateRoots[displayIndex],
                         out candidateThemeRoots[displayIndex],
                         (progress, stage) => EditorUtility.DisplayCancelableProgressBar(
                             "Preparing Lottie comparison",
                             stage,
-                            (displayIndex * 2f + 1f + Mathf.Clamp01(progress)) /
+                            (progressIndex * 2f + 1f + Mathf.Clamp01(progress)) /
                             (animationCount * 2f)));
                     animationIds[displayIndex] = animation.Id;
                 }
