@@ -176,12 +176,16 @@ namespace BabyCheese.Lottie.Tests
                     AssetDatabase.GetAssetDependencyHash(ProbePath).ToString();
                 LottieImporterTestImportObserver.ResetCount();
 
+                // The poller's cheap change gate re-hashes on a length or write-time
+                // change; a same-length replacement is detected through its new write
+                // time, never by re-streaming unchanged stats.
                 File.WriteAllBytes(systemFontPath, new byte[] { 4, 3, 2, 1 });
-                File.SetLastWriteTimeUtc(systemFontPath, stableTimestamp);
+                File.SetLastWriteTimeUtc(systemFontPath, stableTimestamp.AddSeconds(2));
                 Assert.That(
                     GetImporter().GetFontMapDependencyHash(),
                     Is.Not.EqualTo(initialFontHash),
-                    "The bounded content fingerprint must not rely on length or timestamp.");
+                    "A same-length content change with a moved write time must change " +
+                    "the font dependency hash.");
 
                 double reimportDeadline = EditorApplication.timeSinceStartup + 8d;
                 while (LottieImporterTestImportObserver.ImportCount == 0 &&

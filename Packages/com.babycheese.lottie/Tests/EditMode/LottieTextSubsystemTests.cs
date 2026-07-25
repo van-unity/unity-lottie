@@ -392,17 +392,123 @@ namespace BabyCheese.Lottie.Tests
                 StringAssert.Contains("supported font signature", diagnostic);
 
                 using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write))
-                    stream.SetLength(64L * 1024L * 1024L + 1L);
+                    stream.SetLength(LottieFontMapping.MaximumMappedFontBytes + 1L);
                 Assert.That(
                     map.TryResolve("Mapped", string.Empty, string.Empty, out _, out diagnostic),
                     Is.False);
-                StringAssert.Contains("64 MiB size limit", diagnostic);
+                StringAssert.Contains("256 MiB size limit", diagnostic);
             }
             finally
             {
                 UnityEngine.Object.DestroyImmediate(map);
                 if (File.Exists(path))
                     File.Delete(path);
+            }
+        }
+
+        [Test]
+        public void MappedFontLargerThanSixtyFourMebibytesResolves()
+        {
+            string path = Path.Combine(
+                Path.GetTempPath(),
+                "BabyCheeseLottieLargeMappedFontProbe.ttf");
+            var map = ScriptableObject.CreateInstance<LottieFontMapAsset>();
+            try
+            {
+                ConfigureSystemFontMapping(map, "Mapped", path);
+                using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write))
+                {
+                    stream.Write(new byte[] { 0, 1, 0, 0 }, 0, 4);
+                    stream.SetLength(65L * 1024L * 1024L);
+                }
+                Assert.That(
+                    map.TryResolve(
+                        "Mapped",
+                        string.Empty,
+                        string.Empty,
+                        out LottieMappedFont mapped,
+                        out string diagnostic),
+                    Is.True,
+                    diagnostic);
+                Assert.That(mapped.Bytes.Length, Is.EqualTo(65L * 1024L * 1024L));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(map);
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+        }
+
+        [Test]
+        public void UnchangedLengthAndWriteTimeServeCachedDependencyHash()
+        {
+            string path = Path.Combine(
+                Path.GetTempPath(),
+                "BabyCheeseLottieDependencyHashProbe.ttf");
+            var map = ScriptableObject.CreateInstance<LottieFontMapAsset>();
+            try
+            {
+                ConfigureSystemFontMapping(map, "Mapped", path);
+                // An explicit stamp set through the same API on both writes: restoring a
+                // stat-read time is not an exact round-trip on this runtime.
+                var stamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                File.WriteAllBytes(path, new byte[] { 0, 1, 0, 0, 1, 2, 3, 4 });
+                File.SetLastWriteTimeUtc(path, stamp);
+                string initialFingerprint = map.GetSystemFontDependencyFingerprint();
+
+                File.WriteAllBytes(path, new byte[] { 0, 1, 0, 0, 9, 9, 9, 9 });
+                File.SetLastWriteTimeUtc(path, stamp);
+                Assert.That(
+                    map.GetSystemFontDependencyFingerprint(),
+                    Is.EqualTo(initialFingerprint),
+                    "A same-length, same-write-time change must serve the cached hash " +
+                    "instead of re-streaming the font.");
+
+                File.SetLastWriteTimeUtc(path, stamp.AddSeconds(2));
+                Assert.That(
+                    map.GetSystemFontDependencyFingerprint(),
+                    Is.Not.EqualTo(initialFingerprint),
+                    "A write-time change must re-hash and expose the new bytes.");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(map);
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+        }
+
+        [Test]
+        public void SystemFontDependencyRegistrationRefreshesOnlyOnHashChange()
+        {
+            string dependencyName =
+                LottieSystemFontDependencies.DependencyPrefix +
+                Guid.NewGuid().ToString("N");
+            try
+            {
+                var firstHash = Hash128.Compute("first");
+                Assert.That(
+                    LottieSystemFontDependencies.EnsureRegistered(dependencyName, firstHash),
+                    Is.True,
+                    "The first registration of a dependency must schedule a refresh.");
+                Assert.That(
+                    LottieSystemFontDependencies.EnsureRegistered(dependencyName, firstHash),
+                    Is.False,
+                    "Re-registering an unchanged hash (a domain reload) must not " +
+                    "schedule a refresh.");
+                Assert.That(
+                    LottieSystemFontDependencies.EnsureRegistered(
+                        dependencyName,
+                        Hash128.Compute("second")),
+                    Is.True,
+                    "A changed hash must re-register and schedule a refresh.");
+            }
+            finally
+            {
+                AssetDatabase.UnregisterCustomDependencyPrefixFilter(dependencyName);
+                SessionState.EraseString(
+                    LottieSystemFontDependencies.SessionKeyPrefix + dependencyName);
             }
         }
 

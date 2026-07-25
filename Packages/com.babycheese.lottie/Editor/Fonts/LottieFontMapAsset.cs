@@ -204,10 +204,11 @@ namespace BabyCheese.Lottie.Editor
             "com.babycheese.lottie/system-font-map/";
         internal const double PollIntervalSeconds = 1d;
 
+        internal const string SessionKeyPrefix =
+            "BabyCheese.Lottie.RegisteredSystemFontHash:";
+
         private static readonly List<LottieFontMapAsset> TrackedMaps =
             new List<LottieFontMapAsset>();
-        private static readonly Dictionary<string, Hash128> RegisteredHashes =
-            new Dictionary<string, Hash128>(StringComparer.Ordinal);
         private static bool rescanPending = true;
         private static bool refreshPending;
         private static int nextMapIndex;
@@ -234,7 +235,8 @@ namespace BabyCheese.Lottie.Editor
         {
             if (AssetDatabase.IsAssetImportWorkerProcess() ||
                 EditorApplication.isCompiling ||
-                EditorApplication.isUpdating)
+                EditorApplication.isUpdating ||
+                EditorApplication.isPlayingOrWillChangePlaymode)
             {
                 return;
             }
@@ -270,17 +272,30 @@ namespace BabyCheese.Lottie.Editor
 
             Hash128 currentHash = Hash128.Compute(
                 map.GetSystemFontDependencyFingerprint());
-            if (RegisteredHashes.TryGetValue(
-                    dependencyName,
-                    out Hash128 registeredHash) &&
-                registeredHash.Equals(currentHash))
-            {
-                return;
-            }
+            if (EnsureRegistered(dependencyName, currentHash))
+                refreshPending = true;
+        }
 
+        /// <summary>
+        /// Registers the dependency hash unless the identical value was already registered
+        /// this editor session. The session record survives domain reloads, so a reload does
+        /// not re-register or schedule a refresh for unchanged fonts. Returns whether the
+        /// registered value changed and dependents need an asset database refresh.
+        /// </summary>
+        internal static bool EnsureRegistered(string dependencyName, Hash128 currentHash)
+        {
+            string sessionKey = SessionKeyPrefix + dependencyName;
+            string currentValue = currentHash.ToString();
+            if (string.Equals(
+                    SessionState.GetString(sessionKey, string.Empty),
+                    currentValue,
+                    StringComparison.Ordinal))
+            {
+                return false;
+            }
             AssetDatabase.RegisterCustomDependency(dependencyName, currentHash);
-            RegisteredHashes[dependencyName] = currentHash;
-            refreshPending = true;
+            SessionState.SetString(sessionKey, currentValue);
+            return true;
         }
 
         private static void RebuildTrackedMaps()
@@ -303,7 +318,9 @@ namespace BabyCheese.Lottie.Editor
     [Serializable]
     public sealed class LottieFontMapping
     {
-        private const long MaximumMappedFontBytes = 64L * 1024L * 1024L;
+        // Bounds a single opted-in font read; large enough for real CJK .ttc collections
+        // (110-190 MB), still a hard cap on import memory (~2x file size transient).
+        internal const long MaximumMappedFontBytes = 256L * 1024L * 1024L;
         private const int FontReadBufferBytes = 64 * 1024;
         [Tooltip("Exact Lottie fName. Leave empty to match by family/style.")]
         [SerializeField] private string lottieFontName;
@@ -315,6 +332,14 @@ namespace BabyCheese.Lottie.Editor
         [Tooltip("Opt in to a machine-local font. This path is read at import and never used at runtime.")]
         [SerializeField] private bool allowSystemFont;
         [SerializeField] private string systemFontPath;
+
+        // Dependency-hash cache for the once-per-second editor poll. A full stream+SHA256
+        // happens only when the file's length or last-write time differs from this stat;
+        // a byte change that preserves both goes undetected until either moves.
+        [NonSerialized] private string cachedHashPath;
+        [NonSerialized] private long cachedHashLength = -1;
+        [NonSerialized] private long cachedHashWriteTimeUtcTicks;
+        [NonSerialized] private byte[] cachedHash;
 
         internal int FaceIndex => faceIndex;
         internal bool UsesSystemFont => fontAsset == null && allowSystemFont;
@@ -437,13 +462,55 @@ namespace BabyCheese.Lottie.Editor
             {
                 return false;
             }
-            return TryReadMappedFont(
-                Path.GetFullPath(systemFontPath),
-                retainBytes: false,
-                requireFontSignature: false,
-                out _,
-                out hash,
-                out _);
+
+            string fullPath;
+            long length;
+            long writeTimeUtcTicks;
+            try
+            {
+                fullPath = Path.GetFullPath(systemFontPath);
+                var info = new FileInfo(fullPath);
+                length = info.Length;
+                writeTimeUtcTicks = info.LastWriteTimeUtc.Ticks;
+            }
+            catch (Exception exception) when (
+                exception is IOException ||
+                exception is UnauthorizedAccessException ||
+                exception is ArgumentException ||
+                exception is NotSupportedException)
+            {
+                cachedHash = null;
+                return false;
+            }
+
+            if (cachedHash != null &&
+                string.Equals(cachedHashPath, fullPath, StringComparison.Ordinal) &&
+                cachedHashLength == length &&
+                cachedHashWriteTimeUtcTicks == writeTimeUtcTicks)
+            {
+                hash = cachedHash;
+                return true;
+            }
+
+            if (!TryReadMappedFont(
+                    fullPath,
+                    retainBytes: false,
+                    requireFontSignature: false,
+                    out _,
+                    out hash,
+                    out _))
+            {
+                cachedHash = null;
+                return false;
+            }
+
+            // If the file changed between the stat and the read, the stale stat makes the
+            // next poll re-hash and self-correct.
+            cachedHashPath = fullPath;
+            cachedHashLength = length;
+            cachedHashWriteTimeUtcTicks = writeTimeUtcTicks;
+            cachedHash = hash;
+            return true;
         }
 
         private static bool TryReadMappedFont(
@@ -468,7 +535,9 @@ namespace BabyCheese.Lottie.Editor
                 }
                 if (expectedLength > MaximumMappedFontBytes)
                 {
-                    diagnostic = $"Mapped font '{path}' exceeds the 64 MiB size limit.";
+                    diagnostic =
+                        $"Mapped font '{path}' exceeds the " +
+                        $"{MaximumMappedFontBytes / (1024L * 1024L)} MiB size limit.";
                     return false;
                 }
 
