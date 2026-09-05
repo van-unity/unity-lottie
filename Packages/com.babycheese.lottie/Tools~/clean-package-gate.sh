@@ -334,7 +334,7 @@ run_certified_baseline_smoke() {
         -executeMethod BabyCheese.Lottie.Tests.LottiePlayerBuildSmoke.BuildWebGlHigh
 }
 
-case "${1:-all}" in
+case "${1:---all}" in
     --package-entry-self-test)
         run_package_entry_self_test
         ;;
