@@ -504,6 +504,9 @@ namespace BabyCheese.Lottie
 
         private void OnEnable()
         {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.delayCall -= ApplyValidatedProperties;
+#endif
             Runtime.OnEnable();
         }
 
@@ -515,6 +518,9 @@ namespace BabyCheese.Lottie
 
         private void OnDestroy()
         {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.delayCall -= ApplyValidatedProperties;
+#endif
             runtime?.OnDestroy();
             worldSurface?.ReleaseResources();
         }
@@ -530,10 +536,24 @@ namespace BabyCheese.Lottie
             worldSurface?.ApplyBillboard();
         }
 
+#if UNITY_EDITOR
         private void OnValidate()
         {
+            // Rebuilding the backend creates and destroys Unity objects, which is
+            // not permitted while Unity is validating serialized properties.
+            UnityEditor.EditorApplication.delayCall -= ApplyValidatedProperties;
+            UnityEditor.EditorApplication.delayCall += ApplyValidatedProperties;
+        }
+
+        private void ApplyValidatedProperties()
+        {
+            UnityEditor.EditorApplication.delayCall -= ApplyValidatedProperties;
+            if (this == null)
+                return;
+
             Runtime.OnValidate();
         }
+#endif
 
         internal static bool IsCompatibleMaterial(Material candidate, out string failure)
         {
@@ -619,6 +639,9 @@ namespace BabyCheese.Lottie
 
         internal void ReleaseResourcesForAssemblyReload()
         {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.delayCall -= ApplyValidatedProperties;
+#endif
             runtime?.ReleaseResourcesForAssemblyReload();
             worldSurface?.ReleaseResources();
         }

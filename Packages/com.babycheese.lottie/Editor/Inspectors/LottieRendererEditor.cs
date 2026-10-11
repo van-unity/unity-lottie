@@ -167,7 +167,7 @@ namespace BabyCheese.Lottie.Editor
             }
             else if (propertiesChanged && renderer.DebugController == null)
             {
-                // OnValidate rebuilds the backend; restore the inspected preview frame.
+                // Keep the inspected preview frame for the deferred backend rebuild.
                 if (renderer.LoopMode != previousLoopMode)
                     previewClock = previewSeconds;
                 renderer.SeekSeconds(previewSeconds);

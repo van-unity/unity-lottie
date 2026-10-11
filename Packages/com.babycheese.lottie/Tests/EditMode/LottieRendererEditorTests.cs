@@ -1,7 +1,9 @@
 using System;
+using System.Collections;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
 
 namespace BabyCheese.Lottie.Tests
@@ -89,8 +91,8 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(renderer.Asset, Is.SameAs(asset));
         }
 
-        [Test]
-        public void SerializedAssetSwapClearsThePreviousEmbeddedController()
+        [UnityTest]
+        public IEnumerator SerializedAssetSwapClearsThePreviousEmbeddedController()
         {
             CreateStateMachineSource();
             replacementAsset = ScriptableObject.CreateInstance<LottieAsset>();
@@ -107,6 +109,22 @@ namespace BabyCheese.Lottie.Tests
             var serialized = new SerializedObject(renderer);
             serialized.FindProperty("asset").objectReferenceValue = replacementAsset;
             serialized.ApplyModifiedPropertiesWithoutUndo();
+
+            bool validationCycleCompleted = false;
+            void MarkValidationCycleCompleted() => validationCycleCompleted = true;
+            EditorApplication.delayCall += MarkValidationCycleCompleted;
+            try
+            {
+                double validationDeadline = EditorApplication.timeSinceStartup + 5d;
+                while (!validationCycleCompleted &&
+                       EditorApplication.timeSinceStartup < validationDeadline)
+                    yield return null;
+                Assert.That(validationCycleCompleted, Is.True, "The editor validation callback did not run.");
+            }
+            finally
+            {
+                EditorApplication.delayCall -= MarkValidationCycleCompleted;
+            }
 
             Assert.That(renderer.Asset, Is.SameAs(replacementAsset));
             Assert.That(renderer.SelectedEmbeddedStateMachineId, Is.Empty);

@@ -261,7 +261,7 @@ namespace BabyCheese.Lottie.Tests
             Canvas.ForceUpdateCanvases();
             camera.Render();
             yield return null;
-            int uniqueBatches = UnityStats.batches;
+            int uniqueBatches = UnityStats.drawCalls;
             int uniqueSetPasses = UnityStats.setPassCalls;
 
             for (int index = 0; index < renderers.Length; index++)
@@ -269,7 +269,7 @@ namespace BabyCheese.Lottie.Tests
             Canvas.ForceUpdateCanvases();
             camera.Render();
             yield return null;
-            int sharedBatches = UnityStats.batches;
+            int sharedBatches = UnityStats.drawCalls;
             int sharedSetPasses = UnityStats.setPassCalls;
 
             Assert.That(uniqueBatches, Is.GreaterThan(sharedBatches));

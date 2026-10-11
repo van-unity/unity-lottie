@@ -54,11 +54,9 @@ namespace BabyCheese.Lottie.Editor
         }
 
         [OnOpenAsset]
-        private static bool OpenControllerAsset(int instanceId, int line)
+        private static bool OpenControllerAsset(EntityId entityId, int line)
         {
-#pragma warning disable CS0618
-            if (EditorUtility.InstanceIDToObject(instanceId) is not LottieAnimatorController source)
-#pragma warning restore CS0618
+            if (EditorUtility.EntityIdToObject(entityId) is not LottieAnimatorController source)
                 return false;
             Open(source);
             return true;

@@ -2,8 +2,8 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Reflection;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
@@ -433,6 +433,8 @@ namespace BabyCheese.Lottie.Tests
             var controller = ScriptableObject.CreateInstance<LottieAnimatorController>();
             var gameObject = new GameObject("Lottie Animator serialized ownership test");
             var renderer = gameObject.AddComponent<LottieRenderer>();
+            bool validationCycleCompleted = false;
+            void MarkValidationCycleCompleted() => validationCycleCompleted = true;
             try
             {
                 LottieAnimatorState state = AddState(controller, stateMotion, "State");
@@ -443,29 +445,31 @@ namespace BabyCheese.Lottie.Tests
                 renderer.Advance(0.4f);
                 Assert.That(renderer.CurrentState, Is.SameAs(state));
 
-                FieldInfo controllerField = typeof(LottieRenderer).GetField(
-                    "controller",
-                    BindingFlags.Instance | BindingFlags.NonPublic);
-                FieldInfo assetField = typeof(LottieRenderer).GetField(
-                    "asset",
-                    BindingFlags.Instance | BindingFlags.NonPublic);
-                MethodInfo onValidate = typeof(LottieRenderer).GetMethod(
-                    "OnValidate",
-                    BindingFlags.Instance | BindingFlags.NonPublic);
-                Assert.That(controllerField, Is.Not.Null);
-                Assert.That(assetField, Is.Not.Null);
-                Assert.That(onValidate, Is.Not.Null);
-
-                controllerField.SetValue(renderer, null);
-                onValidate.Invoke(renderer, null);
+                var serialized = new SerializedObject(renderer);
+                serialized.FindProperty("controller").objectReferenceValue = null;
+                Assert.That(serialized.ApplyModifiedProperties(), Is.True);
+                EditorApplication.delayCall += MarkValidationCycleCompleted;
+                double validationDeadline = EditorApplication.timeSinceStartup + 5d;
+                while (!validationCycleCompleted &&
+                       EditorApplication.timeSinceStartup < validationDeadline)
+                    yield return null;
+                Assert.That(validationCycleCompleted, Is.True, "The editor validation callback did not run.");
                 Assert.That(renderer.Controller, Is.Null);
                 Assert.That(renderer.CurrentState, Is.Null);
                 Assert.That(renderer.IsPlaying, Is.False);
                 Assert.That(renderer.Asset, Is.SameAs(stateMotion));
                 Assert.That(renderer.TimeSeconds, Is.Zero.Within(0.00001f));
 
-                assetField.SetValue(renderer, directMotion);
-                onValidate.Invoke(renderer, null);
+                validationCycleCompleted = false;
+                serialized.Update();
+                serialized.FindProperty("asset").objectReferenceValue = directMotion;
+                Assert.That(serialized.ApplyModifiedProperties(), Is.True);
+                EditorApplication.delayCall += MarkValidationCycleCompleted;
+                validationDeadline = EditorApplication.timeSinceStartup + 5d;
+                while (!validationCycleCompleted &&
+                       EditorApplication.timeSinceStartup < validationDeadline)
+                    yield return null;
+                Assert.That(validationCycleCompleted, Is.True, "The editor validation callback did not run.");
                 Assert.That(renderer.Asset, Is.SameAs(directMotion));
                 Assert.That(renderer.CurrentState, Is.Null);
                 Assert.That(renderer.IsPlaying, Is.False);
@@ -474,6 +478,7 @@ namespace BabyCheese.Lottie.Tests
             }
             finally
             {
+                EditorApplication.delayCall -= MarkValidationCycleCompleted;
                 Object.Destroy(gameObject);
                 Object.Destroy(controller);
                 Object.Destroy(stateMotion);

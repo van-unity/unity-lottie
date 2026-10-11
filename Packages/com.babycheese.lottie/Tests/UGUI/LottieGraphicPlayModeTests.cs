@@ -301,14 +301,14 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(graphics[1].LayoutDirtyCount, Is.EqualTo(siblingLayoutDirties));
             int siblingDirtyDelta = graphics[1].MeshSubmissionCount - siblingSubmissions;
             Assert.That(
-                UnityStats.batches,
+                UnityStats.drawCalls,
                 Is.LessThanOrEqualTo(7),
                 "Synchronized unmasked instances exceeded the Task 1 Canvas batch baseline.");
             Assert.That(
                 UnityStats.setPassCalls,
                 Is.LessThanOrEqualTo(7),
                 "Synchronized unmasked instances exceeded the Task 1 SetPass baseline.");
-            int synchronizedBatches = UnityStats.batches;
+            int synchronizedBatches = UnityStats.drawCalls;
             int synchronizedSetPasses = UnityStats.setPassCalls;
 
             for (var index = 0; index < instanceCount; index++)
@@ -321,7 +321,7 @@ namespace BabyCheese.Lottie.Tests
             for (var index = 1; index < instanceCount; index++)
                 Assert.That(firstChunks[index].material, Is.SameAs(sharedMaterial));
             Assert.That(
-                UnityStats.batches,
+                UnityStats.drawCalls,
                 Is.LessThanOrEqualTo(7),
                 "Independent timing introduced a Canvas batch break without distinct GPU state.");
             Assert.That(
@@ -335,7 +335,7 @@ namespace BabyCheese.Lottie.Tests
                 $"UGUI_TASK7_MANAGED25 instances={instanceCount};gc={allocated};" +
                 $"loop_ms={stopwatch.Elapsed.TotalMilliseconds:F3};" +
                 $"sync_batches={synchronizedBatches};sync_setpasses={synchronizedSetPasses};" +
-                $"independent_batches={UnityStats.batches};" +
+                $"independent_batches={UnityStats.drawCalls};" +
                 $"independent_setpasses={UnityStats.setPassCalls};shared_arena_mesh_material=1;" +
                 $"sibling_dirty_delta={siblingDirtyDelta}");
         }

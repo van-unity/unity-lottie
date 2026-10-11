@@ -776,18 +776,15 @@ namespace BabyCheese.Lottie
 
         internal void OnValidate()
         {
-            if (!Application.isPlaying && embeddedControllerSourceAsset != null &&
-                embeddedControllerSourceAsset != asset)
-            {
-                selectedEmbeddedController = null;
-                embeddedControllerSourceAsset = null;
-                embeddedStateMachineId = string.Empty;
-            }
             RestoreEmbeddedStateMachineSelection();
             if (!Application.isPlaying)
             {
                 if (isActiveAndEnabled)
+                {
+                    float previewTime = preparedAsset == asset ? timeSeconds : 0f;
                     Prepare();
+                    SeekSeconds(previewTime);
+                }
                 return;
             }
 
@@ -2052,6 +2049,13 @@ namespace BabyCheese.Lottie
 
         private void RestoreEmbeddedStateMachineSelection()
         {
+            if (!Application.isPlaying && embeddedControllerSourceAsset != null &&
+                embeddedControllerSourceAsset != asset)
+            {
+                selectedEmbeddedController = null;
+                embeddedControllerSourceAsset = null;
+                embeddedStateMachineId = string.Empty;
+            }
             if (controller != null || string.IsNullOrEmpty(embeddedStateMachineId))
                 return;
             LottieAsset source = embeddedControllerSourceAsset != null
