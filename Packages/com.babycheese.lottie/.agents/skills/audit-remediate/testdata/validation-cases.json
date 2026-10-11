@@ -1,0 +1,50 @@
+[
+  {
+    "name": "remove-worker-only-cheapest-routing",
+    "path": "references/model-routing.md",
+    "find": "Only implementation workers use the cheapest eligible",
+    "replace": "Every role may use the cheapest eligible"
+  },
+  {
+    "name": "break-claude-canonical-route",
+    "path": "CLAUDE_ADAPTER",
+    "find": "../../../.agents/skills/audit-remediate/SKILL.md",
+    "replace": "../../../.agents/skills/missing/SKILL.md"
+  },
+  {
+    "name": "add-unsafe-dashboard-sink",
+    "path": "assets/progress.html",
+    "find": "</body>",
+    "replace": "<script>document.body.innerHTML = location.hash;</script></body>"
+  },
+  {
+    "name": "remove-confirmation-gate",
+    "path": "references/git-lifecycle.md",
+    "find": "Only an explicit response approving this completed run authorizes integration.",
+    "replace": "The workflow may integrate when verification passes."
+  },
+  {
+    "name": "restore-competing-task-authority",
+    "path": "references/artifacts-dashboard.md",
+    "find": "`tasks.json` is forbidden",
+    "replace": "`tasks.json` is optional"
+  },
+  {
+    "name": "hide-complete-workflow",
+    "path": "references/artifacts-dashboard.md",
+    "find": "`tasks[]` is the complete workflow graph",
+    "replace": "`tasks[]` is the implementation task graph"
+  },
+  {
+    "name": "remove-deterministic-planner-gate",
+    "path": "references/context-contracts.md",
+    "find": "deterministic parser/schema",
+    "replace": "semantic orchestrator review"
+  },
+  {
+    "name": "restore-provider-selector-blocker",
+    "path": "references/model-routing.md",
+    "find": "Absence of a separate provider selector is not a\nblocker",
+    "replace": "Absence of a separate provider selector blocks the workflow"
+  }
+]

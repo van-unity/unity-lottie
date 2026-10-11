@@ -1,0 +1,6 @@
+interface:
+  display_name: "Deliver Change"
+  short_description: "Plan, implement, and verify an intentional change"
+  default_prompt: "Use $deliver-change to refactor the named feature without changing its behavior."
+policy:
+  allow_implicit_invocation: false

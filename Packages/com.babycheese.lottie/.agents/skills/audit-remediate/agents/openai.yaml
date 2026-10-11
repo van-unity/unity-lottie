@@ -1,0 +1,6 @@
+interface:
+  display_name: "Audit and Remediate"
+  short_description: "Audit, fix, and independently verify a scope"
+  default_prompt: "Use $audit-remediate to audit and remediate the business logic in this repository."
+policy:
+  allow_implicit_invocation: false

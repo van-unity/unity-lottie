@@ -4,7 +4,8 @@
 
 The imported `AGENTS.md` is mandatory for this project.
 
-Keep the active instruction context focused on the task and the gates in `AGENTS.md`. When you trim or lose context, re-read this file and emit the Pre-Change Gate again before editing.
+Follow every gate in `AGENTS.md`; they are requirements, not optional style guidance.
 
-If standards compliance requires a broad rewrite, ask for permission before doing it.
+After trimming or losing context, re-read `AGENTS.md` and emit the Pre-Change Gate again before resuming non-trivial work.
 
+Do not perform any broad rewrite unless the user explicitly requested or approved it.

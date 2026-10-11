@@ -1,0 +1,50 @@
+[
+  {
+    "name": "adapter-routing",
+    "path": "CLAUDE_ADAPTER",
+    "find": "../../../.agents/skills/deliver-change/SKILL.md",
+    "replace": "../../../nearby/SKILL.md"
+  },
+  {
+    "name": "explicit-only",
+    "path": "agents/openai.yaml",
+    "find": "allow_implicit_invocation: false",
+    "replace": "allow_implicit_invocation: true"
+  },
+  {
+    "name": "orchestrator-boundary",
+    "path": "SKILL.md",
+    "find": "Do not edit product files\nyourself.",
+    "replace": "You may edit product files yourself."
+  },
+  {
+    "name": "mode-removal-proof",
+    "path": "references/modes.md",
+    "find": "absence/dead-reference proof",
+    "replace": "successful build"
+  },
+  {
+    "name": "unjustified-routing",
+    "path": "references/model-routing.md",
+    "find": "Only implementation workers choose the\nleast costly eligible model and effort",
+    "replace": "All roles choose the cheapest route"
+  },
+  {
+    "name": "commit-count",
+    "path": "references/git-lifecycle.md",
+    "find": "exactly one task commit",
+    "replace": "any number of task commits"
+  },
+  {
+    "name": "competing-task-owner",
+    "path": "references/artifacts-dashboard.md",
+    "find": "`plan.json`, `tasks.json`, Markdown, events, dashboard state, chat, and\nagent prose are forbidden as parallel execution owners.",
+    "replace": "`tasks.json` may repair the implementation ledger."
+  },
+  {
+    "name": "restore-provider-selector-blocker",
+    "path": "references/model-routing.md",
+    "find": "Absence of a provider selector alone never blocks",
+    "replace": "Absence of a provider selector always blocks"
+  }
+]

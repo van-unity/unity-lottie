@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline'; img-src 'self' data:">
+  <title>Deliver Change Progress</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    body { margin: 0; background: #0b1020; color: #dce7ff; }
+    main { width: min(1100px, calc(100% - 32px)); margin: 24px auto 48px; }
+    h1 { margin-bottom: 4px; font-size: 24px; }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    .muted { color: #91a1c0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+    .card { margin-top: 14px; padding: 16px; border: 1px solid #293653; border-radius: 10px; background: #111a2e; }
+    .label { color: #91a1c0; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+    .value { margin-top: 5px; overflow-wrap: anywhere; }
+    .ok { color: #67e8a7; }
+    .warn { color: #fcd66d; }
+    .bad { color: #ff8585; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 9px 7px; border-bottom: 1px solid #293653; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    th { color: #91a1c0; }
+    ul { margin: 0; padding-left: 20px; }
+    #status { margin-top: 8px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Deliver Change Progress</h1>
+  <div id="status" class="muted">Waiting for local state…</div>
+
+  <section class="card">
+    <h2>Run</h2>
+    <div class="grid">
+      <div><div class="label">Intent</div><div id="intent" class="value">—</div></div>
+      <div><div class="label">Mode</div><div id="mode" class="value">—</div></div>
+      <div><div class="label">Phase</div><div id="phase" class="value">—</div></div>
+      <div><div class="label">State</div><div id="run-state" class="value">—</div></div>
+      <div><div class="label">Branch</div><div id="branch" class="value">—</div></div>
+      <div><div class="label">Base</div><div id="base" class="value">—</div></div>
+      <div><div class="label">Ledger revision</div><div id="revision" class="value">—</div></div>
+      <div><div class="label">Active tasks</div><div id="active-task" class="value">—</div></div>
+      <div><div class="label">Exact next action</div><div id="next-action" class="value">—</div></div>
+      <div><div class="label">Last update</div><div id="updated" class="value">—</div></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Budget</h2>
+    <div id="budget" class="grid"></div>
+  </section>
+
+  <section class="card">
+    <h2>Tasks</h2>
+    <table>
+      <thead><tr><th>ID</th><th>Task</th><th>Status</th><th>Provider · model · effort</th><th>Attempts</th><th>Commit</th><th>Verification</th></tr></thead>
+      <tbody id="tasks"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Verification</h2>
+    <div id="verification" class="value muted">Not recorded</div>
+  </section>
+
+  <section class="card">
+    <h2>Blockers</h2>
+    <ul id="blockers"><li>None</li></ul>
+  </section>
+</main>
+<script>
+(() => {
+  "use strict";
+  let lastGood = null;
+  const byId = id => document.getElementById(id);
+  const set = (id, value) => { byId(id).textContent = value == null || value === "" ? "—" : String(value); };
+  const cell = value => {
+    const node = document.createElement("td");
+    node.textContent = value == null || value === "" ? "—" : String(value);
+    return node;
+  };
+  const field = (label, value) => {
+    const box = document.createElement("div");
+    const key = document.createElement("div");
+    key.className = "label";
+    key.textContent = label;
+    const data = document.createElement("div");
+    data.className = "value";
+    data.textContent = value == null ? "unknown" : String(value);
+    box.append(key, data);
+    return box;
+  };
+  const providerValue = task => task.provider ?? (task.providerSource === "host_bound" ? "host-bound" : null);
+  const modelValue = task => task.model ?? (task.bindingMode === "inherited" ? "inherited from orchestrator" : null);
+  const valid = state => state && state.schemaVersion === 3 && state.run && typeof state.run === "object" && Array.isArray(state.run.activeTaskIds) && Array.isArray(state.findings) && Array.isArray(state.tasks) && Array.isArray(state.events) && Array.isArray(state.blockers) && state.budget && typeof state.budget === "object";
+  const render = state => {
+    if (!valid(state)) throw new Error("invalid state shape");
+    lastGood = state;
+    set("intent", state.run.intent);
+    set("mode", state.run.mode);
+    set("phase", state.run.phase);
+    set("run-state", state.run.status);
+    set("branch", state.run.branch);
+    set("base", state.run.baseCommit);
+    set("revision", state.run.ledgerRevision);
+    set("active-task", state.run.activeTaskIds.length ? state.run.activeTaskIds.join(", ") : null);
+    set("next-action", state.run.nextAction);
+    set("updated", state.run.updatedAt);
+
+    const budget = byId("budget");
+    budget.replaceChildren();
+    for (const [label, value] of Object.entries(state.budget)) budget.append(field(label, value));
+
+    const tasks = byId("tasks");
+    tasks.replaceChildren();
+    for (const task of state.tasks) {
+      const row = document.createElement("tr");
+      row.append(
+        cell(task.id), cell(task.title), cell(task.status),
+        cell([providerValue(task), modelValue(task), task.effort, task.bindingMode, task.bindingAssurance, task.routingReason].filter(Boolean).join(" · ")),
+        cell(task.attempts), cell(task.commit), cell(task.verification)
+      );
+      tasks.append(row);
+    }
+    if (state.tasks.length === 0) {
+      const row = document.createElement("tr");
+      const empty = cell("No tasks yet");
+      empty.colSpan = 7;
+      row.append(empty);
+      tasks.append(row);
+    }
+
+    set("verification", state.verification || "Not recorded");
+    const blockers = byId("blockers");
+    blockers.replaceChildren();
+    const values = state.blockers.length ? state.blockers : ["None"];
+    for (const value of values) {
+      const item = document.createElement("li");
+      item.textContent = typeof value === "string" ? value : JSON.stringify(value);
+      blockers.append(item);
+    }
+    byId("status").className = "ok";
+    byId("status").textContent = "Live local state loaded";
+  };
+  window.__ARQAT_DELIVERY_LOAD__ = encoded => {
+    try {
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) throw new Error("invalid transport");
+      render(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded), char => char.charCodeAt(0)))));
+    } catch (error) {
+      byId("status").className = "bad";
+      byId("status").textContent = "State update rejected; showing " + (lastGood ? "last good view" : "no data") + ".";
+    }
+  };
+  const reload = () => {
+    const prior = byId("state-loader");
+    if (prior) prior.remove();
+    const script = document.createElement("script");
+    script.id = "state-loader";
+    script.src = "state.js?refresh=" + Date.now();
+    script.onerror = () => {
+      byId("status").className = "warn";
+      byId("status").textContent = "Waiting for refresh; showing " + (lastGood ? "last good view" : "no data") + ".";
+    };
+    document.body.append(script);
+  };
+  reload();
+  setInterval(reload, 2000);
+})();
+</script>
+</body>
+</html>

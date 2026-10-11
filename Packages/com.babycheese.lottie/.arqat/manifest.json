@@ -1,0 +1,286 @@
+{
+  "tool": "arqat",
+  "schemaVersion": 2,
+  "toolVersion": "0.0.0-dev",
+  "templateVersion": "14",
+  "preset": "unity-package",
+  "installedAt": "2026-07-29T19:58:41.355441Z",
+  "updatedAt": "2026-09-05T09:03:09.071647Z",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:487439a164dee3ae5615dc8499d252022fe84342d390ee5e35c2195f1dc4718b"
+    },
+    {
+      "path": "CLAUDE.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:b2a136a67820ffd34cbe94efa3b278d6f33122c5bf018b520c397479f4fa9915"
+    },
+    {
+      "path": "GEMINI.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:f4d2720a7295a1af5b1d46e9afa1776951da7fe331fec50918ed5a9871589042"
+    },
+    {
+      "path": "coding-standards.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:19512a6596f44b0b8f892eee3cbf2eba9df051acb1aad5ed447845a717825a2f"
+    },
+    {
+      "path": ".agents/skills/audit-remediate/SKILL.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:beeb55fea052dcf4c98c6c8f2272e2906d104f07756c22001ef734d9a5ce1d08"
+    },
+    {
+      "path": ".agents/skills/audit-remediate/agents/openai.yaml",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:d3a9c2b9d4c4ff9c2edbd13136bdacde99c398d028ab748fddf0b69f31649491"
+    },
+    {
+      "path": ".agents/skills/audit-remediate/assets/progress.html",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:143e8ee808f1cf7a53657dd3fae1db5dedf512e344553514986f3c341ec4dee8"
+    },
+    {
+      "path": ".agents/skills/audit-remediate/references/artifacts-dashboard.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:9be8b165ef983e37f256064f94beb030d4837098cdf33176a79a391f9f0435e7"
+    },
+    {
+      "path": ".agents/skills/audit-remediate/references/context-contracts.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:c5ebeeceb5a8277034342e231b999963cda812512264e42a87e97bdfb69eb28d"
+    },
+    {
+      "path": ".agents/skills/audit-remediate/references/git-lifecycle.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:121cd531502a4b47b233540766b1ab29362a8d2df6ebae6bbafb4ae4a83ae657"
+    },
+    {
+      "path": ".agents/skills/audit-remediate/references/model-routing.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:7f07b4eba84109e95b6ffd6797b9ab4a7e6566b5b482593bfce908ad9a1eea00"
+    },
+    {
+      "path": ".agents/skills/audit-remediate/references/workflow.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:3e7b235cc0165fb8352f76b81086661916c4fbe24980303454f30f861447a9bb"
+    },
+    {
+      "path": ".agents/skills/audit-remediate/scripts/validate_skill.py",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:aa27df73d126e21cd3c01c7aff6236c513558336ef1889ba9eb847c7a8360974"
+    },
+    {
+      "path": ".agents/skills/audit-remediate/testdata/sample-state.json",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:e86dd4645741942884908dec403ea4e42d7a883cb1349fa5ed707c826c370777"
+    },
+    {
+      "path": ".agents/skills/audit-remediate/testdata/validation-cases.json",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:a1735dec7a7e5c8752eb1f3454afc23f25dd28ac04b3886c68f8be04b2cf4f19"
+    },
+    {
+      "path": ".claude/skills/audit-remediate/SKILL.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:0bf717b1b095b112d65a564b6eb011e02a0ca1041318c93ae63ae0057ea8af63"
+    },
+    {
+      "path": ".agents/skills/deliver-change/SKILL.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:6eae41fd067ea731df2d70f78b44878caed982045793e78baeb9b0abfcdc8527"
+    },
+    {
+      "path": ".agents/skills/deliver-change/agents/openai.yaml",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:e07675a9fd6e171469a1d0aacd7a5f53b87a593c327371e88796690dab41dd5b"
+    },
+    {
+      "path": ".agents/skills/deliver-change/assets/progress.html",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:b33e37ef3383d82c37dc75a65372230acab0144f2b102fd975851d763484ec95"
+    },
+    {
+      "path": ".agents/skills/deliver-change/references/artifacts-dashboard.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:3086eec5e91b293e33c7062cbfbc5a75413e909925fe7ef1ce9e8275bf20a185"
+    },
+    {
+      "path": ".agents/skills/deliver-change/references/context-contracts.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:88fc9e933ae4bead4e6cc0f9f4203e5bc0ce391de8a9f7e59796e3af1b81b8c5"
+    },
+    {
+      "path": ".agents/skills/deliver-change/references/git-lifecycle.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:d4bf5efe5206887a2fc8b8f166438512182f663403c6588d0344b4f191f1a2e3"
+    },
+    {
+      "path": ".agents/skills/deliver-change/references/model-routing.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:dbf0da394b7b342f3605e80451d65675517ebef27e92f44e01b1c83edf04ead0"
+    },
+    {
+      "path": ".agents/skills/deliver-change/references/modes.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:34ce1efb7bad410c32c1d89aa628f86a02edba7b91190f5a7c66d27da472809b"
+    },
+    {
+      "path": ".agents/skills/deliver-change/references/workflow.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:0cdd021a3bc26c76521d162cfa2422d79328321c0eba0932836c4d0e8d4b4e90"
+    },
+    {
+      "path": ".agents/skills/deliver-change/scripts/validate_skill.py",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:b79aeafbb2c2c4ec04e895a5fd5e2b88faff2115bb49a740280bbf60162053e4"
+    },
+    {
+      "path": ".agents/skills/deliver-change/testdata/sample-state.json",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:a66a55b20bd94f1c41f950fab9447b4ef4abbccd35eb5cc9c02cf0a7c30049bb"
+    },
+    {
+      "path": ".agents/skills/deliver-change/testdata/validation-cases.json",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:8f970d4974fc0e9d283819ba09394ea302c6af63b7ebc178573dad495050493a"
+    },
+    {
+      "path": ".claude/skills/deliver-change/SKILL.md",
+      "mode": "file",
+      "createdByArqat": true,
+      "contentHash": "sha256:0cfc11cb52cf530a9203c499ed623df4b7eb26a69a436e41a5244a32699edcd4"
+    },
+    {
+      "path": ".geminiignore",
+      "mode": "marked-block",
+      "createdByArqat": true,
+      "contentHash": "sha256:2d6c8f24f58c078822c8803841b9b9dcb5107e41d9483ee2a47a79f505b80c2a"
+    },
+    {
+      "path": ".claude/settings.json",
+      "mode": "json-rules",
+      "createdByArqat": true,
+      "ownedRules": [
+        "Read(/Library/**)",
+        "Edit(/Library/**)",
+        "Read(/Temp/**)",
+        "Edit(/Temp/**)",
+        "Read(/Obj/**)",
+        "Edit(/Obj/**)",
+        "Read(/Logs/**)",
+        "Edit(/Logs/**)",
+        "Read(/.upm/**)",
+        "Edit(/.upm/**)",
+        "Read(/.vs/**)",
+        "Edit(/.vs/**)",
+        "Read(/.idea/**)",
+        "Edit(/.idea/**)",
+        "Read(/TestResults/**)",
+        "Edit(/TestResults/**)",
+        "Read(/CoverageReport/**)",
+        "Edit(/CoverageReport/**)",
+        "Read(/*.csproj)",
+        "Edit(/*.csproj)",
+        "Read(/*.sln)",
+        "Edit(/*.sln)",
+        "Read(/*.user)",
+        "Edit(/*.user)",
+        "Read(/*.booproj)",
+        "Edit(/*.booproj)",
+        "Read(/*.pidb)",
+        "Edit(/*.pidb)",
+        "Read(/*.svd)",
+        "Edit(/*.svd)",
+        "Read(/*.pdb)",
+        "Edit(/*.pdb)",
+        "Read(/*.mdb)",
+        "Edit(/*.mdb)",
+        "Read(/*.opendb)",
+        "Edit(/*.opendb)",
+        "Read(/*.VC.db)",
+        "Edit(/*.VC.db)",
+        "Read(/*.tgz)",
+        "Edit(/*.tgz)",
+        "Read(/*.unitypackage)",
+        "Edit(/*.unitypackage)"
+      ],
+      "expectedRules": [
+        "Read(/Library/**)",
+        "Edit(/Library/**)",
+        "Read(/Temp/**)",
+        "Edit(/Temp/**)",
+        "Read(/Obj/**)",
+        "Edit(/Obj/**)",
+        "Read(/Logs/**)",
+        "Edit(/Logs/**)",
+        "Read(/.upm/**)",
+        "Edit(/.upm/**)",
+        "Read(/.vs/**)",
+        "Edit(/.vs/**)",
+        "Read(/.idea/**)",
+        "Edit(/.idea/**)",
+        "Read(/TestResults/**)",
+        "Edit(/TestResults/**)",
+        "Read(/CoverageReport/**)",
+        "Edit(/CoverageReport/**)",
+        "Read(/*.csproj)",
+        "Edit(/*.csproj)",
+        "Read(/*.sln)",
+        "Edit(/*.sln)",
+        "Read(/*.user)",
+        "Edit(/*.user)",
+        "Read(/*.booproj)",
+        "Edit(/*.booproj)",
+        "Read(/*.pidb)",
+        "Edit(/*.pidb)",
+        "Read(/*.svd)",
+        "Edit(/*.svd)",
+        "Read(/*.pdb)",
+        "Edit(/*.pdb)",
+        "Read(/*.mdb)",
+        "Edit(/*.mdb)",
+        "Read(/*.opendb)",
+        "Edit(/*.opendb)",
+        "Read(/*.VC.db)",
+        "Edit(/*.VC.db)",
+        "Read(/*.tgz)",
+        "Edit(/*.tgz)",
+        "Read(/*.unitypackage)",
+        "Edit(/*.unitypackage)"
+      ],
+      "createdPermissions": true,
+      "createdDenyList": true
+    }
+  ]
+}

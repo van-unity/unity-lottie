@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Arqat Audit Progress</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background: #0a0d12; color: #e8edf5; }
+    body { margin: 0; min-width: 720px; }
+    main { max-width: 1500px; margin: 0 auto; padding: 28px; }
+    h1 { margin: 0; font-size: 24px; }
+    h2 { margin: 0 0 14px; font-size: 15px; color: #a9b9d0; text-transform: uppercase; letter-spacing: .08em; }
+    .top { display: flex; gap: 20px; justify-content: space-between; align-items: flex-start; margin-bottom: 22px; }
+    .muted { color: #8fa0b7; }
+    .status { border: 1px solid #35455c; border-radius: 999px; padding: 7px 12px; color: #a9d6ff; background: #101a27; }
+    .stale { color: #ffcb6b; }
+    .error { color: #ff8f9a; }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .card, section { background: #111721; border: 1px solid #263246; border-radius: 12px; }
+    .card { padding: 14px; }
+    .label { color: #8fa0b7; font-size: 12px; }
+    .value { margin-top: 6px; font-size: 17px; overflow-wrap: anywhere; }
+    section { padding: 18px; margin-top: 14px; overflow: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 10px 9px; border-bottom: 1px solid #263246; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    th { color: #8fa0b7; font-weight: 600; white-space: nowrap; }
+    tr:last-child td { border-bottom: 0; }
+    .empty { color: #687991; padding: 8px 0; }
+    ul { margin: 0; padding-left: 20px; }
+    li { margin: 6px 0; }
+    @media (max-width: 980px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="top">
+      <div>
+        <h1>Audit and remediation</h1>
+        <div id="scope" class="muted">Waiting for run state…</div>
+      </div>
+      <div>
+        <div id="status" class="status">loading</div>
+        <div id="freshness" class="muted" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card"><div class="label">Phase</div><div id="phase" class="value">—</div></div>
+      <div class="card"><div class="label">Branch</div><div id="branch" class="value">—</div></div>
+      <div class="card"><div class="label">Calls</div><div id="calls" class="value">—</div></div>
+      <div class="card"><div class="label">Tokens / proxy</div><div id="tokens" class="value">—</div></div>
+      <div class="card"><div class="label">Ledger revision</div><div id="ledger-revision" class="value">—</div></div>
+      <div class="card"><div class="label">Next action</div><div id="next-action" class="value">—</div></div>
+    </div>
+
+    <section>
+      <h2>Run</h2>
+      <table><tbody id="run"></tbody></table>
+    </section>
+    <section>
+      <h2>Complete workflow</h2>
+      <table>
+        <thead><tr><th>Task / kind</th><th>Status</th><th>Depends</th><th>Role / agent</th><th>Provider / model / effort</th><th>Why</th><th>Attempt</th><th>Timing</th><th>Context / tokens</th><th>Reuse / contention</th><th>Commit / evidence</th><th>Verification / blocker</th></tr></thead>
+        <tbody id="tasks"></tbody>
+      </table>
+      <div id="tasks-empty" class="empty">No tasks yet.</div>
+    </section>
+    <section>
+      <h2>Findings</h2>
+      <table>
+        <thead><tr><th>Finding</th><th>Severity</th><th>Status</th><th>Evidence</th></tr></thead>
+        <tbody id="findings"></tbody>
+      </table>
+      <div id="findings-empty" class="empty">No findings yet.</div>
+    </section>
+    <section>
+      <h2>Blockers</h2>
+      <ul id="blockers"></ul>
+      <div id="blockers-empty" class="empty">No blockers.</div>
+    </section>
+    <section>
+      <h2>Recent events</h2>
+      <ul id="events"></ul>
+      <div id="events-empty" class="empty">No events yet.</div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+      let lastGoodAt = null;
+      let stateSource = null;
+
+      const byId = (id) => document.getElementById(id);
+      const value = (item) => item === null || item === undefined || item === "" ? "—" : String(item);
+      const providerValue = (task) => task.provider ?? (task.providerSource === "host_bound" ? "host-bound" : null);
+      const modelValue = (task) => task.model ?? (task.bindingMode === "inherited" ? "inherited from orchestrator" : null);
+      const joined = (items) => Array.isArray(items) && items.length ? items.map(value).join(", ") : "—";
+      const make = (tag, text, className) => {
+        const node = document.createElement(tag);
+        node.textContent = value(text);
+        if (className) node.className = className;
+        return node;
+      };
+      const clear = (node) => {
+        while (node.firstChild) node.removeChild(node.firstChild);
+      };
+      const cell = (row, text) => row.appendChild(make("td", text));
+      const setEmpty = (name, empty) => {
+        byId(name + "-empty").hidden = !empty;
+      };
+      const metric = (actual, fallback) => actual === null || actual === undefined ? fallback : value(actual);
+
+      const validate = (state) => {
+        if (!state || state.schemaVersion !== 3 || !state.run || !state.budget ||
+            !Number.isInteger(state.run.ledgerRevision) || !Array.isArray(state.run.activeTaskIds) ||
+            typeof state.run.nextAction !== "string") {
+          throw new Error("unsupported state shape");
+        }
+        for (const key of ["findings", "tasks", "events", "blockers"]) {
+          if (!Array.isArray(state[key])) throw new Error("invalid " + key);
+        }
+        return state;
+      };
+
+      const renderRun = (state) => {
+        const body = byId("run");
+        clear(body);
+        const rows = [
+          ["Run ID", state.run.id], ["Repository", state.run.repository],
+          ["Base commit", state.run.baseCommit], ["Created", state.run.createdAt],
+          ["Updated", state.run.updatedAt], ["Active tasks", joined(state.run.activeTaskIds)],
+          ["Next action", state.run.nextAction]
+        ];
+        for (const pair of rows) {
+          const row = document.createElement("tr");
+          row.appendChild(make("th", pair[0]));
+          cell(row, pair[1]);
+          body.appendChild(row);
+        }
+      };
+
+      const renderTasks = (tasks) => {
+        const body = byId("tasks");
+        clear(body);
+        for (const task of tasks) {
+          const row = document.createElement("tr");
+          cell(row, value(task.id) + " · " + value(task.title) + " · " + value(task.kind));
+          cell(row, task.status);
+          cell(row, joined(task.dependsOn));
+          cell(row, value(task.role) + " · " + value(task.agentId));
+          cell(row, value(providerValue(task)) + " · " + value(task.capability) + " · " + value(modelValue(task)) + " · " + value(task.effort) + " · " + value(task.bindingMode) + " · " + value(task.bindingAssurance));
+          cell(row, task.routingReason);
+          cell(row, task.attempts);
+          cell(row, value(task.queueSeconds) + "s queue / " + value(task.elapsedSeconds) + "s wall");
+          cell(row, value(task.contextWords) + " words / " + value(task.contextBytes) + " bytes / " + metric(task.actualInputTokens, "input tokens unknown") + " / " + metric(task.actualOutputTokens, "output tokens unknown") + " / " + metric(task.cost, "cost unknown") + " " + value(task.currency));
+          cell(row, value(task.reuseId) + " / " + value(task.contention));
+          cell(row, value(task.commit) + " / " + joined(task.outputEvidence));
+          cell(row, value(task.verification) + " / " + value(task.blocker));
+          body.appendChild(row);
+        }
+        setEmpty("tasks", tasks.length === 0);
+      };
+
+      const renderFindings = (findings) => {
+        const body = byId("findings");
+        clear(body);
+        for (const finding of findings) {
+          const row = document.createElement("tr");
+          cell(row, value(finding.id) + " · " + value(finding.title));
+          cell(row, finding.severity);
+          cell(row, finding.status);
+          cell(row, joined(finding.evidenceIds));
+          body.appendChild(row);
+        }
+        setEmpty("findings", findings.length === 0);
+      };
+
+      const renderList = (id, items, format) => {
+        const list = byId(id);
+        clear(list);
+        for (const item of items.slice(-20)) list.appendChild(make("li", format(item)));
+        setEmpty(id, items.length === 0);
+      };
+
+      const render = (state) => {
+        byId("scope").textContent = value(state.run.scope);
+        byId("status").textContent = value(state.run.status);
+        byId("phase").textContent = value(state.run.phase);
+        byId("branch").textContent = value(state.run.branch);
+        byId("ledger-revision").textContent = value(state.run.ledgerRevision);
+        byId("next-action").textContent = value(state.run.nextAction);
+        byId("calls").textContent = value(state.budget.callsUsed) + " / " + value(state.budget.callsLimit);
+        const actual = state.budget.actualInputTokens === null && state.budget.actualOutputTokens === null
+          ? "tokens unknown"
+          : value(state.budget.actualInputTokens) + " in / " + value(state.budget.actualOutputTokens) + " out";
+        byId("tokens").textContent = actual + " · " + value(state.budget.contextWords) + " words · " + value(state.budget.contextBytes) + " bytes";
+        renderRun(state);
+        renderTasks(state.tasks);
+        renderFindings(state.findings);
+        renderList("blockers", state.blockers, (item) => typeof item === "string" ? item : value(item.message));
+        renderList("events", state.events, (item) => value(item.at) + " · " + value(item.kind) + " · " + value(item.message));
+        lastGoodAt = new Date();
+        const freshness = byId("freshness");
+        freshness.className = "muted";
+        freshness.textContent = "Live · updated " + value(state.run.updatedAt);
+      };
+
+      window.__ARQAT_AUDIT_LOAD__ = (encoded) => {
+        if (typeof encoded !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) throw new Error("invalid state transport");
+        const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+        const state = validate(JSON.parse(new TextDecoder().decode(bytes)));
+        render(state);
+      };
+
+      const markProblem = (message) => {
+        const freshness = byId("freshness");
+        freshness.className = lastGoodAt ? "stale" : "error";
+        freshness.textContent = (lastGoodAt ? "Stale · " : "Unavailable · ") + message;
+      };
+
+      const reload = () => {
+        if (stateSource) stateSource.remove();
+        stateSource = document.createElement("script");
+        stateSource.src = "state.js?refresh=" + Date.now();
+        stateSource.onerror = () => markProblem("waiting for state.js");
+        document.body.appendChild(stateSource);
+      };
+
+      reload();
+      window.setInterval(reload, 2000);
+    })();
+  </script>
+</body>
+</html>
