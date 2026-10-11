@@ -521,7 +521,7 @@ namespace BabyCheese.Lottie.Editor
                 pointer,
                 vectorExpected,
                 LottiePropertyKind.Transform,
-                false,
+                true,
                 0f,
                 destination);
 
@@ -619,7 +619,8 @@ namespace BabyCheese.Lottie.Editor
         private static void DiscoverShapeObject(
             JObject shape,
             string pointer,
-            List<PropertyPlan> destination)
+            List<PropertyPlan> destination,
+            bool repeaterTransform = false)
         {
             string shapeType = shape["ty"]?.Type == JTokenType.String
                 ? shape["ty"].Value<string>()
@@ -650,13 +651,18 @@ namespace BabyCheese.Lottie.Editor
                                 childPointer,
                                 field.Name,
                                 shapeType,
+                                repeaterTransform && field.Name == "a",
                                 out PropertyPlan property))
                         {
                             AddUnique(destination, property);
                         }
                         continue;
                     }
-                    DiscoverShapeObject(childObject, childPointer, destination);
+                    DiscoverShapeObject(
+                        childObject,
+                        childPointer,
+                        destination,
+                        shapeType == "rp" && field.Name == "tr");
                 }
                 else if (field.Value is JArray children)
                 {
@@ -682,6 +688,7 @@ namespace BabyCheese.Lottie.Editor
                             childPointer,
                             string.Empty,
                             string.Empty,
+                            false,
                             out PropertyPlan property))
                     {
                         AddUnique(destination, property);
@@ -730,6 +737,7 @@ namespace BabyCheese.Lottie.Editor
             string pointer,
             string fieldName,
             string ownerType,
+            bool spatialAnchor,
             out PropertyPlan property)
         {
             ExpectedValue expected;
@@ -755,7 +763,7 @@ namespace BabyCheese.Lottie.Editor
                     (ownerType is "gf" or "gs") &&
                     (fieldName is "s" or "e");
                 spatial = string.Equals(fieldName, "p", StringComparison.Ordinal) ||
-                    gradientPosition;
+                    spatialAnchor || gradientPosition;
             }
 
             property = CreateProperty(

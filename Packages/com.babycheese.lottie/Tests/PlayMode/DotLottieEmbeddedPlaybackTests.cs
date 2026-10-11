@@ -209,6 +209,433 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [UnityTest]
+        public IEnumerator CompletionCallbacksCanDisableOrReplacePlaybackDuringAdvance()
+        {
+            foreach (bool disable in new[] { true, false })
+            {
+                LottieAsset motion = CreateMotion("completion-callback");
+                LottieAnimatorState state = PlaybackState(
+                    "playing", motion, true, 0, true, LottieAnimatorPlaybackMode.Forward,
+                    Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+                LottieAnimatorController controller = Controller(
+                    "completion-callback-machine", "playing", new[] { state },
+                    Array.Empty<LottieAnimatorParameter>(), Array.Empty<LottieAnimatorTransition>(),
+                    new[]
+                    {
+                        CompletionInteraction(
+                            LottieAnimatorInteractionType.OnLoopComplete, "playing", "complete")
+                    });
+                LottieRenderer renderer = CreateRenderer(controller, "completion callback renderer", false);
+                int callbacks = 0;
+                try
+                {
+                    renderer.StateMachineCustomEvent += _ =>
+                    {
+                        callbacks++;
+                        if (disable)
+                            renderer.enabled = false;
+                        else
+                            renderer.Asset = motion;
+                    };
+                    Assert.That(renderer.StartStateMachine(), Is.True);
+
+                    Assert.DoesNotThrow(() => renderer.Advance(1.1f));
+
+                    Assert.That(callbacks, Is.EqualTo(1));
+                    Assert.That(renderer.StateMachineStatus, Is.EqualTo(LottieStateMachineStatus.Stopped));
+                    Assert.That(renderer.IsPlaying, Is.False);
+                    Assert.That(renderer.enabled, Is.EqualTo(!disable));
+                    if (!disable)
+                    {
+                        Assert.That(renderer.Controller, Is.Null);
+                        Assert.That(renderer.TimeSeconds, Is.Zero);
+                    }
+                }
+                finally
+                {
+                    Destroy(renderer, controller, motion);
+                }
+            }
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator CompletionCallbackStateOverridePreservesReverseDirection()
+        {
+            LottieAsset motion = CreateMotion("completion-direction");
+            LottieAnimatorState forward = PlaybackState(
+                "forward", motion, true, 0, true, LottieAnimatorPlaybackMode.Forward,
+                Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+            LottieAnimatorState reverse = PlaybackState(
+                "reverse", motion, false, 0, true, LottieAnimatorPlaybackMode.Reverse,
+                Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+            LottieAnimatorController controller = Controller(
+                "completion-direction-machine", "forward", new[] { forward, reverse },
+                Array.Empty<LottieAnimatorParameter>(), Array.Empty<LottieAnimatorTransition>(),
+                new[]
+                {
+                    CompletionInteraction(
+                        LottieAnimatorInteractionType.OnLoopComplete, "forward", "reverse")
+                });
+            LottieRenderer renderer = CreateRenderer(controller, "completion direction renderer", false);
+            try
+            {
+                renderer.StateMachineCustomEvent += _ =>
+                    Assert.That(renderer.OverrideCurrentState("reverse"), Is.True);
+                Assert.That(renderer.StartStateMachine(), Is.True);
+
+                renderer.Advance(1.1f);
+
+                Assert.That(renderer.CurrentStateName, Is.EqualTo("reverse"));
+                Assert.That(renderer.TimeSeconds, Is.EqualTo(1f).Within(0.00001f));
+                renderer.Advance(0.25f);
+                Assert.That(renderer.TimeSeconds, Is.EqualTo(0.75f).Within(0.00001f));
+                Assert.That(renderer.IsPlaying, Is.True);
+            }
+            finally
+            {
+                Destroy(renderer, controller, motion);
+            }
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator CompletionInteractionTransitionPreservesReverseDirection()
+        {
+            foreach (bool finiteLoop in new[] { false, true })
+            {
+                LottieAsset motion = CreateMotion("completion-interaction-direction");
+                var go = new LottieAnimatorParameter("go", "go", LottieAnimatorParameterType.Event);
+                LottieAnimatorState forward = PlaybackState(
+                    "forward", motion, finiteLoop, finiteLoop ? 1 : 0, true,
+                    LottieAnimatorPlaybackMode.Forward,
+                    Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+                LottieAnimatorState reverse = PlaybackState(
+                    "reverse", motion, false, 0, true, LottieAnimatorPlaybackMode.Reverse,
+                    Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+                var completion = new LottieAnimatorInteraction(
+                    LottieAnimatorInteractionType.OnComplete,
+                    false,
+                    string.Empty,
+                    "forward",
+                    new[]
+                    {
+                        new LottieAnimatorAction(
+                            LottieAnimatorActionType.Fire, "go", false, null, null, string.Empty)
+                    });
+                LottieAnimatorController controller = Controller(
+                    "completion-interaction-direction-machine", "forward", new[] { forward, reverse },
+                    new[] { go }, new[] { EventTransition("forward", "reverse", "go") },
+                    new[] { completion });
+                LottieRenderer renderer = CreateRenderer(
+                    controller, "completion interaction direction renderer", false);
+                try
+                {
+                    Assert.That(renderer.StartStateMachine(), Is.True);
+                    renderer.Advance(1.1f);
+
+                    Assert.That(renderer.CurrentStateName, Is.EqualTo("reverse"));
+                    Assert.That(renderer.TimeSeconds, Is.EqualTo(1f).Within(0.00001f));
+                    renderer.Advance(0.25f);
+                    Assert.That(renderer.TimeSeconds, Is.EqualTo(0.75f).Within(0.00001f));
+                    Assert.That(renderer.IsPlaying, Is.True);
+                }
+                finally
+                {
+                    Destroy(renderer, controller, motion);
+                }
+            }
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator MarkerCallbackAssetReplacementWinsWithinAndAcrossPlaybackBoundary()
+        {
+            foreach (float advance in new[] { 0.75f, 1.25f })
+            {
+                LottieAsset motion = CreateMotion(
+                    "marker-callback", new[] { new LottieMarker("replace", 0.5f, 0f) });
+                LottieAnimatorState state = PlaybackState(
+                    "playing", motion, true, 0, true, LottieAnimatorPlaybackMode.Forward,
+                    Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+                LottieAnimatorController controller = Controller(
+                    "marker-callback-machine", "playing", new[] { state },
+                    Array.Empty<LottieAnimatorParameter>(), Array.Empty<LottieAnimatorTransition>());
+                LottieRenderer renderer = CreateRenderer(controller, "marker callback renderer", false);
+                int callbacks = 0;
+                try
+                {
+                    renderer.MarkerReached += _ =>
+                    {
+                        callbacks++;
+                        renderer.Asset = motion;
+                    };
+                    Assert.That(renderer.StartStateMachine(), Is.True);
+
+                    Assert.DoesNotThrow(() => renderer.Advance(advance));
+
+                    Assert.That(callbacks, Is.EqualTo(1));
+                    Assert.That(renderer.Controller, Is.Null);
+                    Assert.That(renderer.StateMachineStatus, Is.EqualTo(LottieStateMachineStatus.Stopped));
+                    Assert.That(renderer.TimeSeconds, Is.Zero);
+                    Assert.That(renderer.IsPlaying, Is.False);
+                }
+                finally
+                {
+                    Destroy(renderer, controller, motion);
+                }
+            }
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator StoppedCallbackCanAssignAssetWithoutRecursiveStopNotification()
+        {
+            foreach (string operation in new[] { "asset", "controller", "disable" })
+            {
+                LottieAsset motion = CreateMotion("stopped-callback");
+                LottieAnimatorState state = PlaybackState(
+                    "playing", motion, true, 0, true, LottieAnimatorPlaybackMode.Forward,
+                    Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+                LottieAnimatorController controller = Controller(
+                    "stopped-callback-machine", "playing", new[] { state },
+                    Array.Empty<LottieAnimatorParameter>(), Array.Empty<LottieAnimatorTransition>());
+                LottieRenderer renderer = CreateRenderer(controller, "stopped callback renderer", false);
+                int callbacks = 0;
+                try
+                {
+                    renderer.StateMachineStopped += () =>
+                    {
+                        callbacks++;
+                        // Bound the regression so a recursive notification cannot crash the editor.
+                        if (callbacks == 1)
+                            renderer.Asset = motion;
+                    };
+                    Assert.That(renderer.StartStateMachine(), Is.True);
+
+                    if (operation == "asset")
+                        renderer.Asset = motion;
+                    else if (operation == "controller")
+                        renderer.Controller = null;
+                    else
+                        renderer.enabled = false;
+
+                    Assert.That(callbacks, Is.EqualTo(1), operation);
+                    Assert.That(renderer.Controller, Is.Null);
+                    Assert.That(renderer.Asset, Is.SameAs(motion));
+                    Assert.That(renderer.StateMachineStatus, Is.EqualTo(LottieStateMachineStatus.Stopped));
+                    Assert.That(renderer.IsPlaying, Is.False);
+                }
+                finally
+                {
+                    Destroy(renderer, controller, motion);
+                }
+            }
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator TransitionCallbacksCanReplacePlaybackWithoutStalePipelineContinuation()
+        {
+            foreach (string callback in new[]
+                     {
+                         "transition", "exit", "enter", "changed", "exit-action", "entry-action"
+                     })
+            {
+                LottieAsset motion = CreateMotion("transition-callback");
+                LottieAnimatorState idle = PlaybackState(
+                    "idle", motion, false, 0, false, LottieAnimatorPlaybackMode.Forward,
+                    Array.Empty<LottieAnimatorAction>(), new[] { CustomEventAction("exit-action") });
+                LottieAnimatorState active = PlaybackState(
+                    "active", motion, false, 0, false, LottieAnimatorPlaybackMode.Forward,
+                    new[] { CustomEventAction("entry-action") }, Array.Empty<LottieAnimatorAction>());
+                LottieAnimatorController controller = Controller(
+                    "transition-callback-machine", "idle", new[] { idle, active },
+                    new[] { NumericInput("go", 0d) },
+                    new[] { NumericTransition("idle", "active", "go", LottieAnimatorComparison.Equal, 1d) });
+                LottieRenderer renderer = CreateRenderer(controller, "transition callback renderer", false);
+                int callbacks = 0;
+                try
+                {
+                    Assert.That(renderer.StartStateMachine(), Is.True);
+                    renderer.StateMachineTransitioned += _ => Replace("transition");
+                    renderer.StateMachineStateExited += _ => Replace("exit");
+                    renderer.StateMachineStateEntered += _ => Replace("enter");
+                    renderer.StateChanged += _ => Replace("changed");
+                    renderer.StateMachineCustomEvent += Replace;
+
+                    Assert.DoesNotThrow(() => renderer.SetNumericInput("go", 1d), callback);
+
+                    Assert.That(callbacks, Is.EqualTo(1), callback);
+                    Assert.That(renderer.Controller, Is.Null, callback);
+                    Assert.That(renderer.StateMachineStatus, Is.EqualTo(LottieStateMachineStatus.Stopped));
+                    Assert.That(renderer.TimeSeconds, Is.Zero);
+
+                    void Replace(string source)
+                    {
+                        if (source != callback)
+                            return;
+                        callbacks++;
+                        renderer.Asset = motion;
+                    }
+                }
+                finally
+                {
+                    Destroy(renderer, controller, motion);
+                }
+            }
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator TransitionCallbackSeekIsNotReplayedByTheInterruptedPipeline()
+        {
+            LottieAsset motion = CreateMotion("transition-seek");
+            LottieAnimatorState idle = PlaybackState(
+                "idle", motion, false, 0, false, LottieAnimatorPlaybackMode.Forward,
+                Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+            LottieAnimatorState active = PlaybackState(
+                "active", motion, false, 0, false, LottieAnimatorPlaybackMode.Forward,
+                Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+            LottieAnimatorController controller = Controller(
+                "transition-seek-machine", "idle", new[] { idle, active },
+                new[] { NumericInput("go", 0d) },
+                new[] { NumericTransition("idle", "active", "go", LottieAnimatorComparison.Equal, 1d) });
+            LottieRenderer renderer = CreateRenderer(controller, "transition seek renderer", false);
+            int callbacks = 0;
+            try
+            {
+                Assert.That(renderer.StartStateMachine(), Is.True);
+                renderer.StateMachineTransitioned += _ =>
+                {
+                    callbacks++;
+                    if (callbacks == 1)
+                        renderer.SeekSeconds(0.6f);
+                };
+
+                Assert.That(renderer.SetNumericInput("go", 1d), Is.True);
+
+                Assert.That(callbacks, Is.EqualTo(1));
+                Assert.That(renderer.CurrentStateName, Is.EqualTo("idle"));
+                Assert.That(renderer.TimeSeconds, Is.EqualTo(0.6f).Within(0.00001f));
+            }
+            finally
+            {
+                Destroy(renderer, controller, motion);
+            }
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator FinalStateStopCallbackReplacementEndsTheInterruptedOperation()
+        {
+            foreach (string operation in new[] { "start", "override", "input" })
+            {
+                LottieAsset motion = CreateMotion("final-callback");
+                LottieAnimatorState idle = PlaybackState(
+                    "idle", motion, false, 0, false, LottieAnimatorPlaybackMode.Forward,
+                    Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+                var final = new LottieAnimatorState("final", "final", motion, Vector2.zero);
+                final.SetDotLottieV2Data(
+                    LottieAnimatorStateKind.Playback, motion.AnimationId, motion,
+                    true, false, false, 0, true, false, true, true, true,
+                    LottieAnimatorPlaybackMode.Forward, true, 1d, false, string.Empty,
+                    false, 0u, Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+                LottieAnimatorController controller = Controller(
+                    "final-callback-machine", operation == "start" ? "final" : "idle",
+                    new[] { idle, final }, new[] { NumericInput("go", 0d) },
+                    new[] { NumericTransition("idle", "final", "go", LottieAnimatorComparison.Equal, 1d) });
+                LottieRenderer renderer = CreateRenderer(controller, "final callback renderer", false);
+                int stopped = 0;
+                int started = 0;
+                try
+                {
+                    if (operation != "start")
+                        Assert.That(renderer.StartStateMachine(), Is.True);
+                    renderer.StateMachineStarted += () => started++;
+                    renderer.StateMachineStopped += () =>
+                    {
+                        stopped++;
+                        renderer.Asset = motion;
+                    };
+
+                    Assert.DoesNotThrow(() =>
+                    {
+                        if (operation == "start")
+                            renderer.StartStateMachine();
+                        else if (operation == "override")
+                            renderer.OverrideCurrentState("final");
+                        else
+                            renderer.SetNumericInput("go", 1d);
+                    }, operation);
+
+                    Assert.That(stopped, Is.EqualTo(1), operation);
+                    Assert.That(started, Is.Zero, "A released machine must not announce a stale start.");
+                    Assert.That(renderer.Controller, Is.Null);
+                    Assert.That(renderer.StateMachineStatus, Is.EqualTo(LottieStateMachineStatus.Stopped));
+                    Assert.That(renderer.TimeSeconds, Is.Zero);
+                }
+                finally
+                {
+                    Destroy(renderer, controller, motion);
+                }
+            }
+            yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator TraversalLimitCallbackCanReplacePlaybackOrRetainReversePlayback()
+        {
+            foreach (bool replace in new[] { false, true })
+            {
+                LottieAsset motion = CreateMotion("traversal-limit");
+                LottieAnimatorState state = PlaybackState(
+                    "reverse", motion, true, 0, true, LottieAnimatorPlaybackMode.Reverse,
+                    Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+                LottieAnimatorController controller = Controller(
+                    "traversal-limit-machine", "reverse", new[] { state },
+                    Array.Empty<LottieAnimatorParameter>(), Array.Empty<LottieAnimatorTransition>());
+                LottieRenderer renderer = CreateRenderer(controller, "traversal limit renderer", false);
+                int errors = 0;
+                try
+                {
+                    renderer.StateMachineError += _ =>
+                    {
+                        errors++;
+                        if (replace)
+                            renderer.Asset = motion;
+                    };
+                    Assert.That(renderer.StartStateMachine(), Is.True);
+                    LogAssert.Expect(
+                        LogType.Error,
+                        "State machine 'traversal-limit-machine' exceeded 1024 playback boundaries in one Advance call.");
+
+                    Assert.DoesNotThrow(() => renderer.Advance(1025.5f));
+
+                    Assert.That(errors, Is.EqualTo(1));
+                    if (replace)
+                    {
+                        Assert.That(renderer.Controller, Is.Null);
+                        Assert.That(renderer.TimeSeconds, Is.Zero);
+                        Assert.That(renderer.IsPlaying, Is.False);
+                    }
+                    else
+                    {
+                        Assert.That(renderer.CurrentStateName, Is.EqualTo("reverse"));
+                        renderer.Advance(0.25f);
+                        Assert.That(renderer.TimeSeconds, Is.EqualTo(0.75f).Within(0.00001f));
+                        Assert.That(renderer.IsPlaying, Is.True);
+                    }
+                }
+                finally
+                {
+                    Destroy(renderer, controller, motion);
+                }
+            }
+            yield return null;
+        }
+
+        [UnityTest]
         public IEnumerator SameAnimationTweenLocksInputsAndDelaysEntryWhileCrossAnimationIsImmediate()
         {
             LottieAsset firstMotion = CreateMotion("first");

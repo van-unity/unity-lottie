@@ -2525,7 +2525,14 @@ namespace BabyCheese.Lottie.Editor
             if (isLottie == usesLottieImporter)
                 return;
             if (isLottie)
+            {
                 AssetDatabase.SetImporterOverride<LottieImporter>(assetPath);
+                // Unity can retain the previous TextScriptImporter metadata after
+                // changing the override, causing a version warning on every import.
+                AssetImporter importer = AssetImporter.GetAtPath(assetPath);
+                EditorUtility.SetDirty(importer);
+                AssetDatabase.WriteImportSettingsIfDirty(assetPath);
+            }
             else
                 AssetDatabase.ClearImporterOverride(assetPath);
         }

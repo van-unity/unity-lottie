@@ -24,6 +24,8 @@ namespace BabyCheese.Lottie.Tests
         private const string CacheFixturePath = "Assets/__BabyCheeseCanvasCacheProbe.json";
         private const string GradientFixturePath =
             "Assets/__BabyCheeseCanvasGradientVisual.json";
+        private const string SolidColorFixturePath = "Assets/__BabyCheeseCanvasSolidColor.json";
+        private const string GradientColorFixturePath = "Assets/__BabyCheeseCanvasGradientColor.json";
         private readonly List<Object> owned = new List<Object>();
 
         [TearDown]
@@ -39,6 +41,10 @@ namespace BabyCheese.Lottie.Tests
                 AssetDatabase.DeleteAsset(GradientFixturePath);
             if (File.Exists(CacheFixturePath))
                 AssetDatabase.DeleteAsset(CacheFixturePath);
+            if (File.Exists(SolidColorFixturePath))
+                AssetDatabase.DeleteAsset(SolidColorFixturePath);
+            if (File.Exists(GradientColorFixturePath))
+                AssetDatabase.DeleteAsset(GradientColorFixturePath);
         }
 
         [UnityTest]
@@ -480,6 +486,89 @@ namespace BabyCheese.Lottie.Tests
                 target,
                 "/tmp/lottie-canvas-tint-selectable-clear.png");
             Assert.That(CountVisiblePixels(selectableTint), Is.Zero);
+        }
+
+        [UnityTest]
+        public IEnumerator CanvasMidtoneColorsMatchUnityUiAcrossVertexColorModes()
+        {
+            RequireGraphics();
+            LottieAsset[] assets = { ImportColorFixture(false), ImportColorFixture(true) };
+            var paint = new Color32(26, 179, 255, 255);
+            var texture = Own(new Texture2D(1, 1, TextureFormat.RGBA32, false, false));
+            texture.SetPixel(0, 0, paint);
+            texture.Apply();
+            Camera camera = CreateCamera();
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.black;
+            var target = Own(new RenderTexture(
+                128, 128, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear));
+            camera.targetTexture = target;
+            Canvas canvas = CreateCanvas(RenderMode.ScreenSpaceCamera, camera);
+            canvas.planeDistance = 1f;
+            var referenceObject = Own(new GameObject("Unity UI Color Reference", typeof(RectTransform)));
+            referenceObject.transform.SetParent(canvas.transform, false);
+            var solidReference = referenceObject.AddComponent<Image>();
+            solidReference.color = paint;
+            var textureReferenceObject = Own(new GameObject("Unity UI Texture Reference", typeof(RectTransform)));
+            textureReferenceObject.transform.SetParent(canvas.transform, false);
+            var textureReference = textureReferenceObject.AddComponent<RawImage>();
+            textureReference.texture = texture;
+            referenceObject.SetActive(false);
+            textureReferenceObject.SetActive(false);
+
+            foreach (bool gammaVertices in new[] { false, true })
+            {
+                canvas.vertexColorAlwaysGammaSpace = gammaVertices;
+                for (var paintIndex = 0; paintIndex < assets.Length; paintIndex++)
+                {
+                    foreach (LottieBackendPreference backend in new[]
+                        { LottieBackendPreference.Managed, LottieBackendPreference.Native })
+                    {
+                        LottieGraphic graphic = CreateGraphic(canvas.transform, assets[paintIndex], "Midtone", backend);
+                        graphic.rectTransform.sizeDelta = new Vector2(100f, 100f);
+                        Assert.That(graphic.ActiveRenderPath, Is.EqualTo(
+                            backend == LottieBackendPreference.Native ? RenderPath.Native : RenderPath.Mesh));
+                        for (var tinted = 0; tinted < 2; tinted++)
+                        {
+                            Color tint = tinted == 0 ? Color.white : new Color(0.8f, 0.6f, 0.4f, 1f);
+                            Color rendererTint = tinted == 0 ? Color.white : new Color(0.9f, 0.7f, 0.5f, 1f);
+                            graphic.color = tint;
+                            graphic.canvasRenderer.SetColor(rendererTint);
+                            graphic.SendMessage("LateUpdate", SendMessageOptions.RequireReceiver);
+                            Canvas.ForceUpdateCanvases();
+                            yield return null;
+                            Color32 actual = Capture(camera, target, "/tmp/lottie-canvas-midtone-actual.png")[64 * 128 + 64];
+                            graphic.gameObject.SetActive(false);
+                            Graphic reference = paintIndex == 0 && backend == LottieBackendPreference.Managed
+                                ? (Graphic)solidReference : textureReference;
+                            reference.gameObject.SetActive(true);
+                            reference.canvasRenderer.SetColor(tint * rendererTint);
+                            Canvas.ForceUpdateCanvases();
+                            yield return null;
+                            Color32 expected = Capture(camera, target, "/tmp/lottie-canvas-midtone-reference.png")[64 * 128 + 64];
+                            string context = $"{QualitySettings.activeColorSpace}, gammaVertices={gammaVertices}, " +
+                                $"gradient={paintIndex == 1}, backend={backend}, tinted={tinted}";
+                            Assert.That(actual.r, Is.EqualTo(expected.r).Within(3), context + " red");
+                            Assert.That(actual.g, Is.EqualTo(expected.g).Within(3), context + " green");
+                            Assert.That(actual.b, Is.EqualTo(expected.b).Within(3), context + " blue");
+                            Assert.That(actual.a, Is.EqualTo(255).Within(1), context + " alpha");
+                            if (tinted == 0)
+                            {
+                                Color expectedColor = paint;
+                                if (QualitySettings.activeColorSpace == ColorSpace.Linear)
+                                    expectedColor = expectedColor.linear;
+                                Color32 cpuExpected = expectedColor;
+                                Assert.That(actual.r, Is.EqualTo(cpuExpected.r).Within(3), context + " CPU red");
+                                Assert.That(actual.g, Is.EqualTo(cpuExpected.g).Within(3), context + " CPU green");
+                                Assert.That(actual.b, Is.EqualTo(cpuExpected.b).Within(3), context + " CPU blue");
+                            }
+                            reference.gameObject.SetActive(false);
+                            graphic.gameObject.SetActive(true);
+                        }
+                        Object.DestroyImmediate(graphic.gameObject);
+                    }
+                }
+            }
         }
 
         [UnityTest]
@@ -1106,6 +1195,33 @@ namespace BabyCheese.Lottie.Tests
                 FixturePath,
                 ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
             LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(FixturePath);
+            Assert.That(asset, Is.Not.Null);
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            return asset;
+        }
+
+        private static LottieAsset ImportColorFixture(bool gradient)
+        {
+            string path = gradient ? GradientColorFixturePath : SolidColorFixturePath;
+            string paint = gradient
+                ? "\"ty\":\"gf\",\"o\":{\"a\":0,\"k\":100},\"r\":1,\"t\":1," +
+                  "\"s\":{\"a\":0,\"k\":[0,32]},\"e\":{\"a\":0,\"k\":[128,32]}," +
+                  "\"g\":{\"p\":4,\"k\":{\"a\":0,\"k\":[" +
+                  "0,0.1,0.7,1,0.49,0.1,0.7,1,0.51,0.8,0.2,0.4,1,0.8,0.2,0.4]}}"
+                : "\"ty\":\"fl\",\"c\":{\"a\":0,\"k\":[0.1,0.7,1,1]}," +
+                  "\"o\":{\"a\":0,\"k\":100},\"r\":1";
+            string json =
+                "{\"v\":\"5.12.1\",\"fr\":30,\"ip\":0,\"op\":2,\"w\":64,\"h\":64," +
+                "\"layers\":[{\"ty\":4,\"ind\":1,\"ip\":0,\"op\":2," +
+                "\"ks\":{\"a\":{\"a\":0,\"k\":[0,0]},\"p\":{\"a\":0,\"k\":[0,0]}," +
+                "\"s\":{\"a\":0,\"k\":[100,100]},\"r\":{\"a\":0,\"k\":0}," +
+                "\"o\":{\"a\":0,\"k\":100}},\"shapes\":[{" +
+                "\"ty\":\"rc\",\"p\":{\"a\":0,\"k\":[32,32]}," +
+                "\"s\":{\"a\":0,\"k\":[56,40]},\"r\":{\"a\":0,\"k\":0}},{" + paint + "}]}]}";
+            File.WriteAllBytes(path, Encoding.UTF8.GetBytes(json));
+            AssetDatabase.ImportAsset(path,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(path);
             Assert.That(asset, Is.Not.Null);
             Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
             return asset;

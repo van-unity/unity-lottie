@@ -5,6 +5,7 @@ using System.Text;
 using BabyCheese.Lottie.Editor;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using UnityEditor;
 
 namespace BabyCheese.Lottie.Tests
 {
@@ -118,6 +119,31 @@ namespace BabyCheese.Lottie.Tests
             CollectionAssert.AreEqual(
                 first.Animations[0].JsonUtf8,
                 second.Animations[0].JsonUtf8);
+        }
+
+        [Test]
+        public void AirbnbRepeaterImportsThroughThePublicAssetPipeline()
+        {
+            string path = Path.Combine(AirbnbFixtureRoot, "Repeater.json");
+            byte[] original = File.ReadAllBytes(path);
+            AssetDatabase.ImportAsset(
+                path,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+            LottieAsset asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(path);
+
+            Assert.That(asset, Is.Not.Null);
+            Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+            Assert.That(asset.PreferredRenderPath, Is.EqualTo(RenderPath.Native));
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+            Assert.That(
+                JToken.DeepEquals(
+                    JToken.Parse(Encoding.UTF8.GetString(original)),
+                    JToken.Parse(Encoding.UTF8.GetString(asset.SourceJsonUtf8.ToArray()))),
+                Is.True);
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(asset.PropertyIr, out _, out var error),
+                Is.True,
+                error);
         }
 
         [TestCase("Masks.json", LottieFeature.Masks)]

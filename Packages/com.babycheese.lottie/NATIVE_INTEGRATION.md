@@ -26,7 +26,7 @@ The Git pins live in `Plugins/build-scripts/build-common.sh`. Clipper2's exact
 ten-file retained source set and hashes live under
 `Plugins/build-scripts/clipper2~`. `fetch-sources.sh` resolves annotated tags,
 rejects a different commit, and never discards a dirty checkout. Every platform
-build reasserts source commits and retained Clipper2 hashes.
+build reasserts its source commits; ThorVG builds also reassert retained Clipper2 hashes.
 
 Fetched sources stay in Unity-ignored `Plugins/sources~`; intermediates stay in
 `Plugins/build~`. Full notices and copied license bodies are in
@@ -127,6 +127,30 @@ By default, scripts read `ProjectSettings/ProjectVersion.txt` and resolve
 elsewhere. Other executable and SDK overrides are documented in
 `Plugins/build-scripts/README.md`.
 
+WebGL also ships a Text variant compiled with Wasm 2023 exception handling.
+FreeType uses `setjmp` while loading font character maps; its bitcode must be
+compiled with `-fwasm-exceptions -sSUPPORT_LONGJMP=wasm` when Unity links with
+that exception model. `Editor/LottieWebGLPluginBuild.cs` selects exactly one
+Text archive from the current `PlayerSettings.WebGL.wasm2023` setting. It uses
+the build-inclusion API available in Unity 6000.3; native Define Constraints
+are only supported in newer editors. The original Text and ThorVG archives
+remain unchanged.
+
+Build this additional archive with the official standalone Emscripten 3.1.39
+SDK, whose LLVM 17 output remains readable by the declared minimum editor:
+
+```sh
+EMSDK_UPSTREAM_ROOT=/path/to/emsdk/upstream EM_CONFIG=/path/to/emsdk/.emscripten \
+  ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-webgl.sh --text-wasm2023
+```
+
+This mode rebuilds only the three pinned Text dependencies and the package Text
+ABI. It retains LLVM 17's compiler-generated internalization output with the
+same nine public symbols. It does not replace either original archive. The
+standalone arm64 SDK archive used for this variant has SHA-256
+`c5e474ca661348d0339c785e25ad81845d49dab19d5e3e84eef2393e623e0bac`;
+the exact download and configuration are recorded in the build-scripts README.
+
 Defaults:
 
 - `MACOSX_DEPLOYMENT_TARGET=11.0`;
@@ -150,11 +174,11 @@ target. Dynamic libraries are not preloaded.
 |---|---|---|
 | macOS | `libbabycheese-lottie-thorvg.dylib`, `libbabycheese-lottie-text.dylib` | Editor OS X + OS X universal player; arm64/x86_64; macOS 11.0 minimum; package `@rpath` install IDs; ad-hoc signed |
 | Android | `libbabycheese-lottie-thorvg.so`, `libbabycheese-lottie-text.so` in each of `arm64-v8a`, `armeabi-v7a`, and `x86_64` | Android-only matching CPU; stripped; package SONAMEs; every LOAD segment at least 16 KiB aligned; `Is16KbAligned: true` |
-| WebGL | `libbabycheese-lottie-thorvg.a`, `libbabycheese-lottie-text.a` | Two wasm32 archives with only the applicable package ABI globally visible |
+| WebGL | `libbabycheese-lottie-thorvg.a`, `libbabycheese-lottie-text.a`, `libbabycheese-lottie-text-wasm2023.a` | wasm32; one Text variant selected by the Wasm 2023 player setting; only the applicable package ABI globally visible |
 | iOS | `BabyCheeseLottieNative.xcframework` | One combined aggregate per slice; iOS 13 arm64 device and iOS Simulator 14 arm64/x86_64; every non-ABI definition localized; linked into UnityFramework and never embedded |
 
-This is the package-isolated **2/2/2/1** layout: two macOS artifacts, two per
-Android ABI, two WebGL artifacts, and one iOS XCFramework. FreeType, HarfBuzz,
+This is the package-isolated **2/2/3/1** layout: two macOS artifacts, two per
+Android ABI, three WebGL artifacts (two linked per player), and one iOS XCFramework. FreeType, HarfBuzz,
 HarfBuzz Subset, and SheenBidi are private inputs folded into the text artifact,
 not standalone Unity plugins. The iOS aggregate folds ThorVG and text together
 and exposes the combined 34-entry ABI.
@@ -250,7 +274,7 @@ After all four builds, run:
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/audit-native.sh
 ```
 
-This macOS-hosted gate checks the exact 2/2/2/1 layout and Unity metadata,
+This macOS-hosted gate checks the exact 2/2/3/1 layout and Unity metadata,
 Android ELF class/machine, package SONAMEs, dependencies and 16 KiB alignment,
 macOS architectures, `@rpath` IDs, macOS 11.0 minimum and signatures, WebGL
 wasm32 archives, and iOS XCFramework slices, iOS 13 device/iOS Simulator 14
@@ -295,6 +319,17 @@ sorted 13-line manifest has SHA-256
 
 The exact packed-tarball hash belongs in the repository certification ledger,
 outside this package, so it does not create a self-referential package hash.
+
+### Wasm 2023 Text addition
+
+On 2026-10-11, the additional `Plugins/WebGL/libbabycheese-lottie-text-wasm2023.a`
+was rebuilt from the same Text source pins using standalone Emscripten 3.1.39
+and LLVM 17. Its SHA-256 is
+`a81a51ab89602acb4ed2b4859e91de56cb38c846717e0a18edc6a361a1e40a9f`.
+The original two WebGL hashes above are unchanged. The new archive passed a
+Unity 6000.6.4f1 SDK link retaining all nine Text entry points and the existing
+native Latin/Arabic/Devanagari cluster smoke under that SDK's Node runtime.
+These checks do not constitute a Unity 6000.3 editor or player execution.
 
 ## Runtime diagnostics
 

@@ -894,14 +894,23 @@ audit_webgl_archive() {
 
 audit_webgl() {
   local webgl_root="$PLUGINS_ROOT/WebGL"
+  local artifact_count=""
+  local meta_count=""
+  local artifact=""
 
-  assert_two_artifact_layout \
-    "$webgl_root" \
-    a \
-    libbabycheese-lottie-thorvg.a \
-    libbabycheese-lottie-text.a
+  require_directory "$webgl_root"
+  for artifact in libbabycheese-lottie-thorvg.a libbabycheese-lottie-text.a \
+    libbabycheese-lottie-text-wasm2023.a; do
+    require_file "$webgl_root/$artifact"
+    require_file "$webgl_root/$artifact.meta"
+  done
+  artifact_count="$(find "$webgl_root" -maxdepth 1 -type f -name '*.a' | wc -l | tr -d '[:space:]')"
+  meta_count="$(find "$webgl_root" -maxdepth 1 -type f -name '*.a.meta' | wc -l | tr -d '[:space:]')"
+  [[ "$artifact_count" == 3 && "$meta_count" == 3 ]] ||
+    die "$webgl_root must contain exactly ThorVG and the two Text feature variants with matching metadata"
   assert_meta_guid "$webgl_root/libbabycheese-lottie-thorvg.a" 46a8a8a1d02894be2adc22879f572637
   assert_meta_guid "$webgl_root/libbabycheese-lottie-text.a" 8c32ed47fdad4a3e9443fb8eced75876
+  assert_meta_guid "$webgl_root/libbabycheese-lottie-text-wasm2023.a" 925d6d2aeb634b6e9386a2e789c2e69c
 
   assert_platform_enabled "$webgl_root/libbabycheese-lottie-thorvg.a.meta" WebGL
   assert_platform_enabled "$webgl_root/libbabycheese-lottie-text.a.meta" WebGL
@@ -911,6 +920,10 @@ audit_webgl() {
   assert_any_platform_disabled "$webgl_root/libbabycheese-lottie-text.a.meta"
   assert_only_enabled_platforms "$webgl_root/libbabycheese-lottie-thorvg.a.meta" WebGL
   assert_only_enabled_platforms "$webgl_root/libbabycheese-lottie-text.a.meta" WebGL
+  assert_platform_enabled "$webgl_root/libbabycheese-lottie-text-wasm2023.a.meta" WebGL
+  assert_platform_disabled "$webgl_root/libbabycheese-lottie-text-wasm2023.a.meta" Editor
+  assert_any_platform_disabled "$webgl_root/libbabycheese-lottie-text-wasm2023.a.meta"
+  assert_only_enabled_platforms "$webgl_root/libbabycheese-lottie-text-wasm2023.a.meta" WebGL
 
   audit_webgl_archive \
     "$webgl_root/libbabycheese-lottie-thorvg.a" \
@@ -920,6 +933,10 @@ audit_webgl() {
     "$webgl_root/libbabycheese-lottie-text.a" \
     "$TEXT_EXPECTED" \
     text
+  audit_webgl_archive \
+    "$webgl_root/libbabycheese-lottie-text-wasm2023.a" \
+    "$TEXT_EXPECTED" \
+    text-wasm2023
 
   log "WebGL archive format, wasm32 target, explicit ABI allowlist, isolation, and metadata audit passed"
 }

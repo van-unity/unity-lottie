@@ -624,11 +624,12 @@ presentation from 20.916 to 35.070 FPS. The explicitly tailored sample held
 and no interval over 20 ms. See [RUN_REPORT.md](RUN_REPORT.md) for matched
 configuration, frame-pacing, CPU, memory, thermal, and artifact evidence.
 
-Native artifacts use a package-isolated **2/2/2/1** layout:
+Native artifacts use a package-isolated **2/2/3/1** layout:
 
 - two macOS 11.0-or-newer arm64/x86_64 universal dylibs;
 - two Android shared libraries in each of arm64-v8a, armeabi-v7a, and x86_64;
-- two WebGL/Emscripten archives; and
+- three WebGL/Emscripten archives, with one of the two Text variants selected
+  by the Wasm 2023 player setting so each player links two archives; and
 - one iOS XCFramework with arm64 device and arm64/x86_64 simulator slices.
 
 The ThorVG artifact exposes 25 namespaced `bc_lottie_tvg_*` functions: 23
@@ -796,6 +797,25 @@ The `World-Space Playback` sample can be imported through Package Manager.
   CoreCLR players, macOS IL2CPP, live macOS UI Profiler/Frame Debugger
   inspection, and a broad reference-image/device performance matrix remain
   additional release-validation work.
+
+### First JSON import warning in Unity 6000.6
+
+On Unity `6000.6.4f1`, first importing a new Lottie JSON file can log that its
+`.meta` contains an unknown object at version 1 below the supported minimum 2.
+The warning originates inside Unity's `AssetDatabase.SetImporterOverride` when
+switching from the default text importer. The animation still imports as a valid
+`LottieAsset`. The selector then saves Unity's importer settings so subsequent
+imports do not repeat the warning; it does not suppress the first warning.
+
+For an existing JSON asset with the old importer metadata, the following
+Editor-only operation was verified to preserve the imported asset and prevent
+the warning on its next import. Replace the example path with the affected asset:
+
+```csharp
+var importer = UnityEditor.AssetImporter.GetAtPath("Assets/Animation.json");
+UnityEditor.EditorUtility.SetDirty(importer);
+UnityEditor.AssetDatabase.WriteImportSettingsIfDirty(importer.assetPath);
+```
 
 ## Verification status
 

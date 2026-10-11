@@ -64,6 +64,7 @@ Shader "BabyCheese/Lottie/UI"
             float _UIMaskSoftnessX;
             float _UIMaskSoftnessY;
             float _UseTexture;
+            int _UIVertexColorAlwaysGammaSpace;
 
             struct Attributes
             {
@@ -85,10 +86,21 @@ Shader "BabyCheese/Lottie/UI"
                 float4 mask : TEXCOORD3;
             };
 
+            float3 LottieSrgbToLinear(float3 encoded)
+            {
+                float3 low = encoded / 12.92;
+                float3 high = pow(max((encoded + 0.055) / 1.055, 0.0), 2.4);
+                return lerp(low, high, step(0.04045, encoded));
+            }
+
             Varyings Vert(Attributes input)
             {
                 Varyings output;
                 output.positionCS = UnityObjectToClipPos(input.positionOS);
+                #if !defined(UNITY_COLORSPACE_GAMMA)
+                if (_UIVertexColorAlwaysGammaSpace)
+                    input.color.rgb = LottieSrgbToLinear(input.color.rgb);
+                #endif
                 output.color = input.color;
                 output.uv = input.uv;
                 output.gradientCoordinate = input.gradient.xy;
@@ -217,13 +229,6 @@ Shader "BabyCheese/Lottie/UI"
                 return color;
             }
 
-            float3 LottieSrgbToLinear(float3 encoded)
-            {
-                float3 low = encoded / 12.92;
-                float3 high = pow(max((encoded + 0.055) / 1.055, 0.0), 2.4);
-                return lerp(low, high, step(0.04045, encoded));
-            }
-
             fixed4 Frag(Varyings input) : SV_Target
             {
                 fixed4 outputColor;
@@ -241,11 +246,11 @@ Shader "BabyCheese/Lottie/UI"
                         paintColor = SampleLottieGradient(
                             input.gradientCoordinate,
                             input.gradientSelector);
+                        #if !defined(UNITY_COLORSPACE_GAMMA)
+                        paintColor.rgb = LottieSrgbToLinear(paintColor.rgb);
+                        #endif
                         paintColor *= input.color;
                     }
-                    #if !defined(UNITY_COLORSPACE_GAMMA)
-                    paintColor.rgb = LottieSrgbToLinear(paintColor.rgb);
-                    #endif
                     paintColor *= _Color;
                     outputColor = fixed4(paintColor.rgb * paintColor.a, paintColor.a);
                 }

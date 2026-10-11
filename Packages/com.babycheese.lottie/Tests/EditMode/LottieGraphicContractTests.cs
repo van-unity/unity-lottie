@@ -1,13 +1,16 @@
 #if UNITY_EDITOR
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using BabyCheese.Lottie.UGUI;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.TestTools;
 using UnityEngine.UI;
 using Object = UnityEngine.Object;
 
@@ -23,13 +26,13 @@ namespace BabyCheese.Lottie.Tests
         {
             var gameObject = new GameObject(
                 "Lottie Graphic Contract",
-                typeof(RectTransform),
-                typeof(CanvasRenderer));
+                typeof(RectTransform));
             try
             {
                 LottieGraphic graphic = gameObject.AddComponent<LottieGraphic>();
 
                 Assert.That(graphic, Is.InstanceOf<MaskableGraphic>());
+                Assert.That(gameObject.GetComponents<CanvasRenderer>(), Has.Length.EqualTo(1));
                 Assert.That(graphic.PreserveAspect, Is.True);
                 Assert.That(gameObject.GetComponent<LottieRenderer>(), Is.Null);
                 Assert.That(gameObject.GetComponent<MeshFilter>(), Is.Null);
@@ -181,6 +184,121 @@ namespace BabyCheese.Lottie.Tests
             finally
             {
                 Object.DestroyImmediate(canvasObject);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator SerializedNativePreviewEditPreservesTimeAndPresentation()
+        {
+#if UNITY_EDITOR_OSX
+            LogAssert.Expect(LogType.Log, new Regex("^Lottie import '" + Regex.Escape(FixturePath) + "' \\["));
+            LottieAsset asset = LoadFixture();
+            var canvasObject = new GameObject("Serialized Preview Canvas", typeof(Canvas));
+            var gameObject = new GameObject(
+                "Serialized Native Preview",
+                typeof(RectTransform),
+                typeof(CanvasRenderer));
+            bool validationCycleCompleted = false;
+            void MarkValidationCycleCompleted() => validationCycleCompleted = true;
+            try
+            {
+                gameObject.transform.SetParent(canvasObject.transform, false);
+                var graphic = gameObject.AddComponent<LottieGraphic>();
+                graphic.BackendPreference = LottieBackendPreference.Native;
+                graphic.Asset = asset;
+                graphic.SeekNormalized(0.37f);
+                float previewTime = graphic.TimeSeconds;
+                Assert.That(graphic.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+                Assert.That(graphic.VertexCount, Is.GreaterThan(0));
+                int chunksBefore = graphic.GetComponentsInChildren<LottieCanvasChunkGraphic>(true).Length;
+
+                var serialized = new SerializedObject(graphic);
+                serialized.FindProperty("speed").floatValue = 2f;
+                serialized.FindProperty("preserveAspect").boolValue = false;
+                Assert.That(serialized.ApplyModifiedPropertiesWithoutUndo(), Is.True);
+
+                EditorApplication.delayCall += MarkValidationCycleCompleted;
+                double validationDeadline = EditorApplication.timeSinceStartup + 5d;
+                while (!validationCycleCompleted &&
+                       EditorApplication.timeSinceStartup < validationDeadline)
+                    yield return null;
+
+                Assert.That(validationCycleCompleted, Is.True, "The editor validation callback did not run.");
+                Assert.That(graphic.Speed, Is.EqualTo(2f));
+                Assert.That(graphic.PreserveAspect, Is.False);
+                Assert.That(graphic.TimeSeconds, Is.EqualTo(previewTime).Within(0.0001f));
+                Assert.That(graphic.ActiveRenderPath, Is.EqualTo(RenderPath.Native));
+                Assert.That(graphic.VertexCount, Is.GreaterThan(0));
+                Assert.That(
+                    graphic.GetComponentsInChildren<LottieCanvasChunkGraphic>(true).Length,
+                    Is.EqualTo(chunksBefore));
+                LogAssert.NoUnexpectedReceived();
+            }
+            finally
+            {
+                EditorApplication.delayCall -= MarkValidationCycleCompleted;
+                Object.DestroyImmediate(canvasObject);
+            }
+#else
+            Assert.Ignore("Native preview validation requires the packaged macOS native renderer.");
+            yield break;
+#endif
+        }
+
+        [UnityTest]
+        public IEnumerator QueuedPreviewValidationKeepsDisabledOrDestroyedGraphicsReleased()
+        {
+            LogAssert.Expect(LogType.Log, new Regex("^Lottie import '" + Regex.Escape(FixturePath) + "' \\["));
+            LottieAsset asset = LoadFixture();
+            foreach (bool destroy in new[] { false, true })
+            {
+                var canvasObject = new GameObject("Validation Lifecycle Canvas", typeof(Canvas));
+                var gameObject = new GameObject(
+                    "Validation Lifecycle Graphic",
+                    typeof(RectTransform),
+                    typeof(CanvasRenderer));
+                bool validationCycleCompleted = false;
+                void MarkValidationCycleCompleted() => validationCycleCompleted = true;
+                try
+                {
+                    gameObject.transform.SetParent(canvasObject.transform, false);
+                    var graphic = gameObject.AddComponent<LottieGraphic>();
+                    graphic.BackendPreference = LottieBackendPreference.Managed;
+                    graphic.Asset = asset;
+                    Assert.That(graphic.VertexCount, Is.GreaterThan(0));
+
+                    var serialized = new SerializedObject(graphic);
+                    serialized.FindProperty("speed").floatValue = 2f;
+                    Assert.That(serialized.ApplyModifiedPropertiesWithoutUndo(), Is.True);
+                    if (destroy)
+                        Object.DestroyImmediate(canvasObject);
+                    else
+                        graphic.enabled = false;
+
+                    EditorApplication.delayCall += MarkValidationCycleCompleted;
+                    double validationDeadline = EditorApplication.timeSinceStartup + 5d;
+                    while (!validationCycleCompleted &&
+                           EditorApplication.timeSinceStartup < validationDeadline)
+                        yield return null;
+
+                    Assert.That(validationCycleCompleted, Is.True, "The editor validation callback did not run.");
+                    if (!destroy)
+                    {
+                        Assert.That(
+                            graphic.GetComponentsInChildren<LottieCanvasChunkGraphic>(true),
+                            Is.Empty);
+                        graphic.enabled = true;
+                        Assert.That(graphic.Speed, Is.EqualTo(2f));
+                        Assert.That(graphic.VertexCount, Is.GreaterThan(0));
+                    }
+                    LogAssert.NoUnexpectedReceived();
+                }
+                finally
+                {
+                    EditorApplication.delayCall -= MarkValidationCycleCompleted;
+                    if (canvasObject != null)
+                        Object.DestroyImmediate(canvasObject);
+                }
             }
         }
 

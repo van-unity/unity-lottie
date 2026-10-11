@@ -29,7 +29,8 @@ integration-only calls used by native smokes. The separate text ABI exposes nine
 
 macOS and Android link only those explicit package ABI allowlists into two
 Baby Cheese-named dynamic libraries. WebGL internalizes every symbol except the
-two allowlists before creating its two archives. iOS localizes every non-ABI
+two allowlists before creating its archives, including the alternative Wasm
+2023 Text archive. iOS localizes every non-ABI
 symbol before creating its aggregate archive. Static ThorVG preparation still
 uses weak allocator definitions as an intermediate link input, but no generic
 allocator, ThorVG, FreeType, HarfBuzz, or SheenBidi definition remains public in
@@ -94,6 +95,41 @@ normalization/checks/smokes, and installs artifacts under `Plugins/`.
 `audit-native.sh` is the separate, macOS-hosted cross-platform
 ABI/export/importer/isolation gate and must run after all four builds.
 
+### WebGL Wasm 2023 Text variant
+
+The ordinary WebGL command preserves the separate Wasm 2023 Text archive.
+Build that additional archive with:
+
+```sh
+EMSDK_UPSTREAM_ROOT=/path/to/emsdk/upstream EM_CONFIG=/path/to/emsdk/.emscripten \
+  ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-webgl.sh --text-wasm2023
+```
+
+Use the official standalone Emscripten 3.1.39 SDK with LLVM 17, not a newer
+editor's LLVM: newer bitcode can be unreadable by the minimum Unity 6000.3
+toolchain. The arm64 SDK used for this build is
+[wasm-binaries-arm64.tbz2](https://storage.googleapis.com/webassembly/emscripten-releases-builds/mac/1b56b171b627af0841cf8d4d8c0160c6cb6d855f/wasm-binaries-arm64.tbz2),
+resolved by the official emsdk 3.1.39 manifest. Its SHA-256 is
+`c5e474ca661348d0339c785e25ad81845d49dab19d5e3e84eef2393e623e0bac`.
+For a manually extracted SDK, `EMSDK_UPSTREAM_ROOT` is its `install` directory;
+the `EM_CONFIG` Python file must set `LLVM_ROOT` to `install/bin`,
+`BINARYEN_ROOT` to `install`, and `NODE_JS` to a working Node executable.
+Set `EMSDK_PYTHON` when the desired Python executable is not on `PATH`.
+
+This mode uses the existing source and build-tool pins, builds only FreeType,
+HarfBuzz, SheenBidi, and the package Text ABI, and adds these compile flags to
+all their C/C++ inputs: `-fwasm-exceptions -sSUPPORT_LONGJMP=wasm -msimd128
+-msse4.2 -mbulk-memory -mnontrapping-fptoint`. The standalone SDK omits
+`llvm-link` and `opt`, so `wasm-ld --save-temps --lto-O0` performs the same
+package export internalization and supplies its pre-optimization bitcode.
+Only the existing nine Text symbols remain public in the resulting single
+`internal.bc` archive. No IR is edited or re-encoded with a newer LLVM.
+
+Unity selects this variant when `PlayerSettings.WebGL.wasm2023` is enabled,
+and the original Text archive otherwise. The selector registers both on editor
+load and synchronously before WebGL builds, and reads the current setting for
+each inclusion query. The original Text and ThorVG archive bytes are preserved.
+
 ## Configuration
 
 ThorVG enables the CPU renderer, C API, partial rendering, file input, and
@@ -135,11 +171,11 @@ Jint baking supplies ordinary keyframes/bindings.
 |---|---|
 | macOS | `libbabycheese-lottie-thorvg.dylib` and `libbabycheese-lottie-text.dylib`, universal arm64/x86_64, macOS 11.0 minimum, `@rpath` install IDs, ad-hoc signed |
 | Android | `libbabycheese-lottie-thorvg.so` and `libbabycheese-lottie-text.so` in each of `arm64-v8a`, `armeabi-v7a`, and `x86_64`, stripped with package SONAMEs and 16 KiB alignment |
-| WebGL | `libbabycheese-lottie-thorvg.a` and `libbabycheese-lottie-text.a`, wasm32 with only their explicit package ABI globally visible |
+| WebGL | `libbabycheese-lottie-thorvg.a`, `libbabycheese-lottie-text.a`, and `libbabycheese-lottie-text-wasm2023.a`; wasm32, with one Text variant linked per player and only the explicit package ABI globally visible |
 | iOS | One `BabyCheeseLottieNative.xcframework` containing an isolated iOS 13 arm64 device archive and iOS Simulator 14 arm64/x86_64 aggregate archive |
 
-The resulting package-isolated layout is **2/2/2/1**: two artifacts for macOS,
-two per Android ABI, two for WebGL, and one XCFramework for iOS. FreeType,
+The resulting package-isolated layout is **2/2/3/1**: two artifacts for macOS,
+two per Android ABI, three for WebGL, and one XCFramework for iOS. FreeType,
 HarfBuzz, HarfBuzz Subset, and SheenBidi are folded into the text artifact rather
 than shipped as standalone package plugins. The iOS aggregate contains both
 ThorVG and text, exposes the combined 25 + 9 ABI, and localizes every other
@@ -168,7 +204,7 @@ outputs. WebGL internalizes its linked bitcode against the two exact allowlists.
 iOS combines all inputs per architecture, then localizes every symbol outside
 the combined 34-entry package ABI before `xcodebuild -create-xcframework`.
 
-`audit-native.sh` independently enforces the 2/2/2/1 artifact counts, stable
+`audit-native.sh` independently enforces the 2/2/3/1 artifact counts, stable
 Unity metadata identities, target/importer settings, architectures, dependency
 names, macOS 11.0 and iOS device 13/simulator 14 minimums, Android 16 KiB
 alignment, and exact 25 + 9 ABI allowlists. It rejects generic ThorVG, FreeType,

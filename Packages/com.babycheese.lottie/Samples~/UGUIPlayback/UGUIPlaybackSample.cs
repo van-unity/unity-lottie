@@ -30,6 +30,16 @@ namespace BabyCheese.Lottie.Samples
             scaler.referenceResolution = new Vector2(1280f, 720f);
             CreateEventSystem();
 
+            // This overlay-only scene has no camera to clear the previous frame.
+            var background = CreatePanel("Background", canvas.transform, Vector2.zero);
+            RectTransform backgroundRect = background.GetComponent<RectTransform>();
+            backgroundRect.anchorMin = Vector2.zero;
+            backgroundRect.anchorMax = Vector2.one;
+            backgroundRect.sizeDelta = Vector2.zero;
+            var backgroundImage = background.AddComponent<Image>();
+            backgroundImage.color = new Color(0.125f, 0.125f, 0.125f, 1f);
+            backgroundImage.raycastTarget = false;
+
             var stencil = CreatePanel("Stencil Mask", canvas.transform, new Vector2(-260f, 80f));
             stencil.AddComponent<Image>().color = Color.white;
             stencil.AddComponent<Mask>().showMaskGraphic = false;

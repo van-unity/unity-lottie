@@ -150,7 +150,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 4b2de953ab78d44e7ab774dd6966acc1, type: 3}
   m_Name:
   m_EditorClassIdentifier: BabyCheese.Lottie.Runtime::BabyCheese.Lottie.LottieRenderer
-  asset: {fileID: 88256358064348315, guid: 9a4d79b7aa7bc4494bc359a04fd0e20c, type: 3}
+  asset: {fileID: -1656467733114345519, guid: 9a4d79b7aa7bc4494bc359a04fd0e20c, type: 3}
   playOnEnable: 1
   loopMode: 1
   speed: 1

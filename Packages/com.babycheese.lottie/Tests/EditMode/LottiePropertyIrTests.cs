@@ -527,6 +527,70 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(color.Kind, Is.EqualTo(LottiePropertyKind.Color));
         }
 
+        [TestCase("layer")]
+        [TestCase("group")]
+        [TestCase("repeater")]
+        public void TransformAnchorsPreserveCurvedSpatialMotion(string owner)
+        {
+            const string anchor = @"{""a"":1,""k"":[
+                {""t"":0,""s"":[0,0],""to"":[0,10],""ti"":[0,10]},
+                {""t"":10,""s"":[20,0]}]}";
+            string body;
+            string pointer;
+            switch (owner)
+            {
+                case "layer":
+                    body = "\"ks\":{\"a\":" + anchor + "}";
+                    pointer = "$/layers/0/ks/a";
+                    break;
+                case "group":
+                    body = "\"shapes\":[{\"ty\":\"tr\",\"a\":" + anchor + "}]";
+                    pointer = "$/layers/0/shapes/0/a";
+                    break;
+                default:
+                    body = "\"shapes\":[{\"ty\":\"rp\",\"tr\":{\"a\":" + anchor +
+                           ",\"so\":{\"a\":0,\"k\":25},\"eo\":{\"a\":0,\"k\":75}}}]";
+                    pointer = "$/layers/0/shapes/0/tr/a";
+                    break;
+            }
+            byte[] bytes = LottiePropertyIrWriter.WriteJson("{\"layers\":[{" + body + "}]}");
+            Assert.That(
+                LottiePropertyIr.TryReadHeader(bytes, out var header, out var error),
+                Is.True,
+                error);
+            using var storage = new NativeArray<byte>(bytes, Allocator.Temp);
+            int anchorIndex = FindPropertyIndex(bytes, storage, header, pointer);
+            Assert.That(FindProperty(bytes, storage, header, pointer).UsesSpatialTangents, Is.True);
+            AssertFloat4(
+                LottiePropertyEvaluation.EvaluateProperty(storage, header, anchorIndex, 5f),
+                new float4(10f, 7.5f, 0f, 0f),
+                0.002f);
+
+            if (owner == "repeater")
+            {
+                Assert.That(
+                    FindProperty(bytes, storage, header, "$/layers/0/shapes/0/tr/so").ValueOrigin.x,
+                    Is.EqualTo(25f));
+                Assert.That(
+                    FindProperty(bytes, storage, header, "$/layers/0/shapes/0/tr/eo").ValueOrigin.x,
+                    Is.EqualTo(75f));
+            }
+        }
+
+        [Test]
+        public void ArbitraryShapeAnchorFieldsStillRejectSpatialTangents()
+        {
+            Assert.That(
+                () => LottiePropertyIrWriter.WriteJson(@"
+                { ""layers"": [{ ""shapes"": [{ ""ty"": ""rp"", ""custom"": {
+                    ""a"": { ""a"": 1, ""k"": [
+                        { ""t"": 0, ""s"": [0,0], ""to"": [1,2] },
+                        { ""t"": 10, ""s"": [10,20] }
+                    ] }
+                } }] }] }"),
+                Throws.TypeOf<FormatException>().With.Message.Contains("spatial tangents"));
+        }
+
         [TestCase("gf")]
         [TestCase("gs")]
         public void GradientEndpointsPreserveSpatialTangents(string shapeType)

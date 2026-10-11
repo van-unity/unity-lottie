@@ -308,8 +308,8 @@ namespace BabyCheese.Lottie.Tests
                     Color32[] native = Capture(camera, target);
 
                     // The front solid bar proves that non-primary managed vertex colors and
-                    // sRGB native texture samples use the same Linear-project decode.
-                    Color32 solidExpected = PremultipliedLinearPixel(
+                    // sRGB native texture samples follow the same active-project color space.
+                    Color32 solidExpected = PremultipliedPixel(
                         new Color32(128, 96, 64, 255),
                         1f);
                     AssertPixelNear(managed[57 * 64 + 15], solidExpected, 3, "managed solid midtone");
@@ -850,7 +850,7 @@ namespace BabyCheese.Lottie.Tests
             float opacity = progress <= 0.5f
                 ? Mathf.Lerp(0.25f, 1f, progress * 2f)
                 : Mathf.Lerp(1f, 0.5f, (progress - 0.5f) * 2f);
-            return PremultipliedLinearPixel(color, opacity);
+            return PremultipliedPixel(color, opacity);
         }
 
         private static void AssertRadialGradientPixels(Color32[] managed, Color32[] native)
@@ -900,7 +900,7 @@ namespace BabyCheese.Lottie.Tests
             Color32 color = progress <= 0.45f
                 ? LerpColor32(first, middle, progress / 0.45f)
                 : LerpColor32(middle, final, (progress - 0.45f) / 0.55f);
-            return PremultipliedLinearPixel(color, 1f);
+            return PremultipliedPixel(color, 1f);
         }
 
         private static Color32 LerpColor32(Color32 first, Color32 second, float progress)
@@ -912,13 +912,16 @@ namespace BabyCheese.Lottie.Tests
                 byte.MaxValue);
         }
 
-        private static Color32 PremultipliedLinearPixel(Color32 srgb, float opacity)
+        private static Color32 PremultipliedPixel(Color32 srgb, float opacity)
         {
             float alpha = Mathf.Clamp01(opacity);
+            Color color = srgb;
+            if (QualitySettings.activeColorSpace == ColorSpace.Linear)
+                color = color.linear;
             return new Color32(
-                (byte)Mathf.RoundToInt(Mathf.GammaToLinearSpace(srgb.r / 255f) * alpha * 255f),
-                (byte)Mathf.RoundToInt(Mathf.GammaToLinearSpace(srgb.g / 255f) * alpha * 255f),
-                (byte)Mathf.RoundToInt(Mathf.GammaToLinearSpace(srgb.b / 255f) * alpha * 255f),
+                (byte)Mathf.RoundToInt(color.r * alpha * 255f),
+                (byte)Mathf.RoundToInt(color.g * alpha * 255f),
+                (byte)Mathf.RoundToInt(color.b * alpha * 255f),
                 (byte)Mathf.RoundToInt(alpha * 255f));
         }
 

@@ -175,6 +175,7 @@ namespace BabyCheese.Lottie
                 if (IsDotLottieV2Runtime &&
                     animatorRuntime.Status != LottieStateMachineStatus.Stopped)
                 {
+                    animatorRuntime.SetStopped();
                     StateMachineStopped?.Invoke();
                     if (generation != stateMachineGeneration)
                         return;
@@ -206,6 +207,7 @@ namespace BabyCheese.Lottie
                 if (IsDotLottieV2Runtime &&
                     animatorRuntime.Status != LottieStateMachineStatus.Stopped)
                 {
+                    animatorRuntime.SetStopped();
                     StateMachineStopped?.Invoke();
                     if (generation != stateMachineGeneration)
                         return;
@@ -687,6 +689,7 @@ namespace BabyCheese.Lottie
             if (IsDotLottieV2Runtime &&
                 animatorRuntime.Status != LottieStateMachineStatus.Stopped)
             {
+                animatorRuntime.SetStopped();
                 StateMachineStopped?.Invoke();
             }
             playbackRevision++;
@@ -707,6 +710,7 @@ namespace BabyCheese.Lottie
             if (IsDotLottieV2Runtime &&
                 animatorRuntime.Status != LottieStateMachineStatus.Stopped)
             {
+                animatorRuntime.SetStopped();
                 StateMachineStopped?.Invoke();
             }
             playbackRevision++;
@@ -1424,9 +1428,13 @@ namespace BabyCheese.Lottie
                 {
                     if (traversals++ >= MaxMarkerTraversalsPerAdvance)
                     {
+                        ulong generation = stateMachineGeneration;
+                        ulong revision = playbackRevision;
                         ReportStateMachineError(
                             $"State machine '{ActiveStateMachineId}' exceeded " +
                             $"{MaxMarkerTraversalsPerAdvance} playback boundaries in one Advance call.");
+                        if (!HasStateMachineAuthority(generation, revision))
+                            return;
                         break;
                     }
 
@@ -1439,7 +1447,8 @@ namespace BabyCheese.Lottie
                         backend.Evaluate(timeSeconds);
                         playbackRevision++;
                         ulong expectedRevision = playbackRevision;
-                        RaiseMarkers(previous, timeSeconds, forward, expectedRevision);
+                        if (!RaiseMarkers(previous, timeSeconds, forward, expectedRevision))
+                            return;
                         remaining = 0f;
                         break;
                     }
@@ -1449,7 +1458,7 @@ namespace BabyCheese.Lottie
                     playbackRevision++;
                     ulong markerRevision = playbackRevision;
                     if (!RaiseMarkers(previous, boundary, forward, markerRevision))
-                        break;
+                        return;
                     remaining = Mathf.Max(0f, remaining - distance);
 
                     bool cycleComplete;
@@ -1477,12 +1486,12 @@ namespace BabyCheese.Lottie
                                 completionState.Name,
                                 stateMachineGeneration))
                         {
-                            break;
+                            return;
                         }
                         if (animatorRuntime.CurrentState != completionState ||
                             animatorRuntime.Status == LottieStateMachineStatus.Tweening)
                         {
-                            break;
+                            return;
                         }
                     }
 
@@ -1498,7 +1507,12 @@ namespace BabyCheese.Lottie
                                 completionState.Name,
                                 stateMachineGeneration))
                         {
-                            break;
+                            return;
+                        }
+                        if (animatorRuntime.CurrentState != completionState ||
+                            animatorRuntime.Status == LottieStateMachineStatus.Tweening)
+                        {
+                            return;
                         }
                         remaining = 0f;
                         break;
@@ -1510,7 +1524,7 @@ namespace BabyCheese.Lottie
                         backend.Evaluate(timeSeconds);
                         playbackRevision++;
                         if (!RaiseMarkersAt(timeSeconds, playbackRevision))
-                            break;
+                            return;
                     }
                 }
 
@@ -2122,6 +2136,8 @@ namespace BabyCheese.Lottie
             if (!ExecuteDotLottieActions(initial.EntryActions, generation, out _))
                 return true;
             ApplyDotLottieFinal(initial, generation);
+            if (generation != stateMachineGeneration || !IsDotLottieV2Runtime)
+                return true;
 
             if (notifyStart)
             {
@@ -2287,7 +2303,7 @@ namespace BabyCheese.Lottie
                     tweened,
                     generation))
             {
-                return true;
+                return !pipelineTransition;
             }
             if (!fromGlobal && source != null &&
                 !ExecuteDotLottieActions(
@@ -2296,10 +2312,10 @@ namespace BabyCheese.Lottie
                     out _,
                     trustedUserInteraction))
             {
-                return true;
+                return !pipelineTransition;
             }
             if (!NotifyStateExit(source?.Name ?? string.Empty, generation))
-                return true;
+                return !pipelineTransition;
 
             if (tweened)
             {
@@ -2326,14 +2342,16 @@ namespace BabyCheese.Lottie
             stateBackgroundColor = destination.BackgroundColor;
             host.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
             if (!NotifyStateEnter(destination, generation))
-                return true;
+                return !pipelineTransition;
             if (!ExecuteDotLottieActions(
                     destination.EntryActions,
                     generation,
                     out _,
                     trustedUserInteraction))
-                return true;
+                return !pipelineTransition;
             ApplyDotLottieFinal(destination, generation);
+            if (generation != stateMachineGeneration || !IsDotLottieV2Runtime)
+                return !pipelineTransition;
             if (!pipelineTransition && animatorRuntime.Status == LottieStateMachineStatus.Running)
                 animatorRunning = true;
             return true;

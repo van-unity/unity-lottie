@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
+using System.Text.RegularExpressions;
 using BabyCheese.Lottie.Editor;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -246,6 +248,104 @@ namespace BabyCheese.Lottie.Tests
                     AssetDatabase.ClearImporterOverride(assetPath);
                     AssetDatabase.DeleteAsset(assetPath);
                 }
+            }
+        }
+
+        [TestCase("WorldSpacePlayback", "OrbitingCard.tgs")]
+        [TestCase("UGUIPlayback", "UGUIPlayback.json")]
+        public void SampleSceneReferencesImportedAnimation(string sampleName, string animationFile)
+        {
+            string samplePath = "Packages/com.babycheese.lottie/Samples~/" + sampleName;
+            string sourcePath = samplePath + "/" + animationFile;
+            string assetPath = "Assets/__BabyCheeseLottieSampleReference" + Path.GetExtension(animationFile);
+            Assert.That(File.Exists(assetPath), Is.False);
+            Assert.That(File.Exists(assetPath + ".meta"), Is.False);
+            try
+            {
+                string metadata = File.ReadAllText(sourcePath + ".meta");
+                Match guid = Regex.Match(metadata, @"(?m)^guid: ([a-f0-9]{32})$");
+                Assert.That(guid.Success, Is.True);
+                Match reference = Regex.Match(
+                    File.ReadAllText(samplePath + "/" + sampleName + ".unity"),
+                    @"\{fileID: (-?\d+), guid: " + guid.Groups[1].Value + @", type: 3\}");
+                Assert.That(reference.Success, Is.True, "The scene must reference its sample animation GUID.");
+
+                File.Copy(sourcePath, assetPath);
+                File.WriteAllText(
+                    assetPath + ".meta",
+                    metadata.Replace(guid.Groups[1].Value, Guid.NewGuid().ToString("N")));
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                var asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(asset, Is.Not.Null);
+                Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+                Assert.That(
+                    AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string _, out long fileId),
+                    Is.True);
+                Assert.That(
+                    long.Parse(reference.Groups[1].Value, CultureInfo.InvariantCulture),
+                    Is.EqualTo(fileId),
+                    "The saved scene file ID must resolve to the imported animation.");
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(assetPath);
+            }
+        }
+
+        [Test]
+        public void JsonImporterSelectorPersistsMetadataBeforeReimport()
+        {
+            const string assetPath = "Assets/__BabyCheeseLottieJsonMetadataProbe.json";
+            Assert.That(File.Exists(assetPath), Is.False);
+            Assert.That(File.Exists(assetPath + ".meta"), Is.False);
+            var diagnostics = new List<string>();
+            void RecordDiagnostic(string message, string stack, LogType type)
+            {
+                if (type != LogType.Log)
+                    diagnostics.Add(message);
+            }
+            Application.logMessageReceived += RecordDiagnostic;
+            try
+            {
+                File.WriteAllText(assetPath, ValidAnimationJson("Metadata Probe"), Encoding.UTF8);
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                var asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(asset, Is.Not.Null);
+                Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+                Assert.That(
+                    AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string guid, out long fileId),
+                    Is.True);
+
+                // Unity 6000.6 may warn inside SetImporterOverride before the new
+                // importer settings can be saved. That first engine warning is disclosed.
+                Assert.That(diagnostics.Count, Is.LessThanOrEqualTo(1));
+                foreach (string diagnostic in diagnostics)
+                    Assert.That(diagnostic, Is.EqualTo(
+                        "Serialized file \"" + assetPath + ".meta\" contains a <unknown> object at version 1, " +
+                        "below the supported minimum (2). Open and re-save the file to upgrade."));
+                diagnostics.Clear();
+
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                Assert.That(diagnostics, Is.Empty, "The importer-selection warning must not recur.");
+                asset = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(asset.IsValid, Is.True, asset.ImportDiagnostic);
+                Assert.That(
+                    AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string reimportedGuid, out long reimportedFileId),
+                    Is.True);
+                Assert.That(reimportedGuid, Is.EqualTo(guid));
+                Assert.That(reimportedFileId, Is.EqualTo(fileId));
+                StringAssert.Contains("ScriptedImporter:", File.ReadAllText(assetPath + ".meta"));
+            }
+            finally
+            {
+                Application.logMessageReceived -= RecordDiagnostic;
+                AssetDatabase.DeleteAsset(assetPath);
             }
         }
 

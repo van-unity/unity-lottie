@@ -8,6 +8,7 @@ namespace BabyCheese.Lottie.UGUI
 {
     [ExecuteAlways]
     [DisallowMultipleComponent]
+    [RequireComponent(typeof(CanvasRenderer))]
     public sealed class LottieGraphic : MaskableGraphic,
         ILottiePlaybackHost,
         IPointerMoveHandler,
@@ -491,6 +492,9 @@ namespace BabyCheese.Lottie.UGUI
 
         protected override void OnEnable()
         {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.delayCall -= ApplyValidatedProperties;
+#endif
             base.OnEnable();
             Runtime.OnEnable();
         }
@@ -506,6 +510,9 @@ namespace BabyCheese.Lottie.UGUI
 
         protected override void OnDestroy()
         {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.delayCall -= ApplyValidatedProperties;
+#endif
             CancelEventPointers();
             runtime?.OnDestroy();
             renderSurface?.Dispose();
@@ -583,6 +590,18 @@ namespace BabyCheese.Lottie.UGUI
         protected override void OnValidate()
         {
             base.OnValidate();
+            // Backend preparation creates and destroys Unity objects, which is
+            // not permitted while Unity validates serialized properties.
+            UnityEditor.EditorApplication.delayCall -= ApplyValidatedProperties;
+            UnityEditor.EditorApplication.delayCall += ApplyValidatedProperties;
+        }
+
+        private void ApplyValidatedProperties()
+        {
+            UnityEditor.EditorApplication.delayCall -= ApplyValidatedProperties;
+            if (this == null)
+                return;
+
             Runtime.OnValidate();
             renderSurface?.ApplyGraphicState();
             renderSurface?.ApplyLayout();
