@@ -1,6 +1,7 @@
 using UnityEditor;
 using UnityEngine;
 using BabyCheese.Lottie.UGUI;
+using BabyCheese.Lottie.UIToolkit;
 
 namespace BabyCheese.Lottie.Editor
 {
@@ -17,6 +18,7 @@ namespace BabyCheese.Lottie.Editor
 
         private static void ReleaseRenderers()
         {
+            LottieElement.ReleaseResourcesForAssemblyReload();
             var renderers = Resources.FindObjectsOfTypeAll<LottieRenderer>();
             for (var i = 0; i < renderers.Length; i++)
                 renderers[i].ReleaseResourcesForAssemblyReload();

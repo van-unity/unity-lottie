@@ -1,0 +1,19 @@
+{
+  "name": "BabyCheese.Lottie.Tests.UIToolkit",
+  "rootNamespace": "BabyCheese.Lottie.Tests.UIToolkit",
+  "references": [
+    "BabyCheese.Lottie.Runtime",
+    "BabyCheese.Lottie.UIToolkit",
+    "Unity.RenderPipelines.Universal.Runtime",
+    "Unity.RenderPipelines.Core.Runtime",
+    "BabyCheese.Lottie.Editor"
+  ],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "autoReferenced": false,
+  "noEngineReferences": false,
+  "defineConstraints": [
+    "UNITY_EDITOR"
+  ]
+}

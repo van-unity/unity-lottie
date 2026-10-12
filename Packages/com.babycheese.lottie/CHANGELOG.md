@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- UI Toolkit `LottieElement`, with UXML/UI Builder attributes, direct managed
+  mesh and native-texture presentation, shared playback/controller APIs,
+  layout and aspect fitting, tint, hierarchy opacity and clipping, panel
+  lifecycle management, and UI Toolkit pointer routing.
+- Importable **UI Toolkit Playback** sample with UXML/USS, three independent
+  elements, playback and seek controls, resize, aspect fitting, and opacity.
+
 ### Fixed
 
 - Optimization verification and comparison preparation now drain one expression

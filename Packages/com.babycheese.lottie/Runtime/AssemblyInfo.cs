@@ -6,3 +6,5 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("BabyCheese.Lottie.InputSystem")]
 [assembly: InternalsVisibleTo("BabyCheese.Lottie.UGUI")]
 [assembly: InternalsVisibleTo("BabyCheese.Lottie.Tests.UGUI")]
+[assembly: InternalsVisibleTo("BabyCheese.Lottie.UIToolkit")]
+[assembly: InternalsVisibleTo("BabyCheese.Lottie.Tests.UIToolkit")]

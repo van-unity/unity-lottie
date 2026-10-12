@@ -4,6 +4,7 @@
   "references": [
     "BabyCheese.Lottie.Runtime",
     "BabyCheese.Lottie.UGUI",
+    "BabyCheese.Lottie.UIToolkit",
     "BabyCheese.Lottie.Editor.Expression",
     "Unity.Mathematics"
   ],

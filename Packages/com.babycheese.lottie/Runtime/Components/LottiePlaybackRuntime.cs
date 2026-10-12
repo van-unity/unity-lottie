@@ -686,22 +686,29 @@ namespace BabyCheese.Lottie
         internal void OnDisable()
         {
             stateMachineGeneration++;
-            if (IsDotLottieV2Runtime &&
-                animatorRuntime.Status != LottieStateMachineStatus.Stopped)
+            try
             {
-                animatorRuntime.SetStopped();
-                StateMachineStopped?.Invoke();
+                if (IsDotLottieV2Runtime &&
+                    animatorRuntime.Status != LottieStateMachineStatus.Stopped)
+                {
+                    animatorRuntime.SetStopped();
+                    StateMachineStopped?.Invoke();
+                }
             }
-            playbackRevision++;
-            playing = false;
-            animatorRunning = false;
-            animatorRuntime = null;
-            ResetPointerRouting();
-            hasStateBackgroundColor = false;
-            stateBackgroundColor = 0u;
-            ClearPendingAnimatorEntry();
-            ClearAnimatorFailureCaches();
-            ReleaseBackend();
+            finally
+            {
+                // Public stop callbacks cannot retain gesture state or rendering resources.
+                playbackRevision++;
+                playing = false;
+                animatorRunning = false;
+                animatorRuntime = null;
+                ResetPointerRouting();
+                hasStateBackgroundColor = false;
+                stateBackgroundColor = 0u;
+                ClearPendingAnimatorEntry();
+                ClearAnimatorFailureCaches();
+                ReleaseBackend();
+            }
         }
 
         internal void OnDestroy()
@@ -729,6 +736,17 @@ namespace BabyCheese.Lottie
             if (!Application.isPlaying)
                 return;
 
+            Update(Time.deltaTime);
+        }
+
+        // Panel schedulers do not necessarily tick once per player frame. The host
+        // supplies elapsed scaled time; playback speed and controller policy stay here.
+        internal void Update(float elapsedSeconds)
+        {
+            if (float.IsNaN(elapsedSeconds) || float.IsInfinity(elapsedSeconds) ||
+                elapsedSeconds < 0f)
+                return;
+
             if (ActiveController != null && !EnsureAnimatorRuntime())
                 return;
             if (animatorRuntime != null && !animatorRunning)
@@ -738,7 +756,7 @@ namespace BabyCheese.Lottie
             if (IsDotLottieV2Runtime &&
                 animatorRuntime.Status == LottieStateMachineStatus.Tweening)
             {
-                Advance(Time.deltaTime);
+                Advance(elapsedSeconds);
                 return;
             }
             if (!playing)
@@ -753,7 +771,7 @@ namespace BabyCheese.Lottie
             float stateSpeed = IsDotLottieV2Runtime
                 ? (float)animatorRuntime.EffectivePlaybackSpeed
                 : animatorRuntime?.CurrentState?.Speed ?? 1f;
-            float deltaSeconds = Time.deltaTime * speed * stateSpeed;
+            float deltaSeconds = elapsedSeconds * speed * stateSpeed;
             if (deltaSeconds == 0f)
             {
                 EvaluateAnimatorTransition(NormalizedTime, 0f, pingPongForward, true);

@@ -1,9 +1,10 @@
 # Baby Cheese Lottie
 
 Baby Cheese Lottie is a Unity 6 package for importing Lottie animations and
-playing them on world-space `MeshRenderer` objects and UGUI Canvas graphics in
-URP. It combines a managed mesh fast lane with a native ThorVG parity lane and
-records the route, features, and fallback limits on every imported `LottieAsset`.
+playing them on world-space `MeshRenderer` objects, UGUI Canvas graphics, and
+UI Toolkit visual elements in URP. It combines a managed mesh fast lane with a
+native ThorVG parity lane and records the route, features, and fallback limits
+on every imported `LottieAsset`.
 
 The package is pre-1.0. It implements the workflow described below, but it does
 not claim pixel identity with After Effects or universal coverage of every
@@ -12,13 +13,15 @@ vendor extension. Inspect `LottieAsset.FeatureReport` and
 
 ## Requirements
 
-- Unity 6000.3 or newer; development and verification use Unity `6000.3.10f1`.
+- Unity 6000.3 or newer. Historical verification versions are recorded below;
+  UI Toolkit verification is reported separately from the existing host suites.
 - Universal Render Pipeline 17.x.
 - World-space playback requires a `MeshRenderer`; UGUI playback requires Unity
-  UGUI 2.0.0 and a Canvas. UI Toolkit, the Built-in Render Pipeline, and HDRP
-  are outside this package's scope.
+  UGUI 2.0.0 and a Canvas. UI Toolkit playback uses a `UIDocument` or an Editor
+  panel. The Built-in Render Pipeline and HDRP are outside this package's scope.
 - The dependencies declared by `package.json`: Burst 1.8.28, Collections
-  2.6.2, Mathematics 1.3.3, Newtonsoft JSON 3.2.1, URP 17.3.0, and UGUI 2.0.0.
+  2.6.2, Mathematics 1.3.3, Newtonsoft JSON 3.2.1, URP 17.3.0, UGUI 2.0.0,
+  and Unity's built-in UIElements module 1.0.0.
 - Optional: Unity Input System 1.0 or newer for automatic mouse, pen, and touch
   routing through `LottieInputSystemPointerAdapter`. The host-routed pointer API
   has no Input System dependency.
@@ -154,6 +157,136 @@ required UI size and avoid unnecessarily large textures or many independent
 native animations. Task 7 measured zero warmed managed allocation for 25 shared
 UGUI instances and zero warmed mask-material growth; see `RUN_REPORT.md` for the
 tested workload rather than treating those measurements as a universal budget.
+
+## UI Toolkit playback
+
+Use `BabyCheese.Lottie.UIToolkit.LottieElement` in UXML, UI Builder, or C#.
+It is a `VisualElement` in the `BabyCheese.Lottie.UIToolkit` assembly. Projects
+using assembly definitions should reference that assembly and
+`BabyCheese.Lottie.Runtime`. UI Toolkit is supplied by Unity; no additional
+UI Toolkit package is required.
+
+```xml
+<ui:UXML xmlns:ui="UnityEngine.UIElements"
+         xmlns:lottie="BabyCheese.Lottie.UIToolkit">
+    <lottie:LottieElement name="animation"
+                         play-on-enable="true"
+                         loop-mode="Loop"
+                         backend-preference="Auto"
+                         preserve-aspect="true"
+                         style="width: 240px; height: 180px;" />
+</ui:UXML>
+```
+
+Assign an imported `LottieAsset` through the **Asset** field in UI Builder, or
+query the element from a `UIDocument` and assign it in code. UI Builder
+serializes object references into the UXML; hand-written asset paths are not
+runtime file-loading requests.
+
+```csharp
+using BabyCheese.Lottie;
+using BabyCheese.Lottie.UIToolkit;
+using UnityEngine;
+using UnityEngine.UIElements;
+
+[RequireComponent(typeof(UIDocument))]
+[DefaultExecutionOrder(100)]
+public sealed class LottieDocumentExample : MonoBehaviour
+{
+    [SerializeField] private LottieAsset asset;
+    private LottieElement animationElement;
+
+    private void OnEnable()
+    {
+        animationElement = GetComponent<UIDocument>()
+            .rootVisualElement.Q<LottieElement>("animation");
+        animationElement.Asset = asset;
+        animationElement.MarkerReached += OnMarker;
+        animationElement.Play();
+    }
+
+    private void OnDisable()
+    {
+        if (animationElement != null)
+            animationElement.MarkerReached -= OnMarker;
+    }
+
+    private static void OnMarker(LottieMarker marker) => Debug.Log(marker.Name);
+}
+```
+
+`LottieElement` uses the same imported assets, playback engine, controllers,
+embedded state machines, markers, themes, typed bindings, dynamic text,
+backend selection, and URL authorization policy as the other hosts. Playback
+methods include `Play`, `Pause`, `Stop`, `Advance`, `SeekSeconds`, `SeekFrame`,
+`SeekNormalized`, `PlaySegment`, and `PlayMarker`. No world-space or UGUI
+component is needed. Set `Controller` to use an existing Lottie Animator
+controller; its state-machine rules remain the rules described below.
+
+The UXML attributes are `asset`, `controller`, `play-on-enable`, `speed`,
+`loop-mode`, `backend-preference`, `background-color`, `preserve-aspect`, and
+`tint`. Their C# properties use PascalCase. The element carries the
+`lottie-element` USS class. These properties support UI Toolkit runtime data
+binding and publish property-change notifications. Add normal child elements
+for overlays or controls; `Clear()` removes those children while retaining
+the animation. Interactive children own their pointer input.
+
+Set dimensions, flex layout, margins, padding,
+borders, transforms, and visibility using ordinary USS. `PreserveAspect` fits
+the composition inside the content rectangle; disabling it stretches X and Y
+independently. `Tint` multiplies the animation's color. Parent and element
+opacity, sibling ordering, `ScrollView` clipping, and `overflow: hidden`
+clipping are handled by UI Toolkit. `BackgroundColor` belongs to the animation
+and may be overridden by state-machine state background; USS
+`background-color` styles the element's own box separately.
+
+Managed playback submits geometry directly to UI Toolkit; native playback
+submits its persistent texture. The host does not create hidden renderers,
+cameras, or a RenderTexture bridge. Native availability and managed fallback
+coverage are unchanged: a missing native runtime reports the existing
+diagnostic and uses the mesh-able subset; native-only content cannot become
+managed content merely by changing its UI host. Inspect `ActiveRenderPath`,
+the asset's `FeatureReport`, and import diagnostics for each animation.
+
+Attaching to a panel prepares the element and honors `PlayOnEnable` in Play
+Mode. Detaching stops playback and releases its rendering resources;
+reattaching starts a fresh playback lifecycle. Disabling an element with
+`SetEnabled(false)` suspends automatic advancement and cancels its pointers;
+re-enabling resumes without advancing through the disabled interval. Hiding
+or clipping an attached element does not pause its clock. Use `Pause` when
+hidden playback should stop. UI Builder and Editor panels display the initial
+frame without starting an automatic clock; `SeekFrame` and the other explicit
+playback APIs can be used for Editor previews.
+
+UI Toolkit pointer events route through the element's interaction path and
+respect its fitted content rectangle. `TryMapLocalPoint` maps element-local
+coordinates to composition coordinates and reports whether the point is over
+the rendered content. Host-posted state-machine pointer events remain
+untrusted for URL authorization. As with the other hosts, layer interactions
+use the documented layer bounds, not pixel-alpha hit testing.
+
+Import **UI Toolkit Playback** from Package Manager, then choose **BabyCheese >
+Lottie > Samples > Create UI Toolkit Playback Scene**. The sample contains
+UXML/USS, managed and native-preferred elements, an independent reverse clock,
+playback and seek controls, responsive layout, rounded clipping, and parent
+opacity. See its [setup instructions](Samples~/UIToolkitPlayback/README.md).
+
+### UI Toolkit performance and validation
+
+The [UI Toolkit verification report](UITOOLKIT_QA_REPORT.md) records the exact
+commands, rendering and interaction coverage, player checks, and unverified
+platforms. All 18 new UI Toolkit tests passed on Unity 6000.6.4f1 with Metal.
+
+Size native animations with the importer's Native Render Scale in mind: each
+native instance needs its own output texture. Shared assets still have
+independent playback and state-machine state. Resizing a UI element changes
+its layout, not the imported native raster resolution.
+
+The UGUI allocation and platform results later in this README apply to UGUI;
+they do not establish UI Toolkit performance or device coverage. Validate the
+actual panel scale, hierarchy, animation complexity, clipping, and instance
+count on each shipping target. A passing Editor suite alone is not a device
+performance or visual-parity certification.
 
 ## Lottie Animator controllers
 

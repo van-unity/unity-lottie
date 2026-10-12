@@ -32,4 +32,7 @@
   <assembly fullname="BabyCheese.Lottie.UGUI">
     <type fullname="BabyCheese.Lottie.UGUI.LottieGraphic" preserve="all" />
   </assembly>
+  <assembly fullname="BabyCheese.Lottie.UIToolkit">
+    <type fullname="BabyCheese.Lottie.UIToolkit.LottieElement" preserve="all" />
+  </assembly>
 </linker>

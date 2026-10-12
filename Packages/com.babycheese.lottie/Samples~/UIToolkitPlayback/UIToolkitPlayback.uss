@@ -1,0 +1,182 @@
+.sample-scroll {
+    flex-grow: 1;
+    background-color: rgb(16, 23, 32);
+    color: rgb(235, 241, 245);
+}
+
+.sample-page {
+    width: 100%;
+    max-width: 1220px;
+    align-self: center;
+    padding: 36px 28px;
+}
+
+.eyebrow {
+    color: rgb(126, 220, 220);
+    font-size: 12px;
+    -unity-font-style: bold;
+    letter-spacing: 1.5px;
+    margin-bottom: 10px;
+}
+
+.title {
+    font-size: 42px;
+    -unity-font-style: bold;
+    white-space: normal;
+}
+
+.intro {
+    font-size: 16px;
+    color: rgb(176, 192, 205);
+    white-space: normal;
+    margin-top: 8px;
+    margin-bottom: 28px;
+}
+
+.cards {
+    flex-direction: row;
+    flex-wrap: wrap;
+    margin-left: -6px;
+    margin-right: -6px;
+}
+
+.card {
+    flex-grow: 1;
+    flex-basis: 300px;
+    min-width: 260px;
+    margin: 6px;
+    padding: 18px;
+    border-radius: 16px;
+    background-color: rgb(27, 38, 50);
+    border-width: 1px;
+    border-color: rgb(47, 64, 80);
+}
+
+.card-kicker {
+    color: rgb(147, 171, 188);
+    font-size: 11px;
+    letter-spacing: 1px;
+    -unity-font-style: bold;
+    margin-bottom: 16px;
+}
+
+.viewport {
+    height: 220px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 12px;
+    background-color: rgb(15, 24, 35);
+}
+
+.clipped-viewport {
+    overflow: hidden;
+    border-radius: 48px;
+    opacity: 0.65;
+}
+
+.animation {
+    width: 210px;
+    height: 210px;
+    flex-shrink: 0;
+}
+
+.oversized-animation {
+    width: 380px;
+    height: 380px;
+}
+
+.cards.resized .animation {
+    width: 270px;
+    height: 150px;
+}
+
+.cards.resized .oversized-animation {
+    width: 420px;
+    height: 230px;
+}
+
+.card-title {
+    font-size: 19px;
+    -unity-font-style: bold;
+    margin-top: 18px;
+    white-space: normal;
+}
+
+.card-copy {
+    font-size: 13px;
+    color: rgb(176, 192, 205);
+    white-space: normal;
+    margin-top: 8px;
+    min-height: 52px;
+}
+
+.controls {
+    margin-top: 22px;
+    padding: 18px;
+    border-radius: 14px;
+    background-color: rgb(27, 38, 50);
+}
+
+.button-row {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-bottom: 12px;
+}
+
+.button-row Button {
+    padding: 10px 16px;
+    margin: 4px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: rgb(72, 95, 115);
+    background-color: rgb(40, 55, 70);
+    color: rgb(235, 241, 245);
+    font-size: 13px;
+}
+
+.button-row Button:hover {
+    background-color: rgb(55, 76, 95);
+}
+
+.button-row Button:focus {
+    border-color: rgb(145, 229, 218);
+}
+
+.button-row .primary-button {
+    background-color: rgb(126, 220, 201);
+    color: rgb(15, 39, 39);
+    -unity-font-style: bold;
+}
+
+.button-row .primary-button:hover {
+    background-color: rgb(160, 239, 221);
+}
+
+.button-row Toggle {
+    margin: 10px;
+    color: rgb(235, 241, 245);
+}
+
+.control-slider {
+    margin: 10px 4px;
+    color: rgb(210, 224, 234);
+}
+
+.control-slider .unity-base-field__label {
+    min-width: 205px;
+}
+
+.status {
+    white-space: normal;
+    margin: 12px 4px 2px;
+    font-size: 12px;
+    color: rgb(145, 229, 218);
+}
+
+.footer {
+    white-space: normal;
+    font-size: 12px;
+    color: rgb(147, 171, 188);
+    margin-top: 20px;
+}

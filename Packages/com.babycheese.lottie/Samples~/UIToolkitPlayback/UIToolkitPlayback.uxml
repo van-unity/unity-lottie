@@ -1,0 +1,49 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:lottie="BabyCheese.Lottie.UIToolkit">
+    <Style src="UIToolkitPlayback.uss" />
+    <ui:ScrollView class="sample-scroll" horizontal-scroller-visibility="Hidden">
+        <ui:VisualElement class="sample-page">
+            <ui:Label text="BABY CHEESE LOTTIE  /  UI TOOLKIT" class="eyebrow" />
+            <ui:Label text="Motion, in your UI." class="title" />
+            <ui:Label text="One animation. Three independent elements. Try playback, clipping, opacity, and layout below." class="intro" />
+            <ui:VisualElement name="cards" class="cards">
+                <ui:VisualElement class="card">
+                    <ui:Label text="01 / MANAGED MESH" class="card-kicker" />
+                    <ui:VisualElement class="viewport">
+                        <lottie:LottieElement name="managed" backend-preference="Managed" class="animation" />
+                    </ui:VisualElement>
+                    <ui:Label text="Fits your layout" class="card-title" />
+                    <ui:Label text="Resize the element and switch aspect fitting. The layout box stays in USS." class="card-copy" />
+                </ui:VisualElement>
+                <ui:VisualElement class="card">
+                    <ui:Label text="02 / NATIVE PREFERRED" class="card-kicker" />
+                    <ui:VisualElement name="opacity-group" class="viewport clipped-viewport">
+                        <lottie:LottieElement name="native" backend-preference="Native" class="animation oversized-animation" />
+                    </ui:VisualElement>
+                    <ui:Label text="Clipped by its parent" class="card-title" />
+                    <ui:Label text="An oversized element inside a rounded, overflow-hidden parent. Opacity applies to the parent." class="card-copy" />
+                </ui:VisualElement>
+                <ui:VisualElement class="card">
+                    <ui:Label text="03 / INDEPENDENT CLOCK" class="card-kicker" />
+                    <ui:VisualElement class="viewport">
+                        <lottie:LottieElement name="independent" backend-preference="Auto" speed="-0.5" tint="#B5FFCA" class="animation" />
+                    </ui:VisualElement>
+                    <ui:Label text="Shared asset, own motion" class="card-title" />
+                    <ui:Label text="A tinted instance plays backward at half speed. Playback state belongs to each element." class="card-copy" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+            <ui:VisualElement class="controls">
+                <ui:VisualElement class="button-row">
+                    <ui:Button name="play" text="Play all" class="primary-button" />
+                    <ui:Button name="pause" text="Pause all" />
+                    <ui:Button name="stop" text="Stop all" />
+                    <ui:Button name="resize" text="Resize elements" />
+                    <ui:Toggle name="preserve-aspect" label="Preserve aspect" value="true" />
+                </ui:VisualElement>
+                <ui:Slider name="position" label="Seek all (pauses playback)" low-value="0" high-value="1" value="0" class="control-slider" />
+                <ui:Slider name="opacity" label="Clipped parent opacity" low-value="0" high-value="1" value="0.65" class="control-slider" />
+                <ui:Label name="route" class="status" />
+            </ui:VisualElement>
+            <ui:Label text="Edit this UXML in UI Builder. Replace the animation on the UIToolkitPlaybackSample component to explore your own content." class="footer" />
+        </ui:VisualElement>
+    </ui:ScrollView>
+</ui:UXML>

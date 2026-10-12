@@ -1,0 +1,13 @@
+{
+  "name": "BabyCheese.Lottie.UIToolkit",
+  "rootNamespace": "BabyCheese.Lottie.UIToolkit",
+  "references": [
+    "BabyCheese.Lottie.Runtime",
+    "Unity.Collections",
+    "Unity.Mathematics"
+  ],
+  "allowUnsafeCode": false,
+  "autoReferenced": true,
+  "overrideReferences": false,
+  "noEngineReferences": false
+}
