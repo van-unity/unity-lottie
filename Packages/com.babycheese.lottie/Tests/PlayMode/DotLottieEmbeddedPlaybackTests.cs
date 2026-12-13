@@ -389,6 +389,46 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [UnityTest]
+        public IEnumerator BounceKeepsReversedDirectionWhenMarkerCallbackInterruptsTheReturnLeg()
+        {
+            LottieAsset motion = CreateMotion(
+                "bounce-marker", new[] { new LottieMarker("return", 0.8f, 0f) });
+            LottieAnimatorState state = PlaybackState(
+                "bouncing", motion, true, 0, true, LottieAnimatorPlaybackMode.Bounce,
+                Array.Empty<LottieAnimatorAction>(), Array.Empty<LottieAnimatorAction>());
+            LottieAnimatorController controller = Controller(
+                "bounce-marker-machine", "bouncing", new[] { state },
+                Array.Empty<LottieAnimatorParameter>(), Array.Empty<LottieAnimatorTransition>());
+            LottieRenderer renderer = CreateRenderer(controller, "bounce marker renderer", false);
+            int callbacks = 0;
+            try
+            {
+                renderer.MarkerReached += _ =>
+                {
+                    // Forward crossing first, then the return leg after the bounce at 1 s.
+                    if (++callbacks == 2)
+                        renderer.Pause();
+                };
+                Assert.That(renderer.StartStateMachine(), Is.True);
+
+                renderer.Advance(1.3f);
+
+                Assert.That(callbacks, Is.EqualTo(2));
+                Assert.That(renderer.TimeSeconds, Is.EqualTo(0.7f).Within(0.0001f));
+                renderer.Play();
+                renderer.Advance(0.1f);
+                Assert.That(renderer.TimeSeconds, Is.EqualTo(0.6f).Within(0.0001f),
+                    "Playback resumed in the pre-bounce direction.");
+                Assert.That(callbacks, Is.EqualTo(2));
+            }
+            finally
+            {
+                Destroy(renderer, controller, motion);
+            }
+            yield return null;
+        }
+
+        [UnityTest]
         public IEnumerator StoppedCallbackCanAssignAssetWithoutRecursiveStopNotification()
         {
             foreach (string operation in new[] { "asset", "controller", "disable" })

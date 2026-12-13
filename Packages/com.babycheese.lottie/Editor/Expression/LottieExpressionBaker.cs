@@ -1203,6 +1203,10 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
 
         private static bool IsAllowedNode(Node node)
         {
+            // One BigInt operation can run unbounded inside a single statement, where
+            // Jint never checks its statement or time limits.
+            if (node is BigIntLiteral or RegExpLiteral)
+                return false;
             return node is Script or ExpressionStatement or EmptyStatement or
                 VariableDeclaration or VariableDeclarator or Identifier or Literal or
                 ArrayExpression or UnaryExpression or BinaryExpression or ConditionalExpression or
@@ -1574,7 +1578,9 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
                         return;
                     }
                 }
-                catch (JintException exception)
+                // Jint reports its time limit with System.TimeoutException, not a JintException.
+                catch (Exception exception) when (
+                    exception is JintException || exception is TimeoutException)
                 {
                     Bind(
                         record,
@@ -1611,7 +1617,10 @@ function wiggle(frequency, amplitude, octaves, amplitudeMultiplier, sampleTime) 
                 options.LimitRecursion(64);
                 options.MaxArraySize(MaximumArraySize);
                 options.LimitMemory(MaximumEvaluationMemory);
-                options.TimeoutInterval(TimeSpan.FromMilliseconds(100));
+                // A backstop only: the statement, memory, recursion, and array limits bound the
+                // work deterministically. A short wall-clock limit made a cold or busy editor
+                // demote valid expressions, so the same asset imported differently between runs.
+                options.TimeoutInterval(TimeSpan.FromSeconds(2));
                 options.Interop.Enabled = false;
                 options.Interop.AllowGetType = false;
                 options.Interop.AllowSystemReflection = false;

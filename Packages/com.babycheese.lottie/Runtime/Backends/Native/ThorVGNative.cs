@@ -33,7 +33,8 @@ namespace BabyCheese.Lottie
         {
             get
             {
-#if UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || UNITY_ANDROID || UNITY_IOS || UNITY_WEBGL
+// In the editor the build-target defines are set too, but only the macOS editor has a binary.
+#if UNITY_EDITOR_OSX || (!UNITY_EDITOR && (UNITY_STANDALONE_OSX || UNITY_ANDROID || UNITY_IOS || UNITY_WEBGL))
                 return true;
 #else
                 return false;

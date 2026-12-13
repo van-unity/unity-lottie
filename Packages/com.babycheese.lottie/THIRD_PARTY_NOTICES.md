@@ -42,6 +42,7 @@ Lottie; their license and notice files remain part of each installed package.
 | `com.unity.burst` | `1.8.28` | Unity Registry package |
 | `com.unity.collections` | `2.6.2` | Unity Registry package |
 | `com.unity.mathematics` | `1.3.3` | Unity Registry package |
+| `com.unity.modules.uielements` | `1.0.0` | Unity built-in module |
 | `com.unity.nuget.newtonsoft-json` | `3.2.1` | Unity Registry package wrapping Newtonsoft.Json |
 | `com.unity.render-pipelines.universal` | `17.3.0` | Unity Registry package |
 | `com.unity.ugui` | `2.0.0` | Unity Registry package |
@@ -78,9 +79,10 @@ pinned source trees before distributing new binaries.
 
 ## LibTessDotNet
 
-The unmodified 1.1.15 C# sources are vendored under
-`Runtime/Tessellation/LibTessDotNet`; the same license is retained beside the
-sources as `LICENSE.txt`.
+The 1.1.15 C# sources are vendored under
+`Runtime/Tessellation/LibTessDotNet` with their top-level types changed from
+`public` to `internal` (recorded in `SOURCES.md` there); the same license is
+retained beside the sources as `LICENSE.txt`.
 
 SGI FREE SOFTWARE LICENSE B (Version 2.0, Sept. 18, 2008)
 
@@ -1031,6 +1033,15 @@ ANY CLAIM, DAMAGES OR OTHER LIABILITY, INCLUDING ANY GENERAL, SPECIAL,
 INDIRECT, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, WHETHER IN AN ACTION OF
 CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF THE USE OR INABILITY TO USE
 THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
+
+## LottieFiles test fixture
+
+`Tests/Fixtures/JugglingBall.json` is an unchanged free public animation downloaded
+from <https://lottiefiles.com>, as described in the adjacent
+`JugglingBall.SOURCE.md`. It is not covered by the package's MIT license. It is
+redistributed under the Lottie Simple License (FL 9.13.21), © 2021 Design Barn
+Inc., whose terms are published at <https://lottiefiles.com/page/license> and
+continue to apply to this file and to any modified copy of it.
 
 ## Lottie Animation Community test fixtures
 

@@ -535,6 +535,35 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void WrongJsonValueKindImportsAsDiagnosedInvalidLottie()
+        {
+            // "hd" must be a scalar; Newtonsoft reports an array there with InvalidCastException.
+            const string assetPath = "Assets/__BabyCheeseLottieWrongValueKind.json";
+            const string json =
+                "{\"v\":\"5.5.2\",\"fr\":30,\"ip\":0,\"op\":60,\"w\":100,\"h\":100," +
+                "\"layers\":[{\"ty\":4,\"ind\":1,\"hd\":[],\"ks\":{},\"shapes\":[]}]}";
+            try
+            {
+                File.WriteAllText(assetPath, json, Encoding.UTF8);
+                LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex(".+"));
+                AssetDatabase.ImportAsset(
+                    assetPath,
+                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+
+                LottieAsset imported = AssetDatabase.LoadAssetAtPath<LottieAsset>(assetPath);
+                Assert.That(imported, Is.Not.Null, "The importer threw instead of producing an invalid asset.");
+                Assert.That(imported.IsValid, Is.False);
+                Assert.That(imported.ImportDiagnostic, Is.Not.Empty);
+            }
+            finally
+            {
+                // Clearing the override first would reimport and log the diagnostic again.
+                if (File.Exists(assetPath))
+                    AssetDatabase.DeleteAsset(assetPath);
+            }
+        }
+
+        [Test]
         public void NativeRenderScalePropagatesToEveryDotLottieAnimationSubasset()
         {
             const string assetPath = "Assets/__BabyCheeseLottieMultiAnimationScale.lottie";

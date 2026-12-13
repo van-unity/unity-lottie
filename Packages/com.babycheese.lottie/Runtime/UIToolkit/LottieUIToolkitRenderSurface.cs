@@ -505,7 +505,13 @@ namespace BabyCheese.Lottie.UIToolkit
                 }
                 for (int i = 0; i < indexCount; i++)
                     meshIndices[i] = quad ? QuadIndices[i] : surface.presentationIndices[indexStart + i];
+#if UNITY_6000_5_OR_NEWER
+                // Gradient coordinates travel in uv, so the dynamic atlas must not remap them.
                 context.DrawMesh(meshVertices, meshIndices, texture, TextureOptions.SkipDynamicAtlas);
+#else
+                // TextureOptions is internal before Unity 6000.5.
+                context.DrawMesh(meshVertices, meshIndices, texture);
+#endif
             }
         }
     }

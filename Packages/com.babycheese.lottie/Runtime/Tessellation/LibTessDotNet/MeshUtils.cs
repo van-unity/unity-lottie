@@ -42,7 +42,7 @@ using Real = System.Single;
 namespace LibTessDotNet
 #endif
 {
-    public struct Vec3
+    internal struct Vec3
     {
         public readonly static Vec3 Zero = new Vec3();
 
@@ -116,13 +116,13 @@ namespace LibTessDotNet
         }
     }
 
-    public interface ITypePool
+    internal interface ITypePool
     {
         object Get();
         void Return(object obj);
     }
 
-    public class DefaultTypePool<T> : ITypePool where T: class, Pooled<T>, new()
+    internal class DefaultTypePool<T> : ITypePool where T: class, Pooled<T>, new()
     {
         private Queue<T> _pool = new Queue<T>();
 
@@ -156,7 +156,7 @@ namespace LibTessDotNet
         }
     }
 
-    public abstract class IPool
+    internal abstract class IPool
     {
         public IPool()
         {
@@ -172,7 +172,7 @@ namespace LibTessDotNet
         public abstract void Return<T>(ref T obj) where T : class, Pooled<T>, new();
     }
 
-    public class NullPool : IPool
+    internal class NullPool : IPool
     {
         public override T Get<T>()
         {
@@ -191,7 +191,7 @@ namespace LibTessDotNet
         }
     }
 
-    public class DefaultPool : IPool
+    internal class DefaultPool : IPool
     {
         private IDictionary<Type, ITypePool> _register;
 
@@ -237,7 +237,7 @@ namespace LibTessDotNet
         }
     }
 
-    public interface Pooled<T> where T : class, Pooled<T>, new()
+    internal interface Pooled<T> where T : class, Pooled<T>, new()
     {
         void Init(IPool pool);
         void Reset(IPool pool);

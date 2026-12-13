@@ -468,8 +468,16 @@ namespace BabyCheese.Lottie.UIToolkit
             wasEnabled = enabledInHierarchy;
             wasPlayingMode = Application.isPlaying;
             lastUpdateTime = Time.timeAsDouble;
-            Runtime.OnAwake();
-            Runtime.OnEnable();
+            try
+            {
+                Runtime.OnAwake();
+                Runtime.OnEnable();
+            }
+            catch (Exception exception)
+            {
+                // Escaping an attach callback aborts Toolkit's structural panel insertion.
+                Debug.LogException(exception, asset);
+            }
             if (attached)
                 updateItem.Resume();
         }
@@ -562,6 +570,20 @@ namespace BabyCheese.Lottie.UIToolkit
         private void OnGeometryChanged(GeometryChangedEvent evt) => renderSurface?.Invalidate();
 
         private void Tick()
+        {
+            try
+            {
+                AdvanceScheduled();
+            }
+            catch (Exception exception)
+            {
+                // The panel scheduler does not advance past a throwing item, which would
+                // stop every later scheduled item on this panel.
+                Debug.LogException(exception, asset);
+            }
+        }
+
+        private void AdvanceScheduled()
         {
             using var marker = UpdateMarker.Auto();
             if (!attached || releasing)

@@ -2123,7 +2123,7 @@ namespace BabyCheese.Lottie.Editor
             Undo.RecordObject(importer, "Assign Lottie font map");
             fontMapProperty.objectReferenceValue = map;
             serializedObject.ApplyModifiedPropertiesWithoutUndo();
-            AssetDatabase.SaveAssets();
+            AssetDatabase.SaveAssetIfDirty(map);
             importer.SaveAndReimport();
             Selection.activeObject = map;
             GUIUtility.ExitGUI();

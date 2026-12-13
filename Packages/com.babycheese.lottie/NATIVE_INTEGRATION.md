@@ -362,6 +362,6 @@ fallback, but it is never reported as parity output.
 
 The table above fixes the native identity used by the current Unity
 `6000.3.10f1` certification run. Its final local outcome and exact tarball hash
-belong in the repository audit-remediation ledger. Earlier results in
-[RUN_REPORT.md](RUN_REPORT.md) remain historical evidence for the behavior they
+belong in the repository audit-remediation ledger. Earlier results in the
+source repository's run report remain historical evidence for the behavior they
 tested and for hardware checks that are not locally repeatable.

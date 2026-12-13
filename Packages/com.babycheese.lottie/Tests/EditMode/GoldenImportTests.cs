@@ -133,6 +133,55 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void LeaseTakenBeforeReimportIsReleasedWithoutDisturbingTheNewArena()
+        {
+            LottieAsset source = LoadRepositoryFixture();
+            var asset = ScriptableObject.CreateInstance<LottieAsset>();
+            void Import() => asset.SetImportedData(
+                source.AnimationId,
+                source.AnimationName,
+                source.SourceVersion,
+                source.Width,
+                source.Height,
+                source.FrameRate,
+                source.InFrame,
+                source.OutFrame,
+                RenderPath.Mesh,
+                LottieFeature.None,
+                "test",
+                string.Empty,
+                source.BakedIr.ToArray(),
+                source.SourceJsonUtf8.ToArray(),
+                Array.Empty<LottieMarker>(),
+                Array.Empty<LottieLayerRouteInfo>(),
+                string.Empty,
+                Array.Empty<LottieTheme>(),
+                Array.Empty<LottieBinding>(),
+                source.PropertyIr.ToArray());
+            try
+            {
+                Import();
+                LottieGeometryArena firstRenderer = asset.AcquireGeometryArena();
+                LottieGeometryArena secondRenderer = asset.AcquireGeometryArena();
+
+                Import();
+                Assert.That(secondRenderer.IsCreated, Is.False);
+                LottieGeometryArena reprepared = asset.AcquireGeometryArena();
+                Assert.That(reprepared, Is.Not.SameAs(firstRenderer));
+
+                Assert.DoesNotThrow(() => asset.ReleaseGeometryArena(secondRenderer));
+                Assert.DoesNotThrow(() => asset.ReleaseGeometryArena(firstRenderer));
+                Assert.That(reprepared.IsCreated, Is.True, "A stale lease released the new arena.");
+                asset.ReleaseGeometryArena(reprepared);
+                Assert.That(reprepared.IsCreated, Is.False);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(asset);
+            }
+        }
+
+        [Test]
         public void CorruptSerializedPropertyIrInvalidatesTheAssetAndArenaRejectsIt()
         {
             LottieAsset source = LoadRepositoryFixture();

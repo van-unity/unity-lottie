@@ -249,7 +249,8 @@ namespace BabyCheese.Lottie
 
         internal void ReleaseGeometryArena(LottieGeometryArena lease)
         {
-            if (lease == null)
+            // A reimport disposes every arena and resets the counts; leases taken before it are stale.
+            if (lease == null || !lease.IsCreated)
                 return;
             if (themeGeometryArenas != null)
             {

@@ -152,6 +152,42 @@ namespace BabyCheese.Lottie.Tests.UIToolkit
         }
 
         [UnityTest]
+        public IEnumerator ThrowingMarkerSubscriberDoesNotStarveLaterElementsOnThePanel()
+        {
+            LottieAsset asset = ImportFixture();
+            var thrower = CreateElement(asset, LottieBackendPreference.Managed);
+            var later = CreateElement(asset, LottieBackendPreference.Managed);
+            thrower.PlayOnEnable = true;
+            later.PlayOnEnable = true;
+            // Many loops per tick, so a marker is crossed and the subscriber throws on every tick.
+            thrower.LoopMode = LottieLoopMode.Loop;
+            thrower.Speed = 100000f;
+            int failures = 0;
+            thrower.MarkerReached += marker =>
+            {
+                failures++;
+                throw new InvalidOperationException("marker subscriber failure");
+            };
+            LogAssert.ignoreFailingMessages = true;
+            try
+            {
+                document.rootVisualElement.Add(thrower);
+                document.rootVisualElement.Add(later);
+                yield return Frames(2);
+                float start = later.TimeSeconds;
+                yield return new WaitForSeconds(0.4f);
+
+                Assert.That(failures, Is.GreaterThan(1));
+                Assert.That(later.TimeSeconds - start, Is.GreaterThan(0.2f),
+                    "The element scheduled after the throwing one stopped advancing.");
+            }
+            finally
+            {
+                LogAssert.ignoreFailingMessages = false;
+            }
+        }
+
+        [UnityTest]
         public IEnumerator DetachReleasesResourcesWhenStateMachineStoppedSubscriberThrows()
         {
             LottieAsset asset = ImportFixture();

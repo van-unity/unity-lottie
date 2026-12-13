@@ -266,7 +266,9 @@ namespace BabyCheese.Lottie
                 if (backgroundColor == value)
                     return;
                 backgroundColor = value;
-                host.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
+                // OnEnable presents the stored colour; a disabled host must stay invisible.
+                if (isActiveAndEnabled)
+                    host.RenderSurface.PresentBackground(asset, EffectiveBackgroundColor);
             }
         }
         public Color EffectiveBackgroundColor => hasStateBackgroundColor
@@ -1483,6 +1485,8 @@ namespace BabyCheese.Lottie
                     if (bounce)
                     {
                         forward = !forward;
+                        // Stored now: the interaction and marker exits below return before the final write.
+                        animatorRuntime.PlaybackForward = callerForward ? forward : !forward;
                         cycleComplete = forward == initialForward;
                     }
                     else

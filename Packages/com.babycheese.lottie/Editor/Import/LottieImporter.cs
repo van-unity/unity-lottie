@@ -620,7 +620,10 @@ namespace BabyCheese.Lottie.Editor
             {
                 sourceBytes = LottieContainer.ReadSourceFile(context.assetPath);
             }
-            catch (FormatException exception)
+            catch (Exception exception) when (
+                exception is FormatException ||
+                exception is IOException ||
+                exception is UnauthorizedAccessException)
             {
                 ImportInvalidLottie(context, exception.Message);
                 return;
@@ -958,6 +961,7 @@ namespace BabyCheese.Lottie.Editor
                 exception is Newtonsoft.Json.JsonException ||
                 exception is ArgumentException ||
                 exception is InvalidOperationException ||
+                exception is InvalidCastException ||
                 exception is OverflowException)
             {
                 DestroyTransientAssets(importedInOrder, importedControllers);
@@ -2505,6 +2509,9 @@ namespace BabyCheese.Lottie.Editor
         private static void UpdateImporterOverride(string assetPath)
         {
             if (!string.Equals(Path.GetExtension(assetPath), ".json", StringComparison.OrdinalIgnoreCase))
+                return;
+            // Same scope as the startup scan; package content can be immutable.
+            if (!assetPath.StartsWith("Assets/", StringComparison.Ordinal))
                 return;
 
             var usesLottieImporter = AssetDatabase.GetImporterOverride(assetPath) == typeof(LottieImporter);

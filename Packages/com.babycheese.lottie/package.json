@@ -1,11 +1,20 @@
 {
   "name": "com.babycheese.lottie",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "displayName": "Baby Cheese Lottie",
   "description": "World-space, UGUI, and UI Toolkit Lottie import and playback for Unity 6 URP.",
   "unity": "6000.3",
   "author": {
-    "name": "Baby Cheese"
+    "name": "Baby Cheese",
+    "url": "https://github.com/van-unity/unity-lottie"
+  },
+  "documentationUrl": "https://github.com/van-unity/unity-lottie/blob/master/Packages/com.babycheese.lottie/README.md",
+  "changelogUrl": "https://github.com/van-unity/unity-lottie/blob/master/Packages/com.babycheese.lottie/CHANGELOG.md",
+  "licensesUrl": "https://github.com/van-unity/unity-lottie/blob/master/Packages/com.babycheese.lottie/LICENSE.md",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/van-unity/unity-lottie.git",
+    "directory": "Packages/com.babycheese.lottie"
   },
   "dependencies": {
     "com.unity.burst": "1.8.28",
@@ -29,9 +38,6 @@
     "urp"
   ],
   "license": "MIT",
-  "documentationUrl": "https://github.com/van-unity/unity-lottie/blob/master/Packages/com.babycheese.lottie/README.md",
-  "changelogUrl": "https://github.com/van-unity/unity-lottie/blob/master/Packages/com.babycheese.lottie/CHANGELOG.md",
-  "licensesUrl": "https://github.com/van-unity/unity-lottie/blob/master/Packages/com.babycheese.lottie/LICENSE.md",
   "files": [
     "CHANGELOG.md",
     "CHANGELOG.md.meta",
@@ -41,18 +47,8 @@
     "NATIVE_INTEGRATION.md.meta",
     "README.md",
     "README.md.meta",
-    "RUN_REPORT.md",
-    "RUN_REPORT.md.meta",
     "THIRD_PARTY_NOTICES.md",
     "THIRD_PARTY_NOTICES.md.meta",
-    "UGUI_ARCHITECTURE_DECISION.md",
-    "UGUI_ARCHITECTURE_DECISION.md.meta",
-    "UGUI_QA_REPORT.md",
-    "UGUI_QA_REPORT.md.meta",
-    "UGUI_TASK1_EVIDENCE.md",
-    "UGUI_TASK1_EVIDENCE.md.meta",
-    "UITOOLKIT_QA_REPORT.md",
-    "UITOOLKIT_QA_REPORT.md.meta",
     "package.json.meta",
     "Editor",
     "Editor.meta",

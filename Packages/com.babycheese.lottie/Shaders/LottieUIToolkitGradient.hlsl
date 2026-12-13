@@ -67,7 +67,7 @@ void LottieUIToolkitGradient_float(UnityTexture2D Atlas, float Selector,
     int maximumStops = max(1, ((int)round(Atlas.texelSize.z) - 4) / 4);
     float4 paint = LottieUIToolkitStops(Atlas, progress, row, 4, colors);
     paint.a = LottieUIToolkitStops(Atlas, progress, row, 4 + maximumStops * 2, opacities).r;
-#if !defined(UNITY_COLORSPACE_GAMMA) && !defined(UIE_FORCE_GAMMA)
+#if !defined(UNITY_COLORSPACE_GAMMA) && !defined(_UIE_FORCE_GAMMA)
     float3 low = paint.rgb / 12.92;
     float3 high = pow(max((paint.rgb + 0.055) / 1.055, 0.0), 2.4);
     paint.rgb = lerp(low, high, step(0.04045, paint.rgb));

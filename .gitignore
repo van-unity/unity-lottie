@@ -37,3 +37,19 @@ Packages/com.babycheese.lottie/Plugins/sources~/
 Packages/com.babycheese.lottie/Plugins/build.meta
 Packages/com.babycheese.lottie/Plugins/sources.meta
 .utmp/
+
+# Local evidence and build output written by tests and tools
+.artifacts/
+Phase5Evidence/
+ProfilerCaptures/
+TestResults*/
+
+# Packed packages
+*.tgz
+
+# Python caches from agent skill validators
+__pycache__/
+*.pyc
+
+# Per-user agent settings
+.claude/settings.local.json

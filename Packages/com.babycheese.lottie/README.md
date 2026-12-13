@@ -13,8 +13,8 @@ vendor extension. Inspect `LottieAsset.FeatureReport` and
 
 ## Requirements
 
-- Unity 6000.3 or newer. Historical verification versions are recorded below;
-  UI Toolkit verification is reported separately from the existing host suites.
+- Unity 6000.3 or newer. The versions this release was verified on are listed
+  under [Verification status](#verification-status).
 - Universal Render Pipeline 17.x.
 - World-space playback requires a `MeshRenderer`; UGUI playback requires Unity
   UGUI 2.0.0 and a Canvas. UI Toolkit playback uses a `UIDocument` or an Editor
@@ -33,18 +33,28 @@ assemblies.
 
 ## Installation
 
-Install the tagged package from **Window > Package Management > Package
-Manager > + > Install package from git URL** with:
+Install from the public repository with **Package Manager > + > Install
+package from git URL**:
 
 ```text
-https://github.com/van-unity/unity-lottie.git?path=/Packages/com.babycheese.lottie#v0.5.0
+https://github.com/van-unity/unity-lottie.git?path=/Packages/com.babycheese.lottie#v0.7.0
 ```
 
+Or install from the Unity Asset Store: add Baby Cheese Lottie to your account,
+open **Window > Package Management > Package Manager > My Assets**, select the
+package, then choose **Download** and **Install**. Unity installs it as the
+UPM package `com.babycheese.lottie` under `Packages/` and resolves the
+declared dependencies.
+
+Keep the package where Unity installs it. Do not move it under `Assets/` or
+copy only `Runtime/`: the shaders, platform plugins, linker data, build
+hooks, and declared UPM dependencies are part of the supported installation,
+and the WebGL and iOS build hooks locate the plugins by the package path.
+
 For an offline or internally mirrored release, install the packed
-`com.babycheese.lottie-0.5.0.tgz` through the same menu, or reference its
-absolute `file:` URL from the project's `Packages/manifest.json`. Do not copy
-only `Runtime/`: the package's shaders, platform plugins, linker data, and
-declared UPM dependencies are part of the supported installation.
+`com.babycheese.lottie-0.7.0.tgz` through **Package Manager > + > Install
+package from tarball**, or reference its absolute `file:` URL from the
+project's `Packages/manifest.json`.
 
 ## Import and play
 
@@ -154,9 +164,9 @@ state matches. Independent timing, bindings, or morphs require per-instance
 state and can introduce legitimate submissions. Native playback owns one
 persistent texture per Graphic; choose the imported Native Render Scale for the
 required UI size and avoid unnecessarily large textures or many independent
-native animations. Task 7 measured zero warmed managed allocation for 25 shared
-UGUI instances and zero warmed mask-material growth; see `RUN_REPORT.md` for the
-tested workload rather than treating those measurements as a universal budget.
+native animations. An internal workload measured zero warmed managed
+allocation for 25 shared UGUI instances and zero warmed mask-material growth;
+treat that as one tested workload, not a universal budget.
 
 ## UI Toolkit playback
 
@@ -273,17 +283,17 @@ opacity. See its [setup instructions](Samples~/UIToolkitPlayback/README.md).
 
 ### UI Toolkit performance and validation
 
-The [UI Toolkit verification report](UITOOLKIT_QA_REPORT.md) records the exact
-commands, rendering and interaction coverage, player checks, and unverified
-platforms. All 18 new UI Toolkit tests passed on Unity 6000.6.4f1 with Metal.
+The UI Toolkit tests cover panel lifecycle, managed and native rendering,
+gradients, tint, opacity, clipping, and pointer routing in the Editor with
+Metal; see [Verification status](#verification-status) for the versions.
 
 Size native animations with the importer's Native Render Scale in mind: each
 native instance needs its own output texture. Shared assets still have
 independent playback and state-machine state. Resizing a UI element changes
 its layout, not the imported native raster resolution.
 
-The UGUI allocation and platform results later in this README apply to UGUI;
-they do not establish UI Toolkit performance or device coverage. Validate the
+The UGUI allocation measurements in this README apply to UGUI; they do not
+establish UI Toolkit performance or device coverage. Validate the
 actual panel scale, hierarchy, animation complexity, clipping, and instance
 count on each shipping target. A passing Editor suite alone is not a device
 performance or visual-parity certification.
@@ -742,20 +752,13 @@ setting instead of silently changing fidelity.
 
 Playback passes continuous frame positions to the selected backend. The
 library neither quantizes source FPS nor writes `Application.targetFrameRate`;
-applications remain responsible for their own presentation target. The
-repository benchmark app requests 60 FPS explicitly.
+applications remain responsible for their own presentation target.
 
-The four repository benchmark assets deliberately opt into Native Render Scale
-`0.25` to demonstrate application-owned quality/performance control. The
-importer and package defaults remain `1.0`, and both repository URP quality
-assets retain 4× MSAA. The benchmark scene also disables its decorative
-full-screen camera post-processing without changing the animation layers.
-
-On the OnePlus BE2013/N100, the optimized scale-1 control improved measured
-presentation from 20.916 to 35.070 FPS. The explicitly tailored sample held
-59.855 FPS across 750 presentation intervals at 60 Hz, with a 17.108 ms p95
-and no interval over 20 ms. See [RUN_REPORT.md](RUN_REPORT.md) for matched
-configuration, frame-pacing, CPU, memory, thermal, and artifact evidence.
+Native Render Scale is the application-owned quality/performance control; the
+importer and package default is `1.0`. In one internal benchmark on a OnePlus
+BE2013/N100, four animations at scale `0.25` held 59.855 FPS across 750
+presentation intervals at 60 Hz, where the scale-1 control reached 35.070 FPS.
+Measure your own content on your shipping devices.
 
 Native artifacts use a package-isolated **2/2/3/1** layout:
 
@@ -779,8 +782,8 @@ and Emscripten/LLVM versions. Xcode's bundled `nmedit` owns iOS Mach-O symbol
 isolation. This is a source-pinned, toolchain-asserted repeatability contract,
 not a cross-host byte-reproducibility promise. See
 [NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md) for exact versions, artifact
-names, link behavior, `audit-native.sh`, collision testing, and the
-Phase 7 certification boundary.
+names, link behavior, `audit-native.sh`, collision testing, and the recorded
+artifact hashes.
 
 ## Expressions and bindings
 
@@ -952,47 +955,31 @@ UnityEditor.AssetDatabase.WriteImportSettingsIfDirty(importer.assetPath);
 
 ## Verification status
 
-The package-isolated native artifact identities and repeat-build manifest are
-recorded in [NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md). The exact packed
-tarball hash and current local Phase 7 outcome belong in the repository
-audit-remediation ledger. The results below remain historical evidence for
-their recorded package revisions and hardware boundaries.
+Package `0.7.0` was verified in the Editor on macOS (Metal) with Unity
+`6000.3.10f1` and `6000.5.7f1`. Both ran 441 EditMode tests (433 passed, 8
+ignored) and 138 PlayMode tests (124 passed, 14 ignored) with no failures;
+the ignored cases are allocation assertions that the editor runtime cannot
+measure. Those suites include the world-space, UGUI, and UI Toolkit hosts.
 
-Package `0.5.0` verification used Unity `6000.3.10f1`. Historical integration
-totals and device evidence are recorded in [RUN_REPORT.md](RUN_REPORT.md). The
-accepted Task 8 correction ran 404 EditMode tests (389 passed, 15 intentional
-skips) and 105/105
-Metal PlayMode tests; the focused UGUI PlayMode suite passed 16/16. Two clean,
-external new-user UGUI sample projects also passed: the fallback configuration
-uses `StandaloneInputModule`, and the Input System-only configuration uses
-`InputSystemUIInputModule`. Those checks cover the assigned asset, CanvasScaler,
-GraphicRaycaster, EventSystem, CanvasRenderer-backed graphics, nested
-Mask/RectMask, CanvasGroup alpha, resize, controls, aspect toggle, and multiple
-instances.
+On Unity `6000.3.10f1`, WebGL IL2CPP and Android ARM64 IL2CPP player builds
+with High managed stripping completed. Those are build checks: this release
+was not executed in a browser or on a device.
 
-Android ARM64 IL2CPP/High and WebGL IL2CPP/High builds root and execute the
-public `LottieGraphic` API. The accepted Task 8 Android device log records
-public-API completion on the OnePlus BE2013; its WebGL browser log records the
-same completion. The independent Task 9 audit also recorded a fresh WebGL
-browser completion, a signing-disabled iOS DeviceSDK link, and public-API
-completion in an arm64 iOS Simulator build. These are platform-specific build
-and runtime checks, not a production-readiness certification.
+Not verified for this release: installation by git URL, Unity `6000.4` and
+`6000.6`, iOS and macOS
+player builds, the WebGL **WebAssembly 2023** player setting, and Windows or
+Linux editors. Device, browser, and performance measurements quoted elsewhere
+in this document come from earlier package revisions.
 
-Historical suite totals, raw logs, hashes, device/browser context, performance
-measurements, unavailable-platform observations, and remaining manual
-UX/same-JSON official-player comparisons are preserved in
-[RUN_REPORT.md](RUN_REPORT.md). In particular, Task 9 could not obtain fresh
-Android High runtime/API evidence because the audit device remained securely
-locked, and it could not perform live macOS UI Profiler/Frame Debugger
-inspection. Those limitations do not erase the accepted Task 8 Android/WebGL
-runtime evidence and remain release-validation work.
-
-See [RUN_REPORT.md](RUN_REPORT.md) for exact evidence and hardware boundaries,
-and [CHANGELOG.md](CHANGELOG.md) for the delivered feature list.
+The native artifact identities are recorded in
+[NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md), and the delivered changes in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## License and provenance
 
 - [NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md) documents native integration.
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) records exact third-party
   revisions and license bodies.
-- [LICENSE.md](LICENSE.md) contains the package license.
+- [LICENSE.md](LICENSE.md) contains the package license (MIT).
+- The source, issue tracker, and contribution guide are at
+  <https://github.com/van-unity/unity-lottie>.

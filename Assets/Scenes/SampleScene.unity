@@ -150,7 +150,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 4b2de953ab78d44e7ab774dd6966acc1, type: 3}
   m_Name:
   m_EditorClassIdentifier: BabyCheese.Lottie.Runtime::BabyCheese.Lottie.LottieRenderer
-  asset: {fileID: -7076095751553756836, guid: 085c36d953c4b434b8cae44d48aa5d64, type: 3}
+  asset: {fileID: -5191200338536523727, guid: 085c36d953c4b434b8cae44d48aa5d64, type: 3}
   playOnEnable: 1
   loopMode: 1
   backendPreference: 0
@@ -543,7 +543,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 4b2de953ab78d44e7ab774dd6966acc1, type: 3}
   m_Name:
   m_EditorClassIdentifier: BabyCheese.Lottie.Runtime::BabyCheese.Lottie.LottieRenderer
-  asset: {fileID: -1177550318548854123, guid: 5e07c939517904de0bf744eacefb3f3a, type: 3}
+  asset: {fileID: -342995221028775918, guid: 5e07c939517904de0bf744eacefb3f3a, type: 3}
   playOnEnable: 1
   loopMode: 1
   backendPreference: 0
@@ -687,7 +687,7 @@ GameObject:
   - component: {fileID: 1059425509}
   - component: {fileID: 1059425508}
   m_Layer: 0
-  m_Name: joy
+  m_Name: star
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -705,7 +705,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 4b2de953ab78d44e7ab774dd6966acc1, type: 3}
   m_Name:
   m_EditorClassIdentifier: BabyCheese.Lottie.Runtime::BabyCheese.Lottie.LottieRenderer
-  asset: {fileID: -8955870445941312953, guid: ee6490b3ee0fc44beb84fe38752b2486, type: 3}
+  asset: {fileID: -2336748785699936644, guid: 7534f027fd0274021b3f87114bcf59fd, type: 3}
   playOnEnable: 1
   loopMode: 1
   backendPreference: 0
@@ -818,7 +818,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 4b2de953ab78d44e7ab774dd6966acc1, type: 3}
   m_Name:
   m_EditorClassIdentifier: BabyCheese.Lottie.Runtime::BabyCheese.Lottie.LottieRenderer
-  asset: {fileID: -542047201412636948, guid: dde6d3be7c57b407bac8a2a8dc4335dd, type: 3}
+  asset: {fileID: 2625093204316712864, guid: dde6d3be7c57b407bac8a2a8dc4335dd, type: 3}
   playOnEnable: 1
   loopMode: 1
   backendPreference: 0

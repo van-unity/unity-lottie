@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.7.0] - 2026-11-10
 
 ### Added
 
@@ -13,6 +13,41 @@
 
 ### Fixed
 
+- The package compiles on Unity 6000.3 again: the UI Toolkit surface passed
+  `TextureOptions.SkipDynamicAtlas`, which is public only from Unity 6000.5.
+  Earlier supported editors use the three-argument `DrawMesh`.
+- Windows and Linux editors with Android, iOS, or WebGL as the active build
+  target no longer report the native libraries as available. Text Lotties
+  import there with the documented "native text unavailable" warning instead
+  of failing, and playback falls back without probing a missing library.
+- dotLottie `Bounce` and `ReverseBounce` states keep their reversed direction
+  when a marker or interaction callback changes playback during the return
+  leg; playback could previously be pinned at the turnaround.
+- A throwing `MarkerReached`/state callback or a failed prepare inside a
+  `LottieElement` is logged against the asset instead of escaping into the UI
+  Toolkit panel, where it stopped every later scheduled item on that panel.
+- UI Toolkit gradients test Unity's `_UIE_FORCE_GAMMA` keyword, so gradients
+  in forced-gamma panels of linear-colour-space projects are no longer
+  linearized twice.
+- Expression baking treats Jint's evaluation timeout as an evaluation failure
+  (runtime binding) instead of letting it abort the import, and BigInt and
+  regular-expression literals are outside the baked subset. The per-sample
+  wall-clock backstop is 2 s instead of 100 ms, which a cold or busy editor
+  could exceed for a valid expression and so import the same asset
+  differently between runs.
+- A JSON value of the wrong kind, or a source file that cannot be read, now
+  imports as a diagnosed invalid Lottie instead of throwing out of the
+  importer.
+- The automatic Lottie JSON importer selection only inspects files under
+  `Assets/`, matching its startup scan; it no longer tries to rewrite import
+  settings of JSON inside packages.
+- **Create Font Map And Assign** saves only the new font map instead of every
+  unsaved asset in the project.
+- Reimporting an asset shared by several renderers no longer makes the later
+  ones throw "released by the wrong asset" when they release their old
+  geometry lease.
+- Setting `BackgroundColor` on a disabled renderer, graphic, or element no
+  longer shows the background; it is presented on the next enable.
 - Optimization verification and comparison preparation now drain one expression
   sample budget per prepared side (source, candidate) across the whole
   container in import order — matching what importing that container actually
@@ -34,6 +69,19 @@
 
 ### Changed
 
+- The project is developed in the open at
+  <https://github.com/van-unity/unity-lottie>. The manifest's documentation,
+  changelog, license, and repository links point there, and the README
+  documents installation by git URL.
+- The internal run, QA, and task-evidence reports are no longer part of the
+  repository.
+
+- The package manifest no longer carries repository URLs, and the internal
+  QA and run reports are kept in the source repository instead of the
+  distributed package.
+- The vendored LibTessDotNet types are `internal`, so the runtime assembly no
+  longer exports a `LibTessDotNet` namespace that could collide with another
+  copy in the project.
 - The standalone performance player measures managed allocation with the
   profiler counter `GC Allocated In Frame` — `GC.GetAllocatedBytesForCurrentThread`
   is non-functional (always 0) on editor Mono, macOS standalone Mono, and
@@ -44,7 +92,7 @@
   so rare system-activity spikes cannot flake the gate while real per-frame
   allocation still fails it. A passing Android IL2CPP device run
   re-established the zero-allocation evidence with zero burst frames in all
-  28 workload scenarios (see RUN_REPORT/UGUI_QA_REPORT).
+  28 workload scenarios (recorded in the source repository's run reports).
 - Raised the per-file mapped-font cap from 64 MiB to 256 MiB so real CJK
   `.ttc` collections (110–190 MB) import instead of silently falling back to
   bundled Noto; the oversize diagnostic now states the actual cap, and the cap
@@ -258,11 +306,9 @@ or After Effects parity.
 - Checked-in native artifacts expose the ThorVG accessor/paint OBB symbols on
   the shipped macOS, Android, WebGL, and iOS architectures. This release does
   not infer Android-device or WebGL-browser execution of the new interaction
-  path from symbol presence or build success; exact build/run evidence remains
-  in `RUN_REPORT.md`. Windows/Linux still have no packaged native lane, and
+  path from symbol presence or build success. Windows/Linux still have no packaged native lane, and
   managed exact-layer support retains the geometry limits described above.
-- Automated runtime, allocation, and build-only evidence is recorded in
-  `RUN_REPORT.md`. The full manual UX matrix and same-JSON official-player
+- The full manual UX matrix and same-JSON official-player
   scenario comparison were not completed in this implementation run, so this
   entry does not claim final Task 3 release certification.
 
@@ -495,7 +541,7 @@ or After Effects parity.
   Android packaging/alignment and the signing-disabled iOS device link passed.
   Android arm64 exact-frame, blend, concurrency, and performance runs completed
   on a OnePlus BE2013. iOS signed-device runtime was not attempted because no
-  signing identity/device was available; see `RUN_REPORT.md`.
+  signing identity/device was available.
 
 ### Known boundaries
 

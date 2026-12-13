@@ -1,0 +1,22 @@
+# Native libraries, managed binaries, fonts, and packed animations are binary.
+*.a       binary
+*.so      binary
+*.dylib   binary
+*.dll     binary
+*.bytes   binary
+*.lottie  binary
+*.tgs     binary
+*.png     binary
+*.jpg     binary
+
+# Vendored third-party sources keep their upstream bytes and stay out of
+# language statistics.
+Packages/com.babycheese.lottie/Runtime/Tessellation/LibTessDotNet/** -text linguist-vendored
+Packages/com.babycheese.lottie/Editor/ThirdParty/** linguist-vendored
+Packages/com.babycheese.lottie/Plugins/build-scripts/clipper2~/** -text linguist-vendored
+Packages/com.babycheese.lottie/Tests/Fixtures/** -text linguist-vendored
+
+# Unity serialized assets are generated, not hand-written.
+*.meta    linguist-generated
+*.unity   linguist-generated
+*.asset   linguist-generated

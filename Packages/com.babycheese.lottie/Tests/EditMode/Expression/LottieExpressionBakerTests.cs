@@ -526,6 +526,26 @@ namespace BabyCheese.Lottie.Tests
         }
 
         [Test]
+        public void Bake_BigIntAndRegExpLiterals_BindInsteadOfEvaluating()
+        {
+            // A single BigInt statement is never interrupted by the statement or time limits.
+            var source = JObject.Parse(
+                @"{
+                    ""bigint"":{""a"":0,""k"":1,""x"":""var a = 7n ** 300000n; 0""},
+                    ""regexp"":{""a"":0,""k"":2,""x"":""var r = /a+/; 0""}
+                }");
+
+            var result = LottieExpressionBaker.Bake(source, Metadata("literals", 30d, 0d, 2d));
+
+            Assert.That(result.BakedCount, Is.Zero);
+            Assert.That(result.BindingCount, Is.EqualTo(2));
+            Assert.That(result.Bindings[0].Reason, Is.EqualTo(LottieExpressionDiagnosticCode.UnsupportedSyntax));
+            Assert.That(result.Bindings[1].Reason, Is.EqualTo(LottieExpressionDiagnosticCode.UnsupportedSyntax));
+            Assert.That(result.Composition["bigint"]["k"].Value<int>(), Is.EqualTo(1));
+            Assert.That(result.Composition["regexp"]["k"].Value<int>(), Is.EqualTo(2));
+        }
+
+        [Test]
         public void Bake_RuntimeUnsafeSyntaxAndNonFiniteCases_PreserveFallbacksWithoutExpressions()
         {
             var source = JObject.Parse(

@@ -2,7 +2,6 @@
 
 - Status: accepted for Tasks 2–9
 - Date: 2026-07-16
-- Evidence: [`UGUI_TASK1_EVIDENCE.md`](UGUI_TASK1_EVIDENCE.md)
 - Scope: public contract and rendering strategy; Task 1 adds no production UGUI renderer
 
 ## Decision
