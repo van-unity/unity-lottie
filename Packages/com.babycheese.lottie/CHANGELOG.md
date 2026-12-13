@@ -1,5 +1,29 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Windows x64 and Linux x64 native libraries
+  (`Plugins/Windows/x86_64/babycheese-lottie-{thorvg,text}.dll` and
+  `Plugins/Linux/x86_64/libbabycheese-lottie-{thorvg,text}.so`), imported for
+  the editor and standalone player of that OS. Windows and Linux editors and
+  players now use the native ThorVG lane (masks, mattes, precomps, text,
+  images, effects) and prepare native text at import, as macOS does. The DLLs
+  need only the Windows 10 Universal C Runtime; the shared objects need glibc
+  2.17 or newer. Windows on Arm and 32-bit Windows still report native as
+  unavailable and use the managed fallback.
+- `build-windows.sh` (llvm-mingw 20261202, UCRT) and `build-linux.sh`
+  (Zig 0.17.1) cross-build those libraries from macOS or Linux with the same
+  pinned sources and patches, and `audit-native.sh` checks their machine type,
+  exports, dependencies, glibc ceiling, and import settings.
+
+### Known behavior
+
+- The new libraries were cross-built and audited on macOS only. They have not
+  yet been loaded in a Windows or Linux editor or player, and their native
+  smokes have not been run on those systems.
+
 ## [0.7.0] - 2026-11-10
 
 ### Added

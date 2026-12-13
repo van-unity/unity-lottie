@@ -760,9 +760,11 @@ BE2013/N100, four animations at scale `0.25` held 59.855 FPS across 750
 presentation intervals at 60 Hz, where the scale-1 control reached 35.070 FPS.
 Measure your own content on your shipping devices.
 
-Native artifacts use a package-isolated **2/2/3/1** layout:
+Native artifacts use a package-isolated **2/2/2/2/3/1** layout:
 
 - two macOS 11.0-or-newer arm64/x86_64 universal dylibs;
+- two Windows x86_64 DLLs that need only the Windows 10 Universal C Runtime;
+- two Linux x86_64 shared objects that need glibc 2.17 or newer;
 - two Android shared libraries in each of arm64-v8a, armeabi-v7a, and x86_64;
 - three WebGL/Emscripten archives, with one of the two Text variants selected
   by the Wasm 2023 player setting so each player links two archives; and
@@ -778,7 +780,7 @@ without interposition.
 
 Release builds pin their source revisions and assert the recorded Git, Meson,
 Ninja, pkg-config, patchelf, Xcode/SDK, Apple clang, Android NDK/clang,
-and Emscripten/LLVM versions. Xcode's bundled `nmedit` owns iOS Mach-O symbol
+llvm-mingw, Zig, and Emscripten/LLVM versions. Xcode's bundled `nmedit` owns iOS Mach-O symbol
 isolation. This is a source-pinned, toolchain-asserted repeatability contract,
 not a cross-host byte-reproducibility promise. See
 [NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md) for exact versions, artifact
@@ -844,11 +846,12 @@ instead of silently selecting the wrong glyphs. Index-based word/line streams
 remain supported when their authored unit order is preserved, including
 multi-glyph clusters and reordering within a unit.
 
-Windows and Linux native binaries are not shipped. Those editors retain the
-original text JSON and a deliberately incomplete text plan, allowing the asset
-and its mesh-able subset to import with a precise warning. Reimport on macOS (or
-another future editor carrying the text ABI) is required to prepare native
-text.
+Native text is prepared at import, so it needs the text ABI in the importing
+editor. macOS, Windows x64, and Linux x64 editors carry it. An editor without
+it, such as the Windows on Arm editor, retains the original text JSON and a
+deliberately incomplete text plan, allowing the asset and its mesh-able subset
+to import with a precise warning. Reimport in an editor carrying the text ABI
+to prepare native text.
 
 ## Themes, images, and materials
 
@@ -914,7 +917,8 @@ The `World-Space Playback` sample can be imported through Package Manager.
   shaping clusters. Index-based word/line selectors remain supported when the
   authored unit order is preserved, including multi-glyph clusters and
   reordering within a unit.
-- No Windows/Linux native libraries are included. Their managed fallback cannot
+- Windows and Linux native libraries are x86_64 only. Windows on Arm editors
+  and players and 32-bit Windows players use the managed fallback, which cannot
   render text-only or other native-only content.
 - Automatic layer interactions use current per-layer OBBs, not pixel-alpha or
   path-fill containment. Managed OBB ownership is limited to eligible root
@@ -970,6 +974,11 @@ Not verified for this release: installation by git URL, Unity `6000.4` and
 player builds, the WebGL **WebAssembly 2023** player setting, and Windows or
 Linux editors. Device, browser, and performance measurements quoted elsewhere
 in this document come from earlier package revisions.
+
+The Windows x64 and Linux x64 native libraries were added after `0.7.0`. They
+are cross-built on macOS and checked by `audit-native.sh` (machine type,
+exports, dependencies, glibc ceiling, and import settings), but have not yet
+been loaded in a Windows or Linux editor or player.
 
 The native artifact identities are recorded in
 [NATIVE_INTEGRATION.md](NATIVE_INTEGRATION.md), and the delivered changes in

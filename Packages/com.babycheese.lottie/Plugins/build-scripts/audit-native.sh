@@ -123,6 +123,7 @@ readonly CLANGXX_BIN="$("$XCRUN_BIN" --sdk macosx --find clang++)"
 readonly MACOS_SDK_PATH="$("$XCRUN_BIN" --sdk macosx --show-sdk-path)"
 readonly ANDROID_READELF_BIN="${ANDROID_READELF:-$ANDROID_TOOLCHAIN_ROOT/bin/llvm-readelf}"
 readonly ANDROID_NM_BIN="${ANDROID_NM:-$ANDROID_TOOLCHAIN_ROOT/bin/llvm-nm}"
+readonly WINDOWS_READOBJ_BIN="${WINDOWS_READOBJ:-$ANDROID_TOOLCHAIN_ROOT/bin/llvm-readobj}"
 readonly WEBGL_NM_BIN="${WEBGL_NM:-$UNITY_EMSCRIPTEN_ROOT/llvm/llvm-nm}"
 readonly WEBGL_AR_BIN="${WEBGL_AR:-$UNITY_EMSCRIPTEN_ROOT/llvm/llvm-ar}"
 readonly WEBGL_DIS_BIN="${WEBGL_DIS:-$UNITY_EMSCRIPTEN_ROOT/llvm/llvm-dis}"
@@ -132,6 +133,7 @@ for tool in \
   "$CLANGXX_BIN" \
   "$ANDROID_READELF_BIN" \
   "$ANDROID_NM_BIN" \
+  "$WINDOWS_READOBJ_BIN" \
   "$WEBGL_NM_BIN" \
   "$WEBGL_AR_BIN" \
   "$WEBGL_DIS_BIN"; do
@@ -347,7 +349,7 @@ assert_two_artifact_layout() {
     die "$directory must contain exactly two matching .$extension.meta files; found $meta_count"
 }
 
-extract_android_public_definitions() {
+extract_elf_public_definitions() {
   local library="$1"
   local output="$2"
   local records="$output.records"
@@ -369,7 +371,7 @@ extract_android_public_definitions() {
     }
   ' "$records" >"$invalid"
   if [[ -s "$invalid" ]]; then
-    printf 'Non-strong-function Android definitions found in %s:\n' "$library" >&2
+    printf 'Non-strong-function ELF definitions found in %s:\n' "$library" >&2
     sed -n '1,80p' "$invalid" >&2
     die "$library exports a versioned, weak, non-function, non-default, or non-section ABI symbol"
   fi
@@ -488,10 +490,11 @@ assert_android_dependencies() {
   )
 }
 
-assert_android_elf() {
+assert_elf_shared_object() {
   local library="$1"
   local expected_class="$2"
   local expected_machine="$3"
+  local minimum_load_alignment="$4"
   local actual_class=""
   local actual_data=""
   local actual_type=""
@@ -545,8 +548,8 @@ assert_android_elf() {
     [[ "$load_alignment" =~ ^0x[0-9a-fA-F]+$ ]] ||
       die "$library has invalid ELF LOAD alignment '$load_alignment'"
     load_alignment_value=$((16#${load_alignment#0x}))
-    [[ "$load_alignment_value" -ge 16384 ]] ||
-      die "$library has LOAD alignment '$load_alignment', expected at least 0x4000"
+    [[ "$load_alignment_value" -ge "$minimum_load_alignment" ]] ||
+      die "$library has LOAD alignment '$load_alignment', expected at least $minimum_load_alignment bytes"
   done < <(
     "$ANDROID_READELF_BIN" -lW "$library" |
       awk '$1 == "LOAD" { print $NF }'
@@ -612,7 +615,7 @@ audit_android() {
       assert_platform_setting "$library.meta" Android Is16KbAligned true
 
       basename="${library##*/}"
-      assert_android_elf "$library" "$elf_class" "$elf_machine"
+      assert_elf_shared_object "$library" "$elf_class" "$elf_machine" 16384
       assert_android_dependencies "$library" "$basename"
       if [[ "$basename" == libbabycheese-lottie-thorvg.so ]]; then
         expected="$THORVG_EXPECTED"
@@ -623,7 +626,7 @@ audit_android() {
       exports="$AUDIT_TEMP_ROOT/android-$abi-$basename-exports.txt"
       all_symbols="$AUDIT_TEMP_ROOT/android-$abi-$basename-all.txt"
       defined_symbols="$AUDIT_TEMP_ROOT/android-$abi-$basename-defined.txt"
-      extract_android_public_definitions "$library" "$exports"
+      extract_elf_public_definitions "$library" "$exports"
       "$ANDROID_NM_BIN" -D -g -j "$library" 2>/dev/null |
         awk 'NF && $0 !~ /:$/ { print }' | LC_ALL=C sort -u >"$all_symbols"
       "$ANDROID_NM_BIN" -D -g --defined-only -j "$library" 2>/dev/null |
@@ -634,6 +637,190 @@ audit_android() {
   done
 
   log "Android ELF ABI, 16 KiB LOAD alignment, SONAME, dependency, export, and metadata audit passed"
+}
+
+assert_linux_dependencies() {
+  local library="$1"
+  local expected_soname="$2"
+  local soname=""
+  local needed=""
+  local glibc_versions="$AUDIT_TEMP_ROOT/linux-glibc-versions.txt"
+
+  soname="$("$ANDROID_READELF_BIN" -d "$library" |
+    sed -n 's/.*Library soname: \[\([^]]*\)\].*/\1/p')"
+  [[ "$soname" == "$expected_soname" ]] ||
+    die "$library has SONAME '$soname', expected '$expected_soname'"
+
+  while IFS= read -r needed; do
+    case "$needed" in
+      libc.so.6|libm.so.6|libpthread.so.0|libdl.so.2|ld-linux-x86-64.so.2)
+        ;;
+      *) die "$library has unexpected Linux dependency $needed" ;;
+    esac
+  done < <(
+    "$ANDROID_READELF_BIN" -d "$library" |
+      sed -n 's/.*Shared library: \[\([^]]*\)\].*/\1/p'
+  )
+
+  # Every glibc symbol version must be 2.17 or older, so the library loads on
+  # glibc 2.17 and every later distribution.
+  "$ANDROID_READELF_BIN" -V "$library" |
+    grep -o 'GLIBC_[0-9][0-9.]*' |
+    LC_ALL=C sort -u >"$glibc_versions"
+  [[ -s "$glibc_versions" ]] ||
+    die "$library has no glibc symbol versions; expected a glibc-linked shared object"
+  awk -F'[_.]' '
+    {
+      major = $2 + 0
+      minor = $3 + 0
+      if (major > 2 || (major == 2 && minor > 17)) {
+        print
+        bad = 1
+      }
+    }
+    END { exit bad }
+  ' "$glibc_versions" ||
+    die "$library requires a glibc symbol version newer than GLIBC_2.17"
+}
+
+audit_linux() {
+  local linux_root="$PLUGINS_ROOT/Linux/x86_64"
+  local library=""
+  local basename=""
+  local expected=""
+  local exports=""
+  local all_symbols=""
+  local defined_symbols=""
+
+  assert_two_artifact_layout \
+    "$linux_root" \
+    so \
+    libbabycheese-lottie-thorvg.so \
+    libbabycheese-lottie-text.so
+  assert_meta_guid "$linux_root/libbabycheese-lottie-thorvg.so" 7bcc490b246249d2832fe45c1e6f2287
+  assert_meta_guid "$linux_root/libbabycheese-lottie-text.so" 3da084f9f97b429e95807a4519e56793
+
+  for library in \
+    "$linux_root/libbabycheese-lottie-thorvg.so" \
+    "$linux_root/libbabycheese-lottie-text.so"; do
+    assert_platform_enabled "$library.meta" Linux64
+    assert_platform_enabled "$library.meta" Editor
+    assert_any_platform_disabled "$library.meta"
+    assert_only_enabled_platforms "$library.meta" Editor Linux64
+    assert_platform_setting "$library.meta" Editor CPU x86_64
+    assert_platform_setting "$library.meta" Editor OS Linux
+    assert_platform_setting "$library.meta" Linux64 CPU x86_64
+
+    basename="${library##*/}"
+    assert_elf_shared_object "$library" ELF64 'Advanced Micro Devices X86-64' 4096
+    assert_linux_dependencies "$library" "$basename"
+    if [[ "$basename" == libbabycheese-lottie-thorvg.so ]]; then
+      expected="$THORVG_EXPECTED"
+    else
+      expected="$TEXT_EXPECTED"
+    fi
+
+    exports="$AUDIT_TEMP_ROOT/linux-$basename-exports.txt"
+    all_symbols="$AUDIT_TEMP_ROOT/linux-$basename-all.txt"
+    defined_symbols="$AUDIT_TEMP_ROOT/linux-$basename-defined.txt"
+    extract_elf_public_definitions "$library" "$exports"
+    "$ANDROID_NM_BIN" -D -g -j "$library" 2>/dev/null |
+      awk 'NF && $0 !~ /:$/ { print }' | LC_ALL=C sort -u >"$all_symbols"
+    "$ANDROID_NM_BIN" -D -g --defined-only -j "$library" 2>/dev/null |
+      awk 'NF && $0 !~ /:$/ { print }' | LC_ALL=C sort -u >"$defined_symbols"
+    assert_exact_set "Linux x86_64 $basename" "$expected" "$exports"
+    assert_no_generic_symbols "Linux x86_64 $basename" "$all_symbols" "$defined_symbols" false
+  done
+
+  log "Linux ELF ABI, SONAME, dependency, glibc 2.17 ceiling, export, and metadata audit passed"
+}
+
+assert_windows_pe() {
+  local library="$1"
+  local headers="$AUDIT_TEMP_ROOT/windows-headers.txt"
+  local imports="$AUDIT_TEMP_ROOT/windows-imports.txt"
+  local dll=""
+
+  "$WINDOWS_READOBJ_BIN" --file-headers "$library" >"$headers"
+  grep -qF 'Format: COFF-x86-64' "$headers" ||
+    die "$library is not a COFF x86-64 image"
+  grep -qF 'IMAGE_FILE_MACHINE_AMD64' "$headers" ||
+    die "$library does not target IMAGE_FILE_MACHINE_AMD64"
+  grep -qF 'IMAGE_FILE_DLL' "$headers" ||
+    die "$library is not a DLL image"
+  grep -qF 'IMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE' "$headers" ||
+    die "$library does not opt into ASLR (DYNAMIC_BASE)"
+  grep -qF 'IMAGE_DLL_CHARACTERISTICS_NX_COMPAT' "$headers" ||
+    die "$library does not opt into DEP (NX_COMPAT)"
+
+  "$WINDOWS_READOBJ_BIN" --coff-imports "$library" >"$imports"
+  if grep -q '^DelayImport {' "$imports"; then
+    die "$library has delay-loaded imports"
+  fi
+  while IFS= read -r dll; do
+    case "$dll" in
+      KERNEL32.dll|api-ms-win-crt-*-l1-1-0.dll)
+        ;;
+      *) die "$library has unexpected Windows dependency $dll" ;;
+    esac
+  done < <(
+    awk '
+      /^Import \{/ { inside = 1; next }
+      inside && $1 == "Name:" { print $2; inside = 0 }
+    ' "$imports"
+  )
+}
+
+extract_windows_exports() {
+  local library="$1"
+  local output="$2"
+
+  "$WINDOWS_READOBJ_BIN" --coff-exports "$library" |
+    awk '$1 == "Name:" && NF == 2 { print $2 }' |
+    LC_ALL=C sort -u >"$output"
+}
+
+audit_windows() {
+  local windows_root="$PLUGINS_ROOT/Windows/x86_64"
+  local library=""
+  local basename=""
+  local expected=""
+  local exports=""
+
+  assert_two_artifact_layout \
+    "$windows_root" \
+    dll \
+    babycheese-lottie-thorvg.dll \
+    babycheese-lottie-text.dll
+  assert_meta_guid "$windows_root/babycheese-lottie-thorvg.dll" db26fd5248fa484597014d7af81a3ba3
+  assert_meta_guid "$windows_root/babycheese-lottie-text.dll" f4a70bc8d6fc4704b232c1652dc1afe1
+
+  for library in \
+    "$windows_root/babycheese-lottie-thorvg.dll" \
+    "$windows_root/babycheese-lottie-text.dll"; do
+    assert_platform_enabled "$library.meta" Win64
+    assert_platform_enabled "$library.meta" Editor
+    assert_any_platform_disabled "$library.meta"
+    assert_only_enabled_platforms "$library.meta" Editor Win64
+    assert_platform_setting "$library.meta" Editor CPU x86_64
+    assert_platform_setting "$library.meta" Editor OS Windows
+    assert_platform_setting "$library.meta" Win64 CPU x86_64
+
+    basename="${library##*/}"
+    assert_windows_pe "$library"
+    if [[ "$basename" == babycheese-lottie-thorvg.dll ]]; then
+      expected="$THORVG_EXPECTED"
+    else
+      expected="$TEXT_EXPECTED"
+    fi
+
+    exports="$AUDIT_TEMP_ROOT/windows-$basename-exports.txt"
+    extract_windows_exports "$library" "$exports"
+    assert_exact_set "Windows x86_64 $basename" "$expected" "$exports"
+    assert_no_generic_symbols "Windows x86_64 $basename exports" "$exports" "$exports" false
+  done
+
+  log "Windows PE machine, ASLR/DEP, UCRT-only dependency, export, and metadata audit passed"
 }
 
 assert_macos_dependencies() {
@@ -974,6 +1161,8 @@ run_collision_smoke() {
 }
 
 audit_android
+audit_linux
+audit_windows
 audit_macos
 audit_ios
 audit_webgl

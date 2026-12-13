@@ -29,12 +29,20 @@ namespace BabyCheese.Lottie
         private const string LibraryName = "babycheese-lottie-thorvg";
 #endif
 
+// In the editor the build-target defines are set too; the editor OS decides which binary is loaded.
+#if UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX || (!UNITY_EDITOR && (UNITY_STANDALONE_WIN || UNITY_STANDALONE_LINUX))
+        // Windows and Linux ship x86_64 binaries only; read the process architecture once.
+        private static readonly bool ProcessIsX64 =
+            RuntimeInformation.ProcessArchitecture == Architecture.X64;
+#endif
+
         internal static bool IsSupportedPlatform
         {
             get
             {
-// In the editor the build-target defines are set too, but only the macOS editor has a binary.
-#if UNITY_EDITOR_OSX || (!UNITY_EDITOR && (UNITY_STANDALONE_OSX || UNITY_ANDROID || UNITY_IOS || UNITY_WEBGL))
+#if UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX || (!UNITY_EDITOR && (UNITY_STANDALONE_WIN || UNITY_STANDALONE_LINUX))
+                return ProcessIsX64;
+#elif UNITY_EDITOR_OSX || (!UNITY_EDITOR && (UNITY_STANDALONE_OSX || UNITY_ANDROID || UNITY_IOS || UNITY_WEBGL))
                 return true;
 #else
                 return false;

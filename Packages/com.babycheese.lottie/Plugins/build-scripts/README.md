@@ -46,6 +46,17 @@ Clipper2 byte comparisons are part of the scripts, not optional manual steps.
   bundled Mach-O `nmedit` symbol-isolation tool.
 - Android and WebGL modules for the exact Unity editor version in
   `ProjectSettings/ProjectVersion.txt`.
+- For Windows, an extracted llvm-mingw `20261202` **UCRT** release for the
+  build host, named by `LLVM_MINGW_ROOT`. The macOS archive is
+  [llvm-mingw-20261202-ucrt-macos-universal.tar.xz](https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-macos-universal.tar.xz),
+  SHA-256 `cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa`;
+  Linux hosts use the matching `ucrt-ubuntu-22.04-x86_64` archive.
+- For Linux, Zig `0.17.1` on `PATH` or named by `ZIG`, plus `patchelf`. The
+  arm64 macOS archive is
+  [zig-aarch64-macos-0.17.1.tar.xz](https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz),
+  SHA-256 `75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d`.
+  Zig supplies the glibc 2.17 link stubs and the libc++ that is linked
+  statically into each shared object.
 
 Release builds use this recorded toolchain:
 
@@ -55,6 +66,8 @@ Release builds use this recorded toolchain:
 | Android | NDK `27.2.12479018` (r27c); clang `18.0.3`; patchelf `0.19.1` |
 | Apple | Xcode `26.4` (build `17E192`); macOS and iOS SDK `26.4`; Apple clang `21.0.0` |
 | WebGL | Emscripten `3.1.39-git`; LLVM `17.0.0git` |
+| Windows | llvm-mingw `20261202` UCRT; clang `23.1.7` |
+| Linux | Zig `0.17.1` targeting `x86_64-linux-gnu.2.17`; patchelf `0.19.1` |
 
 The scripts assert the applicable numeric versions before building. This is a
 source-pinned, toolchain-asserted repeatability contract: it fixes source,
@@ -65,7 +78,8 @@ The default Unity root is
 `/Applications/Unity/Hub/Editor/<project-version>`. Override it with
 `UNITY_ROOT`. Tool overrides are `GIT`, `MESON`, `NINJA`, `PKG_CONFIG`,
 `XCRUN`, `XCODEBUILD`, `LIPO`, `OTOOL`, `INSTALL_NAME_TOOL`, `CODESIGN`,
-`LIBTOOL`, `PLUTIL`, `PATCHELF`, and `CLIPPER2_SHASUM`.
+`LIBTOOL`, `PLUTIL`, `PATCHELF`, `ZIG`, and `CLIPPER2_SHASUM`. The audit's
+`WINDOWS_READOBJ` defaults to the Unity NDK's `llvm-readobj`.
 
 Platform overrides:
 
@@ -86,6 +100,8 @@ Run from the repository root:
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-android.sh
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-webgl.sh
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-ios.sh
+LLVM_MINGW_ROOT=/path/to/llvm-mingw ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-windows.sh
+ZIG=/path/to/zig ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-linux.sh
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/audit-native.sh
 ```
 
@@ -93,7 +109,8 @@ Each platform command resets only its own directory below `Plugins/build~`,
 asserts every pin, builds from source, performs its platform-specific
 normalization/checks/smokes, and installs artifacts under `Plugins/`.
 `audit-native.sh` is the separate, macOS-hosted cross-platform
-ABI/export/importer/isolation gate and must run after all four builds.
+ABI/export/importer/isolation gate and must run after all six builds. The
+Windows and Linux scripts cross-build from macOS or Linux hosts.
 
 ### WebGL Wasm 2023 Text variant
 
@@ -135,7 +152,7 @@ each inclusion query. The original Text and ThorVG archive bytes are preserved.
 ThorVG enables the CPU renderer, C API, partial rendering, file input, and
 Lottie/SVG/PNG/JPEG/WebP loaders. Its `extra` option is empty, so JerryScript and
 OpenMP do not ship. WebGL disables native threading. ThorVG LTO is enabled on
-Android, macOS, and WebGL; iOS disables it so Xcode `nmedit` can isolate the
+Android, macOS, Windows, Linux, and WebGL; iOS disables it so Xcode `nmedit` can isolate the
 ordinary Mach-O aggregate before archiving. ThorVG SIMD is enabled only for
 Android arm64, with portable exact paths on the other targets.
 
@@ -170,12 +187,14 @@ Jint baking supplies ordinary keyframes/bindings.
 | Target | Outputs |
 |---|---|
 | macOS | `libbabycheese-lottie-thorvg.dylib` and `libbabycheese-lottie-text.dylib`, universal arm64/x86_64, macOS 11.0 minimum, `@rpath` install IDs, ad-hoc signed |
+| Windows | `babycheese-lottie-thorvg.dll` and `babycheese-lottie-text.dll` in `Windows/x86_64`, stripped, exports limited by a module-definition file, libc++/libunwind static, importing only `KERNEL32.dll` and the Universal C Runtime |
+| Linux | `libbabycheese-lottie-thorvg.so` and `libbabycheese-lottie-text.so` in `Linux/x86_64`, stripped with package SONAMEs, libc++/libunwind static, glibc symbol versions no newer than 2.17 |
 | Android | `libbabycheese-lottie-thorvg.so` and `libbabycheese-lottie-text.so` in each of `arm64-v8a`, `armeabi-v7a`, and `x86_64`, stripped with package SONAMEs and 16 KiB alignment |
 | WebGL | `libbabycheese-lottie-thorvg.a`, `libbabycheese-lottie-text.a`, and `libbabycheese-lottie-text-wasm2023.a`; wasm32, with one Text variant linked per player and only the explicit package ABI globally visible |
 | iOS | One `BabyCheeseLottieNative.xcframework` containing an isolated iOS 13 arm64 device archive and iOS Simulator 14 arm64/x86_64 aggregate archive |
 
-The resulting package-isolated layout is **2/2/3/1**: two artifacts for macOS,
-two per Android ABI, three for WebGL, and one XCFramework for iOS. FreeType,
+The resulting package-isolated layout is **2/2/2/2/3/1**: two artifacts each
+for macOS, Windows x86_64, and Linux x86_64, two per Android ABI, three for WebGL, and one XCFramework for iOS. FreeType,
 HarfBuzz, HarfBuzz Subset, and SheenBidi are folded into the text artifact rather
 than shipped as standalone package plugins. The iOS aggregate contains both
 ThorVG and text, exposes the combined 25 + 9 ABI, and localizes every other
@@ -200,13 +219,22 @@ install IDs, ad-hoc signs them, and runs:
 
 Android's script builds all ABIs, applies 16 KiB linker alignment, assigns
 package SONAMEs, hides every symbol outside the component ABI, and strips the
-outputs. WebGL internalizes its linked bitcode against the two exact allowlists.
+outputs. The Windows script links each DLL with a module-definition export
+list and MinGW auto-export disabled; the pinned Clipper2 header is compiled
+with `-include iterator` because llvm-mingw's libc++ no longer includes
+`<iterator>` transitively. The Linux script links with a version script and
+checks the SONAMEs. Both link the native smokes against the new libraries; only
+a matching host can run them, so the Linux script runs them on Linux x86_64 and
+the Windows script leaves them, with the DLLs and fonts, in
+`Plugins/build~/windows/smoke` for a Windows x64 machine.
+WebGL internalizes its linked bitcode against the two exact allowlists.
 iOS combines all inputs per architecture, then localizes every symbol outside
 the combined 34-entry package ABI before `xcodebuild -create-xcframework`.
 
-`audit-native.sh` independently enforces the 2/2/3/1 artifact counts, stable
+`audit-native.sh` independently enforces the 2/2/2/2/3/1 artifact counts, stable
 Unity metadata identities, target/importer settings, architectures, dependency
-names, macOS 11.0 and iOS device 13/simulator 14 minimums, Android 16 KiB
+names, Windows ASLR/DEP flags and UCRT-only imports, the Linux `GLIBC_2.17`
+ceiling, macOS 11.0 and iOS device 13/simulator 14 minimums, Android 16 KiB
 alignment, and exact 25 + 9 ABI allowlists. It rejects generic ThorVG, FreeType,
 HarfBuzz, SheenBidi, and global allocator definitions. Its macOS collision smoke
 loads a synthetic plugin that owns those generic symbol families alongside the

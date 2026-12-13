@@ -190,7 +190,7 @@ namespace BabyCheese.Lottie.Tests
         [UnityTest]
         public IEnumerator SerializedNativePreviewEditPreservesTimeAndPresentation()
         {
-#if UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX
             LogAssert.Expect(LogType.Log, new Regex("^Lottie import '" + Regex.Escape(FixturePath) + "' \\["));
             LottieAsset asset = LoadFixture();
             var canvasObject = new GameObject("Serialized Preview Canvas", typeof(Canvas));

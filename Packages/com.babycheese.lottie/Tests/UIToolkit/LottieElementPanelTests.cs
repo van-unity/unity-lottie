@@ -325,8 +325,8 @@ namespace BabyCheese.Lottie.Tests.UIToolkit
         [UnityTest]
         public IEnumerator FocalRadialGradientMatchesNativePerPixel()
         {
-#if !UNITY_EDITOR_OSX
-            Assert.Ignore("The package's editor native plugin is available on macOS.");
+#if !(UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX)
+            Assert.Ignore("The package ships editor native plugins for macOS, Windows x64, and Linux x64.");
 #endif
             LottieAsset asset = ImportFixture(gradient: true, radial: true);
             var element = CreateElement(asset, LottieBackendPreference.Managed);
@@ -394,8 +394,8 @@ namespace BabyCheese.Lottie.Tests.UIToolkit
         [UnityTest]
         public IEnumerator NativeAndManagedOutputPreserveStraightAlphaAndOrientation()
         {
-#if !UNITY_EDITOR_OSX
-            Assert.Ignore("The package's editor native plugin is available on macOS.");
+#if !(UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX)
+            Assert.Ignore("The package ships editor native plugins for macOS, Windows x64, and Linux x64.");
 #endif
             LottieAsset asset = ImportFixture(opacity: 50);
             var element = CreateElement(asset, LottieBackendPreference.Managed);
@@ -427,8 +427,8 @@ namespace BabyCheese.Lottie.Tests.UIToolkit
         [UnityTest]
         public IEnumerator NativeSchedulerDisplaysUpdatedPixelsWithoutReplacingTheTexture()
         {
-#if !UNITY_EDITOR_OSX
-            Assert.Ignore("The package's editor native plugin is available on macOS.");
+#if !(UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX)
+            Assert.Ignore("The package ships editor native plugins for macOS, Windows x64, and Linux x64.");
 #endif
             LottieAsset asset = ImportFixture(animatedColor: true);
             var element = CreateElement(asset, LottieBackendPreference.Native);

@@ -757,7 +757,7 @@ namespace BabyCheese.Lottie.Tests
         [Test]
         public void VerifierSourceComparisonPassesManagedAndNativeAndPersistsLimitsOnMacOs()
         {
-#if UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX
             if (UnityEngine.SystemInfo.graphicsDeviceType ==
                 UnityEngine.Rendering.GraphicsDeviceType.Null)
             {
@@ -824,7 +824,7 @@ namespace BabyCheese.Lottie.Tests
         [Test]
         public void VerifierUsesCanonicalAndActiveNativeSizesButOneLogicalManagedSize()
         {
-#if UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX
             if (UnityEngine.SystemInfo.graphicsDeviceType ==
                 UnityEngine.Rendering.GraphicsDeviceType.Null)
             {
@@ -865,7 +865,7 @@ namespace BabyCheese.Lottie.Tests
         [Test]
         public void VerifierRejectsOneFailingCaptureInsteadOfDilutingItWithExactFrames()
         {
-#if UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX
             if (UnityEngine.SystemInfo.graphicsDeviceType ==
                 UnityEngine.Rendering.GraphicsDeviceType.Null)
             {

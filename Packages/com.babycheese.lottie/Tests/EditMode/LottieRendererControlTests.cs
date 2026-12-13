@@ -210,7 +210,7 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(lit.IsKeywordEnabled("_LOTTIE_LIT"), Is.True);
         }
 
-#if UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX
         [UnityTest]
         public IEnumerator NativeInspectorBackgroundChangesWaitForValidationAndPreservePreviewTime()
         {

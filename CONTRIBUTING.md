@@ -21,10 +21,11 @@ a change, and what a pull request needs.
    package lives in `Packages/com.babycheese.lottie` and is loaded from there.
 3. Open `Assets/Scenes/SampleScene.unity` to see the hosts running.
 
-The editor's native rendering and text libraries are built for macOS only.
-On Windows and Linux editors the managed mesh lane works; native-lane
-animations and native text do not, and tests that need them are skipped or
-fail. Native player libraries exist for macOS, iOS, Android, and WebGL.
+The editor's native rendering and text libraries are built for macOS, Windows
+x64, and Linux x64. On other editors, such as Windows on Arm, the managed mesh
+lane works; native-lane animations and native text do not, and tests that need
+them fail. Native player libraries exist for macOS, Windows x64, Linux x64, iOS,
+Android, and WebGL.
 
 ## Checking a change
 

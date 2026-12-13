@@ -70,6 +70,10 @@
     "Plugins/iOS.meta",
     "Plugins/macOS",
     "Plugins/macOS.meta",
+    "Plugins/Windows",
+    "Plugins/Windows.meta",
+    "Plugins/Linux",
+    "Plugins/Linux.meta",
     "Tools~"
   ],
   "samples": [

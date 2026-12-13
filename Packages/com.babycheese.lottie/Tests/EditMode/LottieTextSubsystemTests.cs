@@ -822,7 +822,7 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(JToken.DeepEquals(root, bake.RenderRoot), Is.True);
             Assert.That(bake.RenderRoot, Is.Not.SameAs(root));
 
-#if !UNITY_EDITOR_OSX
+#if !(UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX)
             Assert.That(LottieTextNative.IsSupportedPlatform, Is.False);
 #endif
 
@@ -866,7 +866,7 @@ namespace BabyCheese.Lottie.Tests
                 var renderer = renderObject.AddComponent<LottieRenderer>();
                 renderer.BackendPreference = LottieBackendPreference.Native;
                 renderer.Asset = asset;
-#if UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX
                 LogAssert.Expect(
                     LogType.Warning,
                     "Lottie asset 'Text ABI unavailable' requires the native path for Text, but " +
@@ -954,7 +954,7 @@ namespace BabyCheese.Lottie.Tests
             AssertRewrittenNativeText(nativeRoot, text);
             AssertRewrittenNativeText(themedNativeRoot, text);
 
-#if UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX
             var renderObject = new GameObject("Imported Static Text ThorVG Test");
             try
             {
@@ -1033,7 +1033,7 @@ namespace BabyCheese.Lottie.Tests
                 asset.Themes[0].SourceJsonUtf8,
                 mixed);
 
-#if UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX
             var renderObject = new GameObject("Dynamic Text ThorVG Test");
             try
             {
@@ -1203,7 +1203,7 @@ namespace BabyCheese.Lottie.Tests
                 bake.RenderRoot["layers"]?[0]?["t"]?["a"]?[0]?["s"]?.Value<int>("r"),
                 Is.EqualTo(2));
 
-#if UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX
             LottieAsset golden = AssetDatabase.LoadAssetAtPath<LottieAsset>(PackageFixturePath);
             Assert.That(
                 golden,
@@ -1335,7 +1335,7 @@ namespace BabyCheese.Lottie.Tests
             Assert.That(outlineOverflowDiagnostic, Is.EqualTo(outlineDiagnostic));
         }
 
-#if UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX
         [Test]
         public void StaticComplexBakeRendersNonBlankThroughThorVG()
         {

@@ -272,7 +272,7 @@ namespace BabyCheese.Lottie.Tests
                     Encoding.UTF8.GetString(imported.SourceJsonUtf8)).assets[0];
                 Assert.That(importedImage.p, Does.StartWith("data:image/png;base64,"));
 
-#if UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX
                 var renderObject = new GameObject("Plain JSON Image Native Test");
                 try
                 {

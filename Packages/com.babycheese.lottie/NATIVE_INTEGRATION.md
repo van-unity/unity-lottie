@@ -6,7 +6,7 @@ native-routed asset supplies import-prepared UTF-8 Lottie JSON to ThorVG, which
 rasterizes requested frames into a persistent RGBA32 buffer displayed on a
 world-space quad.
 
-On macOS and Android, integration is dynamically loaded. A missing library,
+On macOS, Windows, Linux, and Android, integration is dynamically loaded. A missing library,
 wrong architecture, missing entry point, or rejected animation disposes partial
 state, reports one reason, and falls back to baked managed geometry. iOS and
 WebGL use `__Internal`; missing/stripped static symbols fail the player link and
@@ -64,7 +64,8 @@ patches:
   raw-load/asset-resolver calls used by native smokes.
 
 The package exposes only those 25 ThorVG symbols and the nine `bc_text_*` text
-symbols. macOS and Android use explicit dynamic-library export allowlists;
+symbols. macOS, Windows, Linux, and Android use explicit dynamic-library
+export allowlists;
 WebGL internalizes all other linked bitcode; and iOS localizes every non-ABI
 definition in the combined archive. The final artifacts therefore do not expose
 generic ThorVG, FreeType, HarfBuzz, SheenBidi, or global allocator definitions
@@ -74,7 +75,8 @@ variation, but the release contract does not promise cross-host byte identity.
 
 The preparation functions apply with `git apply --check`, assert signature
 lines from each patch, and compare installed Clipper2 files byte-for-byte.
-Static-only allocator changes never touch dynamic macOS/Android builds. The
+The dynamic builds link the static intermediates with export allowlists, so
+the weak allocators stay private there too. The
 clean pinned source trees remain unchanged.
 
 ThorVG uses the CPU engine, C API, partial rendering, file input, and Lottie,
@@ -83,11 +85,11 @@ OpenMP do not ship. Expressions are baked by the editor instead. ThorVG's
 internal worker count is zero on every platform: a measured Android sweep found
 every nonzero setting slower for this workload. On threaded Unity players,
 independent canvases instead run concurrently as Unity jobs; WebGL evaluates
-synchronously. ThorVG uses LTO on Android, macOS, and WebGL. iOS deliberately
+synchronously. ThorVG uses LTO on Android, macOS, Windows, Linux, and WebGL. iOS deliberately
 disables ThorVG LTO because its private-symbol isolation step must rewrite
 the ordinary Mach-O aggregate with Xcode `nmedit`. Android arm64 alone enables
-ThorVG SIMD; the other Android ABIs and Apple/WebGL targets use the portable
-exact path.
+ThorVG SIMD; the other Android ABIs and the Apple, Windows, Linux, and WebGL
+targets use the portable exact path.
 
 ## Rebuild
 
@@ -99,6 +101,8 @@ Run from the repository root:
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-android.sh
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-webgl.sh
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-ios.sh
+LLVM_MINGW_ROOT=/path/to/llvm-mingw ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-windows.sh
+ZIG=/path/to/zig ./Packages/com.babycheese.lottie/Plugins/build-scripts/build-linux.sh
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/audit-native.sh
 ```
 
@@ -106,7 +110,10 @@ Prerequisites are Git, Meson, Ninja, pkg-config, and Perl `shasum` (or a
 compatible `CLIPPER2_SHASUM`). Android SONAME verification uses patchelf.
 macOS/iOS use Xcode command-line tools, and iOS XCFramework creation requires
 full Xcode for `xcodebuild` and the bundled Mach-O `nmedit` tool. Install
-Android and WebGL Build Support for the project's exact Unity version.
+Android and WebGL Build Support for the project's exact Unity version. Windows
+cross-builds use an extracted llvm-mingw UCRT release, and Linux cross-builds
+use Zig; both run on macOS or Linux hosts and are described in
+`Plugins/build-scripts/README.md`.
 
 The recorded release toolchain is:
 
@@ -116,6 +123,8 @@ The recorded release toolchain is:
 | Android | NDK `27.2.12479018` (r27c); clang `18.0.3`; patchelf `0.19.1` |
 | Apple | Xcode `26.4` (build `17E192`); macOS and iOS SDK `26.4`; Apple clang `21.0.0` |
 | WebGL | Emscripten `3.1.39-git`; LLVM `17.0.0git` |
+| Windows | llvm-mingw `20261202` UCRT; clang `23.1.7` |
+| Linux | Zig `0.17.1` targeting `x86_64-linux-gnu.2.17`; patchelf `0.19.1` |
 
 The scripts assert the applicable numeric versions before building. Together
 with immutable source pins and checked preparation patches, this provides
@@ -162,8 +171,11 @@ Defaults:
 Each script resets only its own checked build directory, configures every
 dependency from source, performs its platform-specific normalization and
 smokes, and installs its outputs. Run `audit-native.sh` separately on macOS after
-all four builds to enforce the cross-platform ABI, importer, and isolation
-contract.
+all six builds to enforce the cross-platform ABI, importer, and isolation
+contract. The Windows and Linux scripts link their native smokes but can run
+them only on a matching host: the Linux script runs them on Linux x86_64, and
+the Windows script leaves them with the DLLs and fonts in
+`Plugins/build~/windows/smoke` for a Windows x64 machine.
 
 ## Artifacts and Unity import settings
 
@@ -173,12 +185,14 @@ target. Dynamic libraries are not preloaded.
 | Target | Checked-in output | Import/link contract |
 |---|---|---|
 | macOS | `libbabycheese-lottie-thorvg.dylib`, `libbabycheese-lottie-text.dylib` | Editor OS X + OS X universal player; arm64/x86_64; macOS 11.0 minimum; package `@rpath` install IDs; ad-hoc signed |
+| Windows | `babycheese-lottie-thorvg.dll`, `babycheese-lottie-text.dll` in `Windows/x86_64` | Editor Windows x86_64 + Windows x86_64 player; stripped; exports only through a module-definition allowlist; libc++/libunwind linked statically, so imports are only `KERNEL32.dll` and the Windows 10 Universal C Runtime (`api-ms-win-crt-*`); ASLR and DEP enabled |
+| Linux | `libbabycheese-lottie-thorvg.so`, `libbabycheese-lottie-text.so` in `Linux/x86_64` | Editor Linux x86_64 + Linux x86_64 player; stripped; package SONAMEs; libc++/libunwind linked statically; depends only on glibc libraries, with no symbol version newer than `GLIBC_2.17` |
 | Android | `libbabycheese-lottie-thorvg.so`, `libbabycheese-lottie-text.so` in each of `arm64-v8a`, `armeabi-v7a`, and `x86_64` | Android-only matching CPU; stripped; package SONAMEs; every LOAD segment at least 16 KiB aligned; `Is16KbAligned: true` |
 | WebGL | `libbabycheese-lottie-thorvg.a`, `libbabycheese-lottie-text.a`, `libbabycheese-lottie-text-wasm2023.a` | wasm32; one Text variant selected by the Wasm 2023 player setting; only the applicable package ABI globally visible |
 | iOS | `BabyCheeseLottieNative.xcframework` | One combined aggregate per slice; iOS 13 arm64 device and iOS Simulator 14 arm64/x86_64; every non-ABI definition localized; linked into UnityFramework and never embedded |
 
-This is the package-isolated **2/2/3/1** layout: two macOS artifacts, two per
-Android ABI, three WebGL artifacts (two linked per player), and one iOS XCFramework. FreeType, HarfBuzz,
+This is the package-isolated **2/2/2/2/3/1** layout: two macOS artifacts, two
+Windows x86_64 artifacts, two Linux x86_64 artifacts, two per Android ABI, three WebGL artifacts (two linked per player), and one iOS XCFramework. FreeType, HarfBuzz,
 HarfBuzz Subset, and SheenBidi are private inputs folded into the text artifact,
 not standalone Unity plugins. The iOS aggregate folds ThorVG and text together
 and exposes the combined 34-entry ABI.
@@ -196,8 +210,11 @@ All authored declarations use `[LibraryImport]`; no hand-authored runtime
 declaration uses `[DllImport]`. On Unity profiles without the BCL generator, the
 package compatibility generator emits the blittable `DllImport` implementation
 behind those declarations. The runtime carries no marshalled callbacks or
-instance delegates. macOS/Android library names are `babycheese-lottie-thorvg` and
-`babycheese-lottie-text`; iOS and WebGL player declarations use `__Internal`.
+instance delegates. macOS, Windows, Linux, and Android library names are
+`babycheese-lottie-thorvg` and `babycheese-lottie-text` (files `lib*.dylib`,
+`*.dll`, and `lib*.so`); iOS and WebGL player declarations use `__Internal`.
+Windows and Linux report the native lane as available only in an x86_64
+process; Windows on Arm and 32-bit Windows use the managed fallback.
 Editor code never selects `__Internal`.
 
 The managed code currently consumes 23 strong, namespaced
@@ -268,13 +285,15 @@ reload and quit.
 
 ## Candidate artifact audit
 
-After all four builds, run:
+After all six builds, run:
 
 ```sh
 ./Packages/com.babycheese.lottie/Plugins/build-scripts/audit-native.sh
 ```
 
-This macOS-hosted gate checks the exact 2/2/3/1 layout and Unity metadata,
+This macOS-hosted gate checks the exact 2/2/2/2/3/1 layout and Unity metadata,
+Windows PE machine, ASLR/DEP flags and UCRT-only imports, Linux ELF
+class/machine, SONAMEs, glibc-only dependencies and `GLIBC_2.17` ceiling,
 Android ELF class/machine, package SONAMEs, dependencies and 16 KiB alignment,
 macOS architectures, `@rpath` IDs, macOS 11.0 minimum and signatures, WebGL
 wasm32 archives, and iOS XCFramework slices, iOS 13 device/iOS Simulator 14
@@ -331,6 +350,23 @@ Unity 6000.6.4f1 SDK link retaining all nine Text entry points and the existing
 native Latin/Arabic/Devanagari cluster smoke under that SDK's Node runtime.
 These checks do not constitute a Unity 6000.3 editor or player execution.
 
+### Windows and Linux addition
+
+On 2026-12-13, the Windows x86_64 and Linux x86_64 libraries were cross-built
+on macOS arm64 from the same source pins with llvm-mingw `20261202` (UCRT) and
+Zig `0.17.1`. Two clean builds of each produced identical SHA-256 values, and
+`audit-native.sh` passed on them. The existing hashes above are unchanged.
+
+| Package-relative file | SHA-256 |
+|---|---|
+| `Plugins/Linux/x86_64/libbabycheese-lottie-text.so` | `c180ef7daa5dc445f4339629b61dc2f82b9a011492734c1686e54ff3a3716d9c` |
+| `Plugins/Linux/x86_64/libbabycheese-lottie-thorvg.so` | `8b28f95430a3c56e7fcc431aa01953e4535e66c1998c351c4abfabf684f2ccaf` |
+| `Plugins/Windows/x86_64/babycheese-lottie-text.dll` | `05e95dfc6d4924338700a116d702f60abfd808f3d403bfc0311856edbef2c5ee` |
+| `Plugins/Windows/x86_64/babycheese-lottie-thorvg.dll` | `37c3ab70c753ce27611441ad0b3c8ec284a0eb2142681fd73395bfd1c71d5d07` |
+
+These libraries have not been loaded by a Windows or Linux editor or player,
+and their native smokes have not been executed on those systems.
+
 ## Runtime diagnostics
 
 Native preparation maps expected failures to actionable messages:
@@ -353,10 +389,10 @@ When debugging:
 6. treat a fail-closed feature diagnostic as a capability boundary, not a
    loader error.
 
-No Windows or Linux native binaries are currently shipped. Those platforms
-import and play the managed mesh-able subset with explicit diagnostics. A
-text-only or otherwise native-only asset can therefore be blank on that
-fallback, but it is never reported as parity output.
+Platforms without a packaged binary, such as Windows on Arm and 32-bit
+Windows, import and play the managed mesh-able subset with explicit
+diagnostics. A text-only or otherwise native-only asset can therefore be blank
+on that fallback, but it is never reported as parity output.
 
 ## Unity/player verification boundary
 

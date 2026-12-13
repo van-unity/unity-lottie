@@ -1,5 +1,6 @@
 #include "thorvg_capi.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <string>

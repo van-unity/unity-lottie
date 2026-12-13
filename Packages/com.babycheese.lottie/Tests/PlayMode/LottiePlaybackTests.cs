@@ -199,7 +199,7 @@ namespace BabyCheese.Lottie.Tests
             yield return null;
         }
 
-#if UNITY_EDITOR_OSX
+#if UNITY_EDITOR_OSX || UNITY_EDITOR_WIN || UNITY_EDITOR_LINUX
         [UnityTest]
         public IEnumerator NativeTypedColorBindingAppliesThroughThorVGSlots()
         {
