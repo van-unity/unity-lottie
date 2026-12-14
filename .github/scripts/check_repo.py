@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Repository checks that do not need Unity. Run from anywhere in the repo.
 
-1. Every Unity-visible file and folder under the package and Assets has a
-   .meta file, and no .meta file is left without its target.
+1. Every Unity-visible file and folder in the package (the repository root)
+   has a .meta file, and no .meta file is left without its target.
 2. The packed package contains the required files and nothing internal.
 3. Relative Markdown links resolve.
 4. No personal filesystem paths are committed.
@@ -15,18 +15,16 @@ import sys
 
 REPO = subprocess.check_output(
     ["git", "rev-parse", "--show-toplevel"], text=True).strip()
-PACKAGE = "Packages/com.babycheese.lottie"
-UNITY_ROOTS = (PACKAGE, "Assets")
 
 # Third-party text and tool-managed agent files are not ours to lint.
 FOREIGN = (
-    PACKAGE + "/.agents/",
-    PACKAGE + "/.claude/",
-    PACKAGE + "/Editor/ThirdParty/",
-    PACKAGE + "/Plugins/build-scripts/clipper2~/",
-    PACKAGE + "/Runtime/Tessellation/LibTessDotNet/",
-    PACKAGE + "/Tests/Fixtures/",
-    PACKAGE + "/THIRD_PARTY_NOTICES.md",
+    ".agents/",
+    ".claude/",
+    "Editor/ThirdParty/",
+    "Plugins/build-scripts/clipper2~/",
+    "Runtime/Tessellation/LibTessDotNet/",
+    "Tests/Fixtures/",
+    "THIRD_PARTY_NOTICES.md",
 )
 
 errors = []
@@ -40,9 +38,9 @@ def repo_files():
     return [p for p in paths if os.path.lexists(os.path.join(REPO, p))]
 
 
-def hidden_from_unity(path, root):
-    parts = path[len(root) + 1:].split("/")
-    return any(part.startswith(".") or part.endswith("~") for part in parts)
+def hidden_from_unity(path):
+    return any(part.startswith(".") or part.endswith("~")
+               for part in path.split("/"))
 
 
 BUNDLE = re.compile(r"^(.*?\.(?:xcframework|framework|bundle))/")
@@ -56,38 +54,37 @@ def bundle_root(path):
 
 def check_metas(files):
     present = set(files)
-    for root in UNITY_ROOTS:
-        visible = [f for f in files
-                   if f.startswith(root + "/") and not hidden_from_unity(f, root)]
-        needs_meta = set()
-        for path in visible:
-            if path.endswith(".meta"):
-                continue
-            path = bundle_root(path)
-            needs_meta.add(path)
-            folder = os.path.dirname(path)
-            while folder != root:
-                needs_meta.add(folder)
-                folder = os.path.dirname(folder)
-        for path in sorted(needs_meta):
-            if path + ".meta" not in present:
-                errors.append("missing .meta: " + path)
-        for path in visible:
-            if path.endswith(".meta") and path[:-5] not in needs_meta:
-                errors.append("orphan .meta: " + path)
+    visible = [f for f in files if not hidden_from_unity(f)]
+    needs_meta = set()
+    for path in visible:
+        if path.endswith(".meta"):
+            continue
+        path = bundle_root(path)
+        needs_meta.add(path)
+        folder = os.path.dirname(path)
+        while folder:
+            needs_meta.add(folder)
+            folder = os.path.dirname(folder)
+    for path in sorted(needs_meta):
+        if path + ".meta" not in present:
+            errors.append("missing .meta: " + path)
+    for path in visible:
+        if path.endswith(".meta") and path[:-5] not in needs_meta:
+            errors.append("orphan .meta: " + path)
 
 
 def check_pack():
     out = subprocess.check_output(
         ["npm", "pack", "--dry-run", "--json"],
-        cwd=os.path.join(REPO, PACKAGE), stderr=subprocess.DEVNULL, text=True)
+        cwd=REPO, stderr=subprocess.DEVNULL, text=True)
     packed = {entry["path"] for entry in json.loads(out)[0]["files"]}
     for required in ("package.json", "README.md", "CHANGELOG.md", "LICENSE.md",
                      "THIRD_PARTY_NOTICES.md"):
         if required not in packed:
             errors.append("packed package lacks " + required)
     internal = re.compile(
-        r"^(\.|AGENTS\.md|CLAUDE\.md|GEMINI\.md|coding-standards\.md)"
+        r"^(\.|AGENTS\.md|CLAUDE\.md|GEMINI\.md|coding-standards\.md"
+        r"|PROJECT_GUIDANCE\.md)"
         r"|(^|/)__pycache__/|\.pyc$|\.tgz$")
     for path in sorted(packed):
         if internal.search(path):

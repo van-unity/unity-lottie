@@ -19,7 +19,6 @@ jobs:
         with:
           node-version: "20"
       - name: Check the tag matches the package version
-        working-directory: Packages/com.babycheese.lottie
         run: |
           version="$(node -p "require('./package.json').version")"
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
@@ -29,12 +28,11 @@ jobs:
       - name: Run repository checks
         run: python3 .github/scripts/check_repo.py
       - name: Pack
-        working-directory: Packages/com.babycheese.lottie
         run: npm pack
       - name: Extract release notes from the changelog
         run: |
           version="${GITHUB_REF_NAME#v}"
-          awk -v v="$version" 'index($0, "## [" v "]") == 1 {found = 1; next} found && /^## \[/ {exit} found' Packages/com.babycheese.lottie/CHANGELOG.md > release-notes.md
+          awk -v v="$version" 'index($0, "## [" v "]") == 1 {found = 1; next} found && /^## \[/ {exit} found' CHANGELOG.md > release-notes.md
           if ! grep -q '[^[:space:]]' release-notes.md; then
             echo "CHANGELOG.md has no section for $version" >&2
             exit 1
@@ -42,4 +40,4 @@ jobs:
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" Packages/com.babycheese.lottie/*.tgz --title "$GITHUB_REF_NAME" --notes-file release-notes.md
+        run: gh release create "$GITHUB_REF_NAME" ./*.tgz --title "$GITHUB_REF_NAME" --notes-file release-notes.md

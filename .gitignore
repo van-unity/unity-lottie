@@ -27,15 +27,15 @@
 
 # Test and batchmode output
 *.xml
-!Packages/com.babycheese.lottie/Runtime/link.xml
+!Runtime/link.xml
 *.log
 mono_crash.mem.*.blob
 
 # Reproducible native-build working directories
-Packages/com.babycheese.lottie/Plugins/build~/
-Packages/com.babycheese.lottie/Plugins/sources~/
-Packages/com.babycheese.lottie/Plugins/build.meta
-Packages/com.babycheese.lottie/Plugins/sources.meta
+Plugins/build~/
+Plugins/sources~/
+Plugins/build.meta
+Plugins/sources.meta
 .utmp/
 
 # Local evidence and build output written by tests and tools

@@ -13,7 +13,7 @@ indent_size = 2
 indent_size = 2
 
 # Vendored and generated files keep their upstream formatting.
-[{Packages/com.babycheese.lottie/Runtime/Tessellation/LibTessDotNet/**,Packages/com.babycheese.lottie/Editor/ThirdParty/**,Packages/com.babycheese.lottie/Plugins/build-scripts/clipper2~/**,Packages/com.babycheese.lottie/Tests/Fixtures/**,*.meta,*.unity,*.asset}]
+[{Runtime/Tessellation/LibTessDotNet/**,Editor/ThirdParty/**,Plugins/build-scripts/clipper2~/**,Tests/Fixtures/**,*.meta,*.unity,*.asset}]
 charset = unset
 insert_final_newline = unset
 indent_style = unset

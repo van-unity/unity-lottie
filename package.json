@@ -1,0 +1,95 @@
+{
+  "name": "com.babycheese.lottie",
+  "version": "0.7.0",
+  "displayName": "Baby Cheese Lottie",
+  "description": "World-space, UGUI, and UI Toolkit Lottie import and playback for Unity 6 URP.",
+  "unity": "6000.3",
+  "author": {
+    "name": "Baby Cheese",
+    "url": "https://github.com/van-unity/unity-lottie"
+  },
+  "documentationUrl": "https://github.com/van-unity/unity-lottie/blob/master/README.md",
+  "changelogUrl": "https://github.com/van-unity/unity-lottie/blob/master/CHANGELOG.md",
+  "licensesUrl": "https://github.com/van-unity/unity-lottie/blob/master/LICENSE.md",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/van-unity/unity-lottie.git"
+  },
+  "dependencies": {
+    "com.unity.burst": "1.8.28",
+    "com.unity.collections": "2.6.2",
+    "com.unity.mathematics": "1.3.3",
+    "com.unity.modules.uielements": "1.0.0",
+    "com.unity.nuget.newtonsoft-json": "3.2.1",
+    "com.unity.render-pipelines.universal": "17.3.0",
+    "com.unity.ugui": "2.0.0"
+  },
+  "keywords": [
+    "lottie",
+    "animation",
+    "animator",
+    "state-machine",
+    "world-space",
+    "ugui",
+    "canvas",
+    "ui-toolkit",
+    "uxml",
+    "urp"
+  ],
+  "license": "MIT",
+  "files": [
+    "CHANGELOG.md",
+    "CHANGELOG.md.meta",
+    "LICENSE.md",
+    "LICENSE.md.meta",
+    "NATIVE_INTEGRATION.md",
+    "NATIVE_INTEGRATION.md.meta",
+    "README.md",
+    "README.md.meta",
+    "THIRD_PARTY_NOTICES.md",
+    "THIRD_PARTY_NOTICES.md.meta",
+    "package.json.meta",
+    "Editor",
+    "Editor.meta",
+    "Runtime",
+    "Runtime.meta",
+    "Shaders",
+    "Shaders.meta",
+    "Samples~",
+    "Tests",
+    "Tests.meta",
+    "Plugins.meta",
+    "Plugins/build-scripts",
+    "Plugins/build-scripts.meta",
+    "Plugins/Android",
+    "Plugins/Android.meta",
+    "Plugins/WebGL",
+    "Plugins/WebGL.meta",
+    "Plugins/iOS",
+    "Plugins/iOS.meta",
+    "Plugins/macOS",
+    "Plugins/macOS.meta",
+    "Plugins/Windows",
+    "Plugins/Windows.meta",
+    "Plugins/Linux",
+    "Plugins/Linux.meta",
+    "Tools~"
+  ],
+  "samples": [
+    {
+      "displayName": "World-Space Playback",
+      "description": "A world-space LottieRenderer setup.",
+      "path": "Samples~/WorldSpacePlayback"
+    },
+    {
+      "displayName": "UGUI Playback",
+      "description": "Canvas LottieGraphic playback, masking, scaling, and controls.",
+      "path": "Samples~/UGUIPlayback"
+    },
+    {
+      "displayName": "UI Toolkit Playback",
+      "description": "UXML LottieElement playback, clipping, opacity, responsive layout, and controls.",
+      "path": "Samples~/UIToolkitPlayback"
+    }
+  ]
+}
